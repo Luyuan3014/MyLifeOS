@@ -1,0 +1,160 @@
+namespace mylifeos.core
+
+@derive(Eq)
+pub struct ExactKey {
+    pub uid: str,
+    pub version: u64,
+}
+
+pub fn parse_exact_key(key: str) -> Option<ExactKey> {
+    let n = key.len()
+    if n < 18u64 || key.byte(16u64) != '.' { return .None }
+    let i = 0u64
+    while i < 16u64 {
+        let b = key.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return .None }
+        i += 1u64
+    }
+    let first = key.byte(17u64)
+    if first < '1' || first > '9' { return .None }
+    let version: u64 = 0u64
+    let j = 17u64
+    while j < n {
+        let b = key.byte(j)
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if version > (std.u64.MAX - d) / 10u64 { return .None }
+        version = version * 10u64 + d
+        j += 1u64
+    }
+    .Some(ExactKey { uid: key[0..16u64].clone(), version })
+}
+
+@derive(std.Json, Eq)
+pub struct EvidenceItem {
+    pub key: str,
+    pub code: str = "",
+    pub uid: str = "",
+    pub version: u64 = 0u64,
+    pub kind: str = "",
+    pub state: str = "",
+    pub when: str = "",
+    pub origin: str = "无效引用",
+    pub status: str = "",
+    pub latest_key: str = "",
+    pub exists: bool = false,
+    pub record_valid: bool = false,
+    pub is_latest: bool = false,
+    pub stale: bool = false,
+    pub withdrawn: bool = false,
+    pub review: bool = false,
+    pub usable: bool = false,
+    pub confirmed: bool = false,
+    pub blocking: bool = true,
+    pub note: str = "",
+}
+
+priv fn judgment_links_have_newer(records: Vec<Record>, r: Record) -> bool {
+    if r.kind != "判断" || r.state == "已撤回" { return false }
+    for key in r.links {
+        let idx = find_record_index(records, key) ?? u64.MAX
+        if idx != u64.MAX {
+            let linked = records[idx]
+            for cand in records {
+                if cand.uid == linked.uid && cand.version > linked.version { return true }
+            }
+        }
+    }
+    false
+}
+
+pub fn resolve_evidence(records: Vec<Record>, links: Vec<str>) -> Vec<EvidenceItem> {
+    let out: Vec<EvidenceItem> = []
+    for raw_key in links {
+        let item = EvidenceItem { key: raw_key.clone() }
+        let .Some(ek) = parse_exact_key(raw_key) else {
+            item.code = "bad_key"
+            item.status = "引用格式无效"
+            item.note = "${raw_key} 不是规范的精确版本编号（16 位小写十六进制编号.正整数版本），请重新选择关联版本。"
+            out.push(item)
+            continue
+        }
+        item.uid = ek.uid.clone()
+        item.version = ek.version
+        let latest_version: u64 = 0u64
+        for cand in records {
+            if cand.uid == ek.uid && (item.latest_key.len() == 0u64 || cand.version > latest_version) {
+                item.latest_key = cand.key()
+                latest_version = cand.version
+            }
+        }
+        let latest_key = item.latest_key.clone()
+        let idx = find_record_index(records, raw_key) ?? u64.MAX
+        if idx == u64.MAX {
+            item.code = "missing"
+            item.status = "依据缺失"
+            if latest_key.len() > 0u64 {
+                item.note = "未找到所引精确版本 ${raw_key}（该编号当前最新为 ${latest_key}），缺失依据不能视为有效；请重新核对并选择存在的版本。"
+            } else {
+                item.note = "未找到所引精确版本 ${raw_key}，缺失依据不能视为有效；请重新选择关联。"
+            }
+            out.push(item)
+            continue
+        }
+        let r = records[idx]
+        item.exists = true
+        item.kind = r.kind.clone()
+        item.state = r.state.clone()
+        item.when = r.when.clone()
+        item.record_valid = (try r.validate(records)).is_ok()
+        item.is_latest = r.key() == latest_key
+        item.stale = !item.is_latest
+        item.withdrawn = r.kind == "判断" && r.state == "已撤回"
+        let j_review = r.kind == "判断" && judgment_links_have_newer(records, r)
+        item.review = item.stale || j_review
+        if r.kind == "经历" {
+            item.origin = "原文证据"
+        } else if r.kind == "判断" {
+            item.origin = "本人判断（推断）"
+        } else {
+            item.origin = "其他记录"
+        }
+
+        if !item.record_valid {
+            item.code = "invalid_record"
+            item.status = "记录无效"
+            item.note = "${raw_key} 未通过档案记录自身校验（类型、状态或依据不合法），不能作为有效依据。"
+        } else if item.withdrawn {
+            item.code = "withdrawn"
+            item.status = "已撤回"
+            item.note = "关联判断 ${raw_key} 已撤回，撤回内容不能作为有效依据；请移除该关联或改用未撤回依据。"
+        } else if r.kind != "经历" && r.kind != "判断" {
+            item.code = "unsupported_kind"
+            item.status = "非经历依据"
+            item.note = "关联记录 ${raw_key} 类型为「${r.kind}」，不能作为经历成果的原文依据；请改选「经历」记录。"
+        } else if item.stale {
+            item.code = "stale"
+            item.status = "待复核"
+            item.note = "依据 ${raw_key} 是旧版（已有新版 ${latest_key}）：仍保留旧链接、未自动替换，旧结论待本人核对；请对照新旧两版原文后修订成果。"
+        } else if j_review {
+            item.code = "judgment_review"
+            item.status = "待复核"
+            item.note = "关联判断 ${raw_key} 自身的依据已有新版，需先修订并复核该判断，再核对本成果。"
+        } else if r.kind == "经历" {
+            item.status = "原文当前版"
+            item.usable = true
+            item.blocking = false
+        } else if r.state == "已确认" {
+            item.status = "已确认判断"
+            item.confirmed = true
+            item.blocking = false
+        } else {
+            item.code = "judgment_unconfirmed"
+            item.status = "待确认判断"
+            item.blocking = false
+            item.note = "关联判断 ${raw_key} 仍为「待确认」，属于本人尚未确认的推断，不能当作已确认结论。"
+        }
+        out.push(item)
+    }
+    out
+}

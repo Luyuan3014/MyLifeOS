@@ -175,7 +175,7 @@ priv fn is_python_whitespace(c: std.text.Char) -> bool {
     std.text.is_whitespace(c) || (c >= 28u32 && c <= 31u32)
 }
 
-priv fn unicode_trim(s: str) -> str {
+pub fn unicode_trim(s: str) -> str {
     let start = 0u64
     while start < s.len() {
         let d = std.text.decode_char(s, start)
@@ -313,6 +313,7 @@ pub fn Record.validate(r: Record, records: Vec<Record>) fails { ArchiveError } {
     } else if r.state.len() > 0u64 {
         fail invalid("只有判断需要确认状态。")
     }
+
 }
 
 priv fn map_io(kind: std.sys.IoKind, context: str) -> ArchiveError {
@@ -708,6 +709,9 @@ pub fn Archive.save(
         state: state.clone(),
         links: clone_strings(links),
         body: body.clone(),
+    }
+    if record.kind == "项目" && is_achievement_body(record.body) {
+        validate_achievement_body(record.body)?
     }
     record.validate(a.records)?
     publish(join_path(a.root, record_filename(record)), record.markdown())?

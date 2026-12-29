@@ -1,0 +1,569 @@
+namespace mylifeos.core
+
+priv fn write_ach_guide(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(join_path(dir, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n测试说明\n"))?
+}
+
+priv fn mk_rec(uid: str, version: u64, kind: str, state: str, links: Vec<str>, body: str) -> Record {
+    Record {
+        uid: uid.clone(),
+        version,
+        kind: kind.clone(),
+        created: "2025-01-01T00:00:00+00:00",
+        when: "",
+        state: state.clone(),
+        links: links.clone(),
+        body: body.clone(),
+    }
+}
+
+priv fn find_ach(views: Vec<AchievementView>, key: str) -> AchievementView {
+    for v in views {
+        if v.key == key { return v.clone() }
+    }
+    AchievementView { key: "", uid: "", version: 0u64 }
+}
+
+priv fn has_q(view: AchievementView, code: str) -> bool {
+    for q in view.questions {
+        if q.code == code { return true }
+    }
+    false
+}
+
+priv fn has_q_text(view: AchievementView, needle: str) -> bool {
+    for q in view.questions {
+        if q.text.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn str_in(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle { return true }
+    }
+    false
+}
+
+priv fn body_of_key(records: Vec<Record>, key: str) -> str {
+    let idx = find_record_index(records, key) ?? u64.MAX
+    if idx == u64.MAX { return "" }
+    records[idx].body.clone()
+}
+
+priv fn ach_prop_roundtrip(mut t: std.Tape) -> bool {
+    let frags: [str; 9] = ["中文", "abc", "两组", "30%", "，", "🌏", "1.5小时", "清单", "x"]
+    let draft = AchievementDraft {
+        action: "行动${frags[t.uint_span(0u64, 8u64)].clone()}${frags[t.uint_span(0u64, 8u64)].clone()}",
+        result: "结果${frags[t.uint_span(0u64, 8u64)].clone()}",
+        quant: if t.uint_span(0u64, 1u64) == 0u64 { "" } else { frags[t.uint_span(0u64, 8u64)].clone() },
+        capability: if t.uint_span(0u64, 1u64) == 0u64 { "" } else { frags[t.uint_span(0u64, 8u64)].clone() },
+    }
+    let body = try format_achievement_body(draft)
+    match body {
+        .Ok(b) => {
+            let parsed = parse_achievement_body(b)
+            if parsed is .Some(p) {
+                p == draft
+            } else {
+                false
+            }
+        },
+        .Err(_) => false,
+    }
+}
+
+test "精确版本编号解析严格匹配" {
+    let k1 = parse_exact_key("0123456789abcdef.1") ?? ExactKey { uid: "", version: 0u64 }
+    assert k1.uid == "0123456789abcdef" && k1.version == 1u64
+    let kmax = parse_exact_key("0123456789abcdef.18446744073709551615") ?? ExactKey { uid: "", version: 0u64 }
+    assert kmax.version == std.u64.MAX
+    for bad in [
+        "",
+        "0123456789abcdef",
+        "0123456789abcdef.0",
+        "0123456789abcdef.01",
+        "0123456789abcdef.+1",
+        "0123456789abcdef.-1",
+        "0123456789ABCDEF.1",
+        "0123456789abcde.1",
+        "0123456789abcdefg.1",
+        "0123456789abcdef.1.md",
+        "0123456789abcdef.1 ",
+        " 0123456789abcdef.1",
+        "0123456789abcdef.18446744073709551616",
+        "gggggggggggggggg.1",
+    ] {
+        assert parse_exact_key(bad) is .None
+    }
+}
+
+test "成果正文格式序列化解析、严格校验与属性往返" {
+    let d = AchievementDraft { action: "编写清单", result: "两组采用", quant: "", capability: "善于梳理流程" }
+    let body = format_achievement_body(d)?
+    assert body == "【MyLifeOS 成果整理 v1】\n- 个人行动：编写清单\n- 结果：两组采用\n- 量化依据：\n- 能力判断：善于梳理流程"
+    assert is_achievement_body(body)
+    if parse_achievement_body(body) is .Some(p) {
+        assert p == d
+    } else {
+        assert false
+    }
+    assert parse_achievement_body(body) is .Some(_)
+    let trail = "${body}\n   \n"
+    assert parse_achievement_body(trail) is .Some(_)
+    let crlf_norm = body.replace("\n", "\r\n")
+    let crlf = "${crlf_norm}\r\n\r\n"
+    if parse_achievement_body(crlf) is .Some(p2) {
+        assert p2 == d
+    } else {
+        assert false
+    }
+
+    let bad_bodies: [str; 7] = [
+        "普通项目正文",
+        "【MyLifeOS 成果整理 v1】\n- 结果：两组采用\n- 个人行动：编写清单\n- 量化依据：\n- 能力判断：",
+        "【MyLifeOS 成果整理 v1】\n- 个人行动：编写清单\n- 结果：两组采用\n- 量化依据：",
+        "【MyLifeOS 成果整理 v1】\n- 个人行动：编写清单\n- 结果：两组采用\n- 量化依据：\n- 能力判断：\n- 备注：多出来的行",
+        "【MyLifeOS 成果整理 v1】\n- 个人行动：第一行\n第二行\n- 结果：两组采用\n- 量化依据：\n- 能力判断：",
+        "【MyLifeOS 成果整理 v1】\n- 个人行动：编写清单\n- 结果：两组采用\n- 量化依据：x\n- 能力判断（误）：y",
+        "【MyLifeOS 成果整理 v0】\n- 个人行动：a\n- 结果：r\n- 量化依据：q\n- 能力判断：c",
+    ]
+    for bad in bad_bodies {
+        assert parse_achievement_body(bad) is .None
+    }
+    let nul_body = std.bytes.Bytes.new()
+    nul_body.push_str("【MyLifeOS 成果整理 v1】\n- 个人行动：a")
+    nul_body.push_byte(0u8)
+    nul_body.push_str("b\n- 结果：r\n- 量化依据：\n- 能力判断：")
+    let nul_str = nul_body.to_str() ?? ""
+    assert parse_achievement_body(nul_str) is .None
+    let nul_fmt = try format_achievement_body(AchievementDraft { action: nul_str, result: "r" })
+    assert nul_fmt.is_err()
+
+    let long_field = std.bytes.Bytes.new()
+    let k = 0u64
+    while k < 4097u64 { long_field.push_byte('a'); k += 1u64 }
+    let long_str = long_field.to_str() ?? ""
+    assert (try format_achievement_body(AchievementDraft { action: long_str, result: "r" })).is_err()
+    assert (try format_achievement_body(AchievementDraft { action: "a\nb", result: "r" })).is_err()
+
+    provide { std.sys.MemFs } {
+        verify.property(name: "achievement_body_roundtrip", seed: 20261229u64, trials: 300u64) { mut t =>
+            ach_prop_roundtrip(mut t)
+        }
+    }
+}
+
+test "两组采用修订为一组试用：旧证据可读待复核、手工重新确认与隐私隔离" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-ach-flow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_ach_guide(app)?
+        let data = tmp.join("档案")?
+        std.sys.Fs.create_dir(data)?
+        let mut_book = Archive.open(data, app, true)?
+
+        let person = mut_book.save("虚构第三人林某某的联系方式 13800000000，仅供本人备忘。", "人物", "", "", [], .None)?
+        let child = mut_book.save("小学时和爷爷在河边的私房话回忆，纯属个人童年片段。", "经历", "小学时", "", [], .None)?
+        let chat = mut_book.save("与林某某的私密争执细节，涉及他人家庭隐私。", "经历", "上周", "", [], .None)?
+        let plain_proj = mut_book.save("部门例行项目总结（旧格式普通项目正文）。", "项目", "", "", [], .None)?
+        let legacy_j = mut_book.save("旧判断：喜欢安静工作", "判断", "", "待确认", [child.key()], .None)?
+        assert build_achievements(mut_book).len() == 0u64
+
+        let src1 = "上个月我和同事甲整理了反复出现的交付问题。我写了检查清单，后来两组采用了我的清单。下周答应把修订版发给甲。"
+        let e1 = mut_book.save(src1, "经历", "上月", "", [], .None)?
+        let draft1 = AchievementDraft { action: "编写交付检查清单", result: "两组采用了清单", quant: "", capability: "善于把经验整理成流程" }
+        let body1 = format_achievement_body(draft1)?
+        let a1 = mut_book.save(body1, "项目", "上月", "", [e1.key()], .None)?
+
+        let views0 = build_achievements(mut_book)
+        assert views0.len() == 1u64
+        let v0 = find_ach(views0, a1.key())
+        assert v0.key == a1.key()
+        assert v0.status == "已核对" && v0.ready
+        assert v0.draft == "编写交付检查清单；两组采用了清单"
+        assert v0.links.len() == 1u64 && v0.links[0] == e1.key()
+        assert v0.evidence.len() == 1u64
+        assert v0.evidence[0].key == e1.key() && v0.evidence[0].version == 1u64
+        assert v0.evidence[0].is_latest && v0.evidence[0].usable && !v0.evidence[0].stale
+        assert v0.evidence[0].origin == "原文证据" && v0.evidence[0].status == "原文当前版"
+        assert !v0.draft.contains("甲")
+        assert !v0.draft.contains("%") && !v0.draft.contains("小时") && !v0.draft.contains("30")
+        assert v0.quant_origin == "未填写"
+        assert has_q(v0, "quant_optional") && has_q_text(v0, "节省工时")
+        assert v0.capability_status == "待确认推断（本人填写）"
+        assert !v0.draft.contains("善于把经验整理成流程")
+        assert has_q(v0, "capability_inferred")
+
+        let v0_json = std.json.encode(v0)
+        assert !v0_json.contains("林某某")
+        assert !v0_json.contains("13800000000")
+        assert !v0_json.contains("私房话")
+        assert !v0_json.contains("小学时")
+        assert !v0_json.contains("私密争执")
+        assert !v0_json.contains("例行项目")
+        assert !v0_json.contains("同事甲")
+        assert person.kind == "人物" && chat.kind == "经历" && plain_proj.kind == "项目" && legacy_j.state == "待确认"
+
+        let src2 = "上个月我写了检查清单，后来只有一组试用过。"
+        let e2 = mut_book.save(src2, "经历", "上月", "", [], .Some(e1.clone()))?
+        assert e2.version == 2u64 && e2.uid == e1.uid
+
+        let reopened = Archive.open(data, app, false)?
+        assert body_of_key(reopened.records, e1.key()) == src1
+        assert body_of_key(reopened.records, e2.key()) == src2
+        let idx_a1 = find_record_index(reopened.records, a1.key()) ?? u64.MAX
+        assert idx_a1 != u64.MAX
+        let a1_rec = reopened.records[idx_a1].clone()
+        assert a1_rec.links.len() == 1u64 && a1_rec.links[0] == e1.key()
+        assert achievement_needs_review(reopened.records, a1_rec)
+
+        let views1 = build_achievements(reopened)
+        assert views1.len() == 1u64
+        let v1 = find_ach(views1, a1.key())
+        assert v1.status == "待复核" && v1.review && v1.stale && !v1.ready
+        assert v1.links[0] == e1.key()
+        assert v1.evidence[0].exists && !v1.evidence[0].is_latest && v1.evidence[0].stale
+        assert !v1.evidence[0].usable
+        assert v1.evidence[0].latest_key == e2.key()
+        assert has_q(v1, "stale") && has_q_text(v1, e1.key()) && has_q_text(v1, e2.key())
+        assert v1.draft == v0.draft
+
+        let mismatch_body = format_achievement_body(AchievementDraft { action: "编写交付检查清单", result: "两组采用了清单", quant: "", capability: "" })?
+        let a2 = reopened.save(mismatch_body, "项目", "上月", "", [e2.key()], .Some(a1_rec.clone()))?
+        assert a2.version == 2u64 && a2.uid == a1.uid
+        let views2 = build_achievements(reopened)
+        assert views2.len() == 1u64
+        let v2 = find_ach(views2, a2.key())
+        assert !v2.review && v2.status == "数字待核" && !v2.ready
+        assert str_in(v2.unverified_numbers, "两组")
+        assert has_q(v2, "unverified_number")
+
+        let fixed_body = format_achievement_body(AchievementDraft { action: "编写交付检查清单", result: "一组试用过清单", quant: "一组试用（见原文新版）", capability: "" })?
+        let a3 = reopened.save(fixed_body, "项目", "上月", "", [e2.key()], .Some(a2))?
+        assert a3.version == 3u64 && a3.uid == a1.uid
+        let reopened2 = Archive.open(data, app, false)?
+        assert body_of_key(reopened2.records, a1.key()) == body1
+        assert std.sys.Fs.exists(join_path(data, "${a1.uid}.1.md"))?
+        assert std.sys.Fs.exists(join_path(data, "${a1.uid}.2.md"))?
+        assert std.sys.Fs.exists(join_path(data, "${e1.uid}.1.md"))?
+
+        let views3 = build_achievements(reopened2)
+        assert views3.len() == 1u64
+        let v3 = find_ach(views3, a3.key())
+        assert v3.ready && !v3.review && !v3.stale && v3.status == "已核对"
+        assert v3.links[0] == e2.key()
+        assert v3.draft == "编写交付检查清单；一组试用过清单"
+        assert v3.quant_origin == "原文证据支持"
+        assert v3.unverified_numbers.len() == 0u64
+
+        let old_a1_idx = find_record_index(reopened2.records, a1.key()) ?? u64.MAX
+        assert old_a1_idx != u64.MAX
+        assert reopened2.records[old_a1_idx].links[0] == e1.key()
+        assert reopened2.records[old_a1_idx].body == body1
+        let legacy_idx = find_record_index(reopened2.records, legacy_j.key()) ?? u64.MAX
+        assert legacy_idx != u64.MAX
+        assert !reopened2.needs_review(reopened2.records[legacy_idx])
+
+        let views_again = build_achievements(Archive.open(data, app, false)?)
+        assert views_again == views3
+    }
+}
+
+test "无工时依据追问而非生成数字、量化依据数字来源区分" {
+    let e_body = "我和同事乙写了检查清单，后来两组采用了。"
+    let e = mk_rec("1111111111111111", 1u64, "经历", "", [], e_body)
+    let records: Vec<Record> = [e.clone()]
+
+    let r_ok = mk_rec("2222222222222222", 1u64, "项目", "",
+        [e.key()],
+        format_achievement_body(AchievementDraft { action: "编写检查清单", result: "两组采用了清单" })?)
+    let v_ok = analyze_achievement(records, r_ok)
+    assert v_ok.ready && v_ok.status == "已核对"
+    assert has_q(v_ok, "quant_optional")
+    assert !v_ok.draft.contains("%") && !v_ok.draft.contains("小时") && !v_ok.draft.contains("30")
+
+    let r_bad = mk_rec("2222222222222223", 1u64, "项目", "",
+        [e.key()],
+        format_achievement_body(AchievementDraft { action: "编写检查清单", result: "效率提升30%，节省2小时" })?)
+    let v_bad = analyze_achievement(records, r_bad)
+    assert !v_bad.ready && v_bad.status == "数字待核"
+    assert str_in(v_bad.unverified_numbers, "30%") && str_in(v_bad.unverified_numbers, "2")
+    assert has_q(v_bad, "unverified_number") && has_q(v_bad, "time_basis_missing")
+    assert v_bad.draft == "编写检查清单；效率提升30%，节省2小时"
+
+    let r_q = mk_rec("2222222222222224", 1u64, "项目", "",
+        [e.key()],
+        format_achievement_body(AchievementDraft { action: "编写检查清单", result: "效率提升30%", quant: "估计提升30%" })?)
+    let v_q = analyze_achievement(records, r_q)
+    assert !v_q.ready && v_q.status == "数字待核"
+    assert has_q(v_q, "quant_number_not_in_source") && has_q(v_q, "time_basis_missing")
+    assert v_q.quant_origin == "含本人补充数据（未全部见于所引原文）"
+
+    let e_time = mk_rec("1111111111111112", 1u64, "经历", "", [], "原流程每次 4 小时，用清单后每次 2 小时。")
+    let records_time: Vec<Record> = [e_time.clone()]
+    let r_t = mk_rec("2222222222222225", 1u64, "项目", "",
+        [e_time.key()],
+        format_achievement_body(AchievementDraft { action: "梳理清单", result: "每次节省2小时", quant: "原文记录由 4 小时降至 2 小时" })?)
+    let v_t = analyze_achievement(records_time, r_t)
+    assert v_t.ready && v_t.status == "已核对"
+    assert !has_q(v_t, "time_basis_missing")
+
+    let r_word = mk_rec("2222222222222226", 1u64, "项目", "",
+        [e.key()],
+        format_achievement_body(AchievementDraft { action: "统一整理流程", result: "流程更清晰" })?)
+    let v_word = analyze_achievement(records, r_word)
+    assert v_word.unverified_numbers.len() == 0u64
+}
+
+test "缺失、撤回、待确认与非经历依据绝不误认有效" {
+    let e1 = mk_rec("1111111111111111", 1u64, "经历", "", [], "一组试用清单。")
+    let j_unconfirmed = mk_rec("3333333333333331", 1u64, "判断", "待确认", [e1.key()], "善于整理流程")
+    let j_withdrawn = mk_rec("3333333333333332", 1u64, "判断", "已撤回", [e1.key()], "撤回的判断推断")
+    let p_person = mk_rec("4444444444444444", 1u64, "人物", "", [], "某人代称")
+
+    let rec_missing = mk_rec("2222222222222222", 1u64, "项目", "", ["5555555555555555.1", "bad-key"],
+        format_achievement_body(AchievementDraft { action: "做清单", result: "一组试用" })?)
+    let records_missing: Vec<Record> = [e1.clone(), rec_missing.clone()]
+    let v_missing = analyze_achievement(records_missing, rec_missing)
+    assert !v_missing.ready && !v_missing.evidence[0].exists && !v_missing.evidence[0].usable
+    assert v_missing.evidence[0].blocking && v_missing.evidence[0].code == "missing"
+    assert v_missing.evidence[1].code == "bad_key" && v_missing.evidence[1].blocking
+    assert has_q(v_missing, "missing") && has_q(v_missing, "bad_key")
+
+    let rec_wd = mk_rec("2222222222222223", 1u64, "项目", "", [e1.key(), j_withdrawn.key()],
+        format_achievement_body(AchievementDraft { action: "做清单", result: "一组试用", capability: "善于整理流程" })?)
+    let records_wd: Vec<Record> = [e1.clone(), j_withdrawn.clone(), rec_wd.clone()]
+    let v_wd = analyze_achievement(records_wd, rec_wd)
+    assert v_wd.withdrawn && !v_wd.ready && v_wd.status == "含已撤回依据"
+    assert v_wd.evidence[1].withdrawn && !v_wd.evidence[1].confirmed && !v_wd.evidence[1].usable
+    assert has_q(v_wd, "withdrawn")
+    assert v_wd.capability_status == "待确认推断（本人填写）"
+
+    let rec_uc = mk_rec("2222222222222224", 1u64, "项目", "", [e1.key(), j_unconfirmed.key()],
+        format_achievement_body(AchievementDraft { action: "做清单", result: "一组试用", capability: "善于整理流程" })?)
+    let records_uc: Vec<Record> = [e1.clone(), j_unconfirmed.clone(), rec_uc.clone()]
+    let v_uc = analyze_achievement(records_uc, rec_uc)
+    assert v_uc.evidence[1].status == "待确认判断" && !v_uc.evidence[1].confirmed
+    assert v_uc.capability_status == "待确认推断（本人填写）"
+    assert has_q(v_uc, "judgment_unconfirmed")
+    assert !v_uc.draft.contains("善于整理流程")
+
+    let j_confirmed = mk_rec("3333333333333333", 1u64, "判断", "已确认", [e1.key()], "善于整理流程")
+    let rec_cf = mk_rec("2222222222222225", 1u64, "项目", "", [e1.key(), j_confirmed.key()],
+        format_achievement_body(AchievementDraft { action: "做清单", result: "一组试用", capability: "善于整理流程" })?)
+    let records_cf: Vec<Record> = [e1.clone(), j_confirmed.clone(), rec_cf.clone()]
+    let v_cf = analyze_achievement(records_cf, rec_cf)
+    assert v_cf.evidence[1].confirmed && v_cf.evidence[1].status == "已确认判断"
+    assert v_cf.capability_status == "本人已确认（与关联判断一致）"
+    assert !v_cf.draft.contains("善于整理流程")
+
+    let rec_p = mk_rec("2222222222222226", 1u64, "项目", "", [p_person.key()],
+        format_achievement_body(AchievementDraft { action: "做清单", result: "有进展" })?)
+    let records_p: Vec<Record> = [p_person.clone(), rec_p.clone()]
+    let v_p = analyze_achievement(records_p, rec_p)
+    assert !v_p.ready && v_p.evidence[0].code == "unsupported_kind"
+    assert has_q(v_p, "evidence_no_experience")
+
+    let e_base = mk_rec("6666666666666666", 1u64, "经历", "", [], "基础经历第一版")
+    let e_base2 = mk_rec("6666666666666666", 2u64, "经历", "", [], "基础经历第二版")
+    let j_stale_base = mk_rec("3333333333333334", 1u64, "判断", "已确认", [e_base.key()], "旧依据上的判断")
+    let rec_jr = mk_rec("2222222222222227", 1u64, "项目", "", [e1.key(), j_stale_base.key()],
+        format_achievement_body(AchievementDraft { action: "做清单", result: "一组试用" })?)
+    let records_jr: Vec<Record> = [e1.clone(), e_base.clone(), e_base2.clone(), j_stale_base.clone(), rec_jr.clone()]
+    let v_jr = analyze_achievement(records_jr, rec_jr)
+    assert v_jr.evidence[1].review && v_jr.evidence[1].status == "待复核" && !v_jr.evidence[1].confirmed
+    assert v_jr.review && !v_jr.ready && v_jr.status == "待复核"
+
+    let archive = Archive {
+        root: "",
+        app_root: "",
+        root_id: .None,
+        records: [j_unconfirmed.clone(), e1.clone()],
+        latest: [j_unconfirmed.clone(), e1.clone()],
+    }
+    assert !archive.needs_review(j_unconfirmed)
+    assert !is_achievement_record(mk_rec("7777777777777777", 1u64, "经历", "", [], "【MyLifeOS 成果整理 v1】不是项目类型"))
+}
+priv fn has_blocking_q(view: AchievementView, code: str) -> bool {
+    for q in view.questions {
+        if q.code == code && q.blocking { return true }
+    }
+    false
+}
+
+priv fn mk_ach_link(uid: str, links: Vec<str>, action: str, result: str, quant: str) -> Record {
+    let body = try format_achievement_body(AchievementDraft {
+        action: action.clone(), result: result.clone(), quant: quant.clone(),
+    })
+    let text = match body {
+        .Ok(b) => b,
+        .Err(_) => "INVALID_TEST_BODY",
+    }
+    mk_rec(uid, 1u64, "项目", "", links, text)
+}
+test "单位区分与兼容：组人个次个月不误配、空格百分号与原文效率比例" {
+    let e_a = mk_rec("1111111111111111", 1u64, "经历", "", [], "清单写完后两个小组采用了。")
+    let recs_a: Vec<Record> = [e_a.clone()]
+    let r_a1 = mk_ach_link("2000000000000001", [e_a.key()], "编写清单", "两组采用", "")
+    let v_a1 = analyze_achievement(recs_a, r_a1)
+    assert v_a1.ready && v_a1.status == "已核对"
+
+    let e_b = mk_rec("1111111111111112", 1u64, "经历", "", [], "后来两组采用了清单。")
+    let recs_b: Vec<Record> = [e_b.clone()]
+    let r_b1 = mk_ach_link("2000000000000002", [e_b.key()], "编写清单", "两个小组采用了清单", "")
+    let v_b1 = analyze_achievement(recs_b, r_b1)
+    assert v_b1.ready && v_b1.status == "已核对"
+
+    let e_c = mk_rec("1111111111111113", 1u64, "经历", "", [], "清单被2 组采用。")
+    let recs_c: Vec<Record> = [e_c.clone()]
+    let r_c1 = mk_ach_link("2000000000000003", [e_c.key()], "编写清单", "两个小组采用", "")
+    assert analyze_achievement(recs_c, r_c1).ready
+
+    // 两组 不能证明 两个月 / 2人 / 2次 / 2个文档（单位不同）
+    let neg_results: [str; 4] = ["耗时两个月", "2人参与推广", "执行2次检查", "形成2个文档"]
+    for res in neg_results {
+        let rn = mk_ach_link("2000000000000004", [e_b.key()], "编写清单", res, "")
+        let vn = analyze_achievement(recs_b, rn)
+        assert !vn.ready && vn.status == "数字待核" && vn.unverified_numbers.len() > 0u64
+    }
+
+    // 空格后的百分号 30 % 与 30% 兼容；原文明确写效率提升30%时相同结果不因缺时长被误拦
+    let e_sp = mk_rec("1111111111111114", 1u64, "经历", "", [], "优化流程后效率提升 30 %。")
+    let recs_sp: Vec<Record> = [e_sp.clone()]
+    let r_sp = mk_ach_link("2000000000000005", [e_sp.key()], "优化流程", "效率提升30%", "")
+    let v_sp = analyze_achievement(recs_sp, r_sp)
+    assert v_sp.ready && v_sp.status == "已核对" && !has_q(v_sp, "time_basis_missing")
+
+    let r_sp2 = mk_ach_link("2000000000000006", [e_sp.key()], "优化流程", "效率提升30 %", "原文明确效率提升30%")
+    let v_sp2 = analyze_achievement(recs_sp, r_sp2)
+    assert v_sp2.ready && !has_q(v_sp2, "time_basis_missing")
+
+    // 原文仅两组采用，量化依据单填节省2小时 -> 不可放行已核对
+    let r_qh = mk_ach_link("2000000000000007", [e_b.key()], "编写清单", "两组采用了清单", "节省2小时")
+    let v_qh = analyze_achievement(recs_b, r_qh)
+    assert !v_qh.ready && v_qh.status != "已核对"
+    assert has_blocking_q(v_qh, "quant_extra_number")
+    assert v_qh.quant_origin == "含本人补充数据（未全部见于所引原文）"
+
+    // 据此声称节省工时 -> 同样不可放行已核对
+    let r_ts = mk_ach_link("2000000000000008", [e_b.key()], "编写清单", "节省工时明显", "节省2小时")
+    let v_ts = analyze_achievement(recs_b, r_ts)
+    assert !v_ts.ready && v_ts.status != "已核对"
+    assert has_blocking_q(v_ts, "quant_extra_number") && has_blocking_q(v_ts, "time_basis_missing")
+
+    // 工时依据若来自有效原文本身则可核对
+    let e_dur = mk_rec("1111111111111115", 1u64, "经历", "", [], "使用清单后每次节省2工时。")
+    let recs_dur: Vec<Record> = [e_dur.clone()]
+    let r_dur = mk_ach_link("2000000000000009", [e_dur.key()], "编写清单", "每次节省2小时", "原文记载节省2工时")
+    let v_dur = analyze_achievement(recs_dur, r_dur)
+    assert v_dur.ready && v_dur.status == "已核对"
+}
+
+test "长无单位中文数字串线性扫描与重复链接去重提取" {
+    let b = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < 20000u64 {
+        b.push_str("十一")
+        i += 1u64
+    }
+    b.push_str("。结尾无数量单位。")
+    let long_body = b.to_str() ?? ""
+    assert long_body.len() > 100000u64
+
+    let e = mk_rec("1111111111111116", 1u64, "经历", "", [], long_body)
+    // 重复关联同一个可用证据 3 次，验证去重后分析仍正确且不重复提取
+    let links: Vec<str> = [e.key(), e.key(), e.key()]
+    let r = mk_rec("2000000000000010", 1u64, "项目", "", links, format_achievement_body(AchievementDraft {
+        action: "梳理交付流程", result: "流程更加顺畅", quant: "",
+    })?)
+    let recs: Vec<Record> = [e.clone(), r.clone()]
+    let t0 = std.perf.now_ns()
+    let v = analyze_achievement(recs, r)
+    let dt = std.perf.now_ns() - t0
+    assert dt < 5000000000u64
+    assert v.ready && v.status == "已核对"
+    assert v.unverified_numbers.len() == 0u64
+    assert v.draft == "梳理交付流程；流程更加顺畅"
+    assert v.evidence.len() == 3u64 && v.evidence[0].usable
+}
+
+test "旧项目标题兼容：完整首行匹配、加载容错可读不标已核对、保存侧严格拒写" {
+    assert is_achievement_body("【MyLifeOS 成果整理 v1】\n- 个人行动：a\n- 结果：b\n- 量化依据：\n- 能力判断：")
+    assert is_achievement_body("【MyLifeOS 成果整理 v1】\r\n- 个人行动：a")
+    assert is_achievement_body("【MyLifeOS 成果整理 v1】")
+    assert !is_achievement_body("【MyLifeOS 成果整理 v1】附注")
+    assert !is_achievement_body("【MyLifeOS 成果整理 v1】 旧标题")
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-legacy-ach-title")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_ach_guide(app)?
+        let data = tmp.join("档案")?
+        std.sys.Fs.create_dir(data)?
+        std.sys.Fs.write(join_path(data, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n旧说明\n"))?
+
+        let body_plain = "普通旧项目总结正文"
+        let body_prefix = "【MyLifeOS 成果整理 v1】补充说明（首行不完全相同，按普通项目处理）\n第二行备注"
+        let body_broken = "【MyLifeOS 成果整理 v1】\n- 个人行动：碰巧写了相同首行但只有一行说明"
+        let r_plain = mk_rec("aaaaaaaaaaaaaaaa", 1u64, "项目", "", [], body_plain)
+        let r_prefix = mk_rec("bbbbbbbbbbbbbbbb", 1u64, "项目", "", [], body_prefix)
+        let r_broken = mk_rec("cccccccccccccccc", 1u64, "项目", "", [], body_broken)
+        for rec in [r_plain.clone(), r_prefix.clone(), r_broken.clone()] {
+            let name = "${rec.uid}.1.md"
+            std.sys.Fs.write(join_path(data, name), std.bytes.of_str(rec.markdown()))?
+        }
+
+        let book = Archive.open(data, app, false)?
+        assert book.records.len() == 3u64
+        assert body_of_key(book.records, r_plain.key()) == body_plain
+        assert body_of_key(book.records, r_prefix.key()) == body_prefix
+        assert body_of_key(book.records, r_broken.key()) == body_broken
+
+        assert !is_achievement_record(r_plain)
+        assert !is_achievement_record(r_prefix)
+        assert is_achievement_record(r_broken)
+
+        let views = build_achievements(book)
+        assert views.len() == 1u64
+        let vb = views[0]
+        assert vb.key == r_broken.key() && vb.status == "格式无效" && !vb.ready
+        assert vb.blocking_count > 0u64 && has_q(vb, "bad_format")
+
+        // 保存侧严格拒写：同首行但非四行格式不能通过 Archive.save 写入
+        let files_before = std.sys.Fs.list(data)?.len()
+        let bad = try book.save("【MyLifeOS 成果整理 v1】\n- 个人行动：新写的坏格式", "项目", "", "", [], .None)
+        assert bad.is_err()
+        if bad is .Err(e) { assert e.message().contains("成果整理格式无效") }
+        assert std.sys.Fs.list(data)?.len() == files_before
+        assert book.records.len() == 3u64
+
+        // 旧库仍可正常追加合法成果并再次打开，旧坏格式项目依然可读且不标已核对
+        let valid_body = format_achievement_body(AchievementDraft { action: "写清单", result: "两组采用" })?
+        let e_ok = book.save("后来两组采用了清单。", "经历", "", "", [], .None)?
+        let ok_save = book.save(valid_body, "项目", "", "", [e_ok.key()], .None)?
+        assert ok_save.kind == "项目"
+        let again = Archive.open(data, app, false)?
+        assert again.records.len() == 5u64
+        assert body_of_key(again.records, r_broken.key()) == body_broken
+        let views2 = build_achievements(again)
+        assert views2.len() == 2u64
+        let mut_bad_seen = false
+        let mut_ok_seen = false
+        for v in views2 {
+            if v.key == r_broken.key() {
+                assert !v.ready && v.status == "格式无效"
+                mut_bad_seen = true
+            }
+            if v.key == ok_save.key() {
+                assert v.ready
+                mut_ok_seen = true
+            }
+        }
+        assert mut_bad_seen && mut_ok_seen
+    }
+}

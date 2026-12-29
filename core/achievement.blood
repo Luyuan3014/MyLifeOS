@@ -1,0 +1,507 @@
+namespace mylifeos.core
+
+pub const ACHIEVEMENT_HEADER: str = "【MyLifeOS 成果整理 v1】"
+pub const MAX_ACHIEVEMENT_FIELD_BYTES: u64 = 4096u64
+
+priv const ACTION_PREFIX: str = "- 个人行动："
+priv const RESULT_PREFIX: str = "- 结果："
+priv const QUANT_PREFIX: str = "- 量化依据："
+priv const CAP_PREFIX: str = "- 能力判断："
+
+priv const TIME_SAVE_WORDS: [str; 5] = ["节省工时", "省工时", "节省小时", "省小时", "减少工时"]
+priv const EFF_WORDS: [str; 7] = ["节省", "效率", "工时", "耗时", "缩短", "提效", "提速"]
+
+@derive(std.Json, Eq)
+pub struct AchievementDraft {
+    pub action: str,
+    pub result: str,
+    pub quant: str = "",
+    pub capability: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct GapQuestion {
+    pub code: str,
+    pub field: str,
+    pub text: str,
+    pub blocking: bool,
+}
+
+@derive(std.Json, Eq)
+pub struct AchievementView {
+    pub key: str,
+    pub uid: str,
+    pub version: u64,
+    pub created: str = "",
+    pub when: str = "",
+    pub action: str = "",
+    pub result: str = "",
+    pub quant: str = "",
+    pub capability: str = "",
+    pub draft: str = "",
+    pub draft_source: str = "本人填写（个人行动与结果）",
+    pub links: Vec<str> = [],
+    pub evidence: Vec<EvidenceItem> = [],
+    pub review: bool = false,
+    pub stale: bool = false,
+    pub withdrawn: bool = false,
+    pub ready: bool = false,
+    pub status: str = "",
+    pub quant_origin: str = "",
+    pub capability_status: str = "",
+    pub unverified_numbers: Vec<str> = [],
+    pub questions: Vec<GapQuestion> = [],
+    pub question_count: u64 = 0,
+    pub blocking_count: u64 = 0,
+}
+
+priv fn invalid_format(message: str) -> ArchiveError {
+    ArchiveError { kind: ArchiveErrorKind.Invalid, message: message.clone() }
+}
+
+priv fn check_field(label: str, value: str) -> str fails { ArchiveError } {
+    if value.contains("\n") || value.contains("\r") {
+        fail invalid_format("${label} 只能填写一段文字，不能换行。")
+    }
+    for i in 0..value.len() {
+        if value.byte(i) == 0u8 { fail invalid_format("${label} 不能包含 NUL 字符。") }
+    }
+    let v = unicode_trim(value)
+    if v.len() > MAX_ACHIEVEMENT_FIELD_BYTES {
+        fail invalid_format("${label} 过长（上限 4096 字节）。")
+    }
+    v
+}
+
+pub fn is_achievement_body(body: str) -> bool {
+    if !body.starts_with(ACHIEVEMENT_HEADER) { return false }
+    if body.len() == ACHIEVEMENT_HEADER.len() { return true }
+    let b = body.byte(ACHIEVEMENT_HEADER.len())
+    b == 10u8 || b == 13u8
+}
+
+pub fn is_achievement_record(r: Record) -> bool {
+    r.kind == "项目" && is_achievement_body(r.body)
+}
+
+pub fn format_achievement_body(draft: AchievementDraft) -> str fails { ArchiveError } {
+    let a = check_field("个人行动", draft.action)?
+    let r = check_field("结果", draft.result)?
+    let q = check_field("量化依据", draft.quant)?
+    let c = check_field("能力判断", draft.capability)?
+    "${ACHIEVEMENT_HEADER}\n${ACTION_PREFIX}${a}\n${RESULT_PREFIX}${r}\n${QUANT_PREFIX}${q}\n${CAP_PREFIX}${c}"
+}
+
+pub fn parse_achievement_body(body: str) -> Option<AchievementDraft> {
+    if !is_achievement_body(body) { return .None }
+    let lines = normalize_newlines(body).split("\n")
+    let non_empty: Vec<str> = []
+    for line in lines {
+        if unicode_trim(line).len() > 0u64 { non_empty.push(line.clone()) }
+    }
+    if non_empty.len() != 5u64 || non_empty[0] != ACHIEVEMENT_HEADER { return .None }
+    if !non_empty[1].starts_with(ACTION_PREFIX) || !non_empty[2].starts_with(RESULT_PREFIX) ||
+        !non_empty[3].starts_with(QUANT_PREFIX) || !non_empty[4].starts_with(CAP_PREFIX) {
+        return .None
+    }
+    let a = try check_field("个人行动", non_empty[1][ACTION_PREFIX.len()..])
+    let r = try check_field("结果", non_empty[2][RESULT_PREFIX.len()..])
+    let q = try check_field("量化依据", non_empty[3][QUANT_PREFIX.len()..])
+    let c = try check_field("能力判断", non_empty[4][CAP_PREFIX.len()..])
+    match (a, r, q, c) {
+        (.Ok(av), .Ok(rv), .Ok(qv), .Ok(cv)) => .Some(AchievementDraft { action: av, result: rv, quant: qv, capability: cv }),
+        _ => .None,
+    }
+}
+
+pub fn validate_achievement_body(body: str) fails { ArchiveError } {
+    if parse_achievement_body(body) is .None {
+        fail invalid_format("成果整理格式无效：首行须为「${ACHIEVEMENT_HEADER}」，其后依次为「- 个人行动：」「- 结果：」「- 量化依据：」「- 能力判断：」四行（值可留空、不可换行、每项不超过 4096 字节）。")
+    }
+}
+
+priv struct NumToken {
+    raw: str,
+    value: str,
+    unit: str,
+}
+
+priv fn um(canon: str, lit: str, from: u64) -> UnitMatch {
+    UnitMatch { unit: canon.clone(), from, to: from + lit.len() }
+}
+
+priv struct UnitMatch {
+    unit: str,
+    from: u64,
+    to: u64,
+}
+
+priv fn unit_at(text: str, pos_start: u64, percent: bool) -> UnitMatch {
+    let pos = pos_start
+    while pos < text.len() && text.byte(pos) == 32u8 { pos += 1u64 }
+    if percent { return UnitMatch { unit: "%", from: pos, to: pos } }
+    let after = text[pos..]
+    if after.starts_with("%") { return um("%", "%", pos) }
+    if after.starts_with("％") { return um("%", "％", pos) }
+    if after.starts_with("小时") { return um("小时", "小时", pos) }
+    if after.starts_with("工时") { return um("小时", "工时", pos) }
+    if after.starts_with("分钟") { return um("分钟", "分钟", pos) }
+    if after.starts_with("个月") { return um("个月", "个月", pos) }
+    if after.starts_with("天") { return um("天", "天", pos) }
+    if after.starts_with("周") { return um("周", "周", pos) }
+    if after.starts_with("年") { return um("年", "年", pos) }
+    if after.starts_with("倍") { return um("倍", "倍", pos) }
+    if after.starts_with("小组") { return um("组", "小组", pos) }
+    if after.starts_with("组") { return um("组", "组", pos) }
+    if after.starts_with("个") {
+        let rest = after[3u64..]
+        if rest.starts_with("小组") { return um("组", "个小组", pos) }
+        if rest.starts_with("组") { return um("组", "个组", pos) }
+        if rest.starts_with("人") { return um("人", "个人", pos) }
+        if rest.starts_with("次") { return um("次", "个次", pos) }
+        return um("个", "个", pos)
+    }
+    if after.starts_with("人") { return um("人", "人", pos) }
+    if after.starts_with("名") { return um("人", "名", pos) }
+    if after.starts_with("次") { return um("次", "次", pos) }
+    if after.starts_with("项") { return um("项", "项", pos) }
+    if after.starts_with("条") { return um("条", "条", pos) }
+    if after.starts_with("份") { return um("份", "份", pos) }
+    if after.starts_with("件") { return um("件", "件", pos) }
+    UnitMatch { unit: "", from: pos, to: pos }
+}
+
+priv fn is_duration_unit(unit: str) -> bool {
+    unit == "小时" || unit == "分钟" || unit == "个月" || unit == "天" || unit == "周" || unit == "年"
+}
+priv fn cn_digit_val(ch: str) -> i64 {
+    if ch == "零" { return 0i64 }
+    if ch == "一" { return 1i64 }
+    if ch == "二" || ch == "两" { return 2i64 }
+    if ch == "三" { return 3i64 }
+    if ch == "四" { return 4i64 }
+    if ch == "五" { return 5i64 }
+    if ch == "六" { return 6i64 }
+    if ch == "七" { return 7i64 }
+    if ch == "八" { return 8i64 }
+    if ch == "九" { return 9i64 }
+    -1i64
+}
+
+priv fn is_cn_num_char(ch: str) -> bool {
+    cn_digit_val(ch) >= 0i64 || ch == "十" || ch == "百"
+}
+
+priv fn u64_text(n: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64(n)
+    b.to_str() ?? ""
+}
+
+priv fn extract_numbers(text: str) -> Vec<NumToken> {
+    let out: Vec<NumToken> = []
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        let b = text.byte(i)
+        if b >= '0' && b <= '9' {
+            let int_start = i
+            while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1u64 }
+            let int_end = i
+            let frac_start = i
+            let frac_end = i
+            if i + 1u64 < n && text.byte(i) == '.' && text.byte(i + 1u64) >= '0' && text.byte(i + 1u64) <= '9' {
+                i += 1u64
+                frac_start = i
+                while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1u64 }
+                frac_end = i
+            }
+            let digit_end = i
+            let percent = false
+            let ppos = i
+            while ppos < n && text.byte(ppos) == 32u8 { ppos += 1u64 }
+            if ppos < n && text.byte(ppos) == 37u8 {
+                percent = true
+                i = ppos + 1u64
+            } else if ppos + 3u64 <= n && text.byte(ppos) == 239u8 && text.byte(ppos + 1u64) == 188u8 && text.byte(ppos + 2u64) == 133u8 {
+                percent = true
+                i = ppos + 3u64
+            }
+            let rb = std.bytes.Bytes.new()
+            rb.push_str(text[int_start..digit_end])
+            if percent { rb.push_byte(37u8) }
+            let raw = rb.to_str() ?? ""
+            let zs = 0u64
+            while zs + 1u64 < (int_end - int_start) && text.byte(int_start + zs) == 48u8 { zs += 1u64 }
+            let fb = std.bytes.Bytes.new()
+            fb.push_str(text[int_start + zs..int_end])
+            if frac_end > frac_start {
+                let fl = frac_end
+                while fl > frac_start && text.byte(fl - 1u64) == 48u8 { fl -= 1u64 }
+                if fl > frac_start {
+                    fb.push_byte(46u8)
+                    fb.push_str(text[frac_start..fl])
+                }
+            }
+            let um = unit_at(text, digit_end, percent)
+            let unit_str = if um.unit.len() == 0u64 { "数" } else { um.unit }
+            out.push(NumToken { raw, value: fb.to_str() ?? "", unit: unit_str })
+            continue
+        }
+        if b < 128u8 {
+            i += 1u64
+            continue
+        }
+        let d0 = std.text.decode_char(text, i)
+        let ch0 = text[i..i + d0.len]
+        if !is_cn_num_char(ch0) {
+            i += d0.len
+            continue
+        }
+        let prev_is_di = false
+        if i > 0u64 {
+            let ps = std.text.char_start_before(text, i)
+            if text[ps..i] == "第" { prev_is_di = true }
+        }
+        let start = i
+        let total: u64 = 0u64
+        let section: u64 = 0u64
+        let overflow = false
+        while i < n {
+            let d = std.text.decode_char(text, i)
+            let ch = text[i..i + d.len]
+            let dv = cn_digit_val(ch)
+            if dv >= 0i64 {
+                if !overflow { section = dv.to_u64() }
+                i += d.len
+                continue
+            }
+            if ch == "十" || ch == "百" {
+                let unit: u64 = if ch == "十" { 10u64 } else { 100u64 }
+                let base = if section == 0u64 { 1u64 } else { section }
+                if !overflow {
+                    if total > 1000000000u64 || base * unit > 1000000000u64 - total {
+                        overflow = true
+                    } else {
+                        total += base * unit
+                    }
+                    section = 0u64
+                }
+                i += d.len
+                continue
+            }
+            break
+        }
+        let um = unit_at(text, i, false)
+        if !prev_is_di && !overflow && um.unit.len() > 0u64 {
+            out.push(NumToken {
+                raw: text[start..um.to].clone(),
+                value: u64_text(total + section),
+                unit: um.unit,
+            })
+        }
+    }
+    out
+}
+priv fn num_in(tokens: Vec<NumToken>, value: str, unit: str) -> bool {
+    for t in tokens {
+        if t.value == value && t.unit == unit { return true }
+    }
+    false
+}
+priv fn push_unique_num(mut list: Vec<NumToken>, tok: NumToken) {
+    if !num_in(list, tok.value, tok.unit) {
+        list.push(tok.clone())
+    }
+}
+
+
+priv fn contains_any(text: str, words: [str]) -> bool {
+    for w in words {
+        if text.contains(w) { return true }
+    }
+    false
+}
+
+priv fn push_question(mut qs: Vec<GapQuestion>, code: str, field: str, text: str, blocking: bool) {
+    qs.push(GapQuestion { code: code.clone(), field: field.clone(), text: text.clone(), blocking })
+}
+
+priv fn find_body(records: Vec<Record>, key: str) -> str {
+    let idx = find_record_index(records, key) ?? u64.MAX
+    if idx == u64.MAX { return "" }
+    records[idx].body.clone()
+}
+
+pub fn analyze_achievement(records: Vec<Record>, r: Record) -> AchievementView {
+    let view = AchievementView {
+        key: r.key(),
+        uid: r.uid.clone(),
+        version: r.version,
+        created: r.created.clone(),
+        when: r.when.clone(),
+        links: [],
+    }
+    for k in r.links { view.links.push(k.clone()) }
+    let parsed = parse_achievement_body(r.body)
+    if parsed is .None {
+        view.status = "格式无效"
+        let qs: Vec<GapQuestion> = []
+        push_question(mut qs, "bad_format", "body", "成果整理正文格式无法解析，请通过成果修订恢复四个规范字段后再核对。", true)
+        view.questions = qs
+        view.question_count = 1u64
+        view.blocking_count = 1u64
+        view.ready = false
+        return view
+    }
+    let .Some(d) = parsed else { return view }
+    view.action = d.action.clone()
+    view.result = d.result.clone()
+    view.quant = d.quant.clone()
+    view.capability = d.capability.clone()
+    let parts: Vec<str> = []
+    if d.action.len() > 0u64 { parts.push(d.action.clone()) }
+    if d.result.len() > 0u64 { parts.push(d.result.clone()) }
+    view.draft = std.text.join(parts, "；")
+
+    let qs: Vec<GapQuestion> = []
+    let unverified: Vec<str> = []
+    let evidence = resolve_evidence(records, r.links)
+    let source_nums: Vec<NumToken> = []
+    let has_exp_link = false
+    let has_confirmed_judgment = false
+    let source_time_basis = false
+    let confirmed_bodies: Vec<str> = []
+    let seen_source_keys = Set.new<str>()
+    let seen_judge_keys = Set.new<str>()
+
+    for item in evidence {
+        if item.review { view.review = true }
+        if item.stale { view.stale = true }
+        if item.withdrawn { view.withdrawn = true }
+        if item.kind == "经历" && item.exists { has_exp_link = true }
+        if item.usable && !seen_source_keys.contains(item.key) {
+            seen_source_keys.insert(item.key.clone())
+            let toks = extract_numbers(find_body(records, item.key))
+            for tok in toks {
+                if is_duration_unit(tok.unit) { source_time_basis = true }
+                source_nums.push(tok.clone())
+            }
+        }
+        if item.kind == "判断" && item.confirmed {
+            has_confirmed_judgment = true
+            if !seen_judge_keys.contains(item.key) {
+                seen_judge_keys.insert(item.key.clone())
+                confirmed_bodies.push(unicode_trim(find_body(records, item.key)))
+            }
+        }
+        if item.note.len() > 0u64 {
+            push_question(mut qs, item.code, "evidence", item.note, item.blocking)
+        }
+    }
+    view.evidence = evidence
+
+    if r.links.len() == 0u64 {
+        push_question(mut qs, "evidence_none", "evidence", "尚未关联任何原文版本：请关联至少一条「经历」记录作为成果依据。", true)
+    } else if !has_exp_link {
+        push_question(mut qs, "evidence_no_experience", "evidence", "未关联「经历」类原文：判断或其他记录不能单独替代经历原文。", true)
+    }
+    if d.action.len() == 0u64 {
+        push_question(mut qs, "action_missing", "action", "请补充你本人采取的具体行动（区分本人行动与团队整体行为）。", true)
+    }
+    if d.result.len() == 0u64 {
+        push_question(mut qs, "result_missing", "result", "请补充实际结果；没有量化数据时可先写定性结果，不要编造数字。", true)
+    }
+
+    let quant_nums = extract_numbers(d.quant)
+    let claim_nums: Vec<NumToken> = []
+    for tok in extract_numbers(d.action) { push_unique_num(mut claim_nums, tok) }
+    for tok in extract_numbers(d.result) { push_unique_num(mut claim_nums, tok) }
+    for tok in claim_nums {
+        if num_in(source_nums, tok.value, tok.unit) { continue }
+        if !unverified.contains(tok.raw) { unverified.push(tok.raw.clone()) }
+        if num_in(quant_nums, tok.value, tok.unit) {
+            push_question(mut qs, "quant_number_not_in_source", "quant", "数字「${tok.raw}」只见于本人填写的量化依据，未见于当前有效的所引原文；请关联记载该数据的原文版本，或删去/改写该数字。", true)
+        } else {
+            push_question(mut qs, "unverified_number", "result", "数字「${tok.raw}」缺乏依据：未出现在当前有效原文或量化依据中，请补充真实出处或删去该数字。", true)
+        }
+    }
+
+    for tok in quant_nums {
+        if num_in(source_nums, tok.value, tok.unit) || num_in(claim_nums, tok.value, tok.unit) { continue }
+        if !unverified.contains(tok.raw) { unverified.push(tok.raw.clone()) }
+        push_question(mut qs, "quant_extra_number", "quant", "量化依据中的「${tok.raw}」未见于当前有效的所引原文，不能作为已核对依据；请关联记载该数据的原文版本，或删去/改写该数字。", true)
+    }
+    if d.quant.len() == 0u64 {
+        view.quant_origin = "未填写"
+    } else if quant_nums.len() == 0u64 {
+        view.quant_origin = "本人填写说明（无数字）"
+    } else {
+        let all_in_source = true
+        for tok in quant_nums {
+            if !num_in(source_nums, tok.value, tok.unit) { all_in_source = false }
+        }
+        view.quant_origin = if all_in_source { "原文证据支持" } else { "含本人补充数据（未全部见于所引原文）" }
+    }
+
+    let eff_claim = contains_any(d.action, EFF_WORDS) || contains_any(d.result, EFF_WORDS)
+    let time_save_claim = contains_any(d.action, TIME_SAVE_WORDS) || contains_any(d.result, TIME_SAVE_WORDS)
+    if eff_claim && (unverified.len() > 0u64 || (time_save_claim && !source_time_basis)) {
+        push_question(mut qs, "time_basis_missing", "quant", "结果或行动涉及效率/节省工时变化且缺乏当前有效原文支持：请补充记载该数据的原文版本，没有数据时请改为定性描述，不要估算数字（系统不会生成数字）。", true)
+    } else if d.quant.len() == 0u64 {
+        push_question(mut qs, "quant_optional", "quant", "是否有可核对的采用范围或节省工时数据？量化依据尚未填写；若原文没有工时或效率记录，请保持定性表述，不要估算数字（可留空）。", false)
+    }
+
+    let cap_match = false
+    if d.capability.len() > 0u64 {
+        for cb in confirmed_bodies {
+            if cb == d.capability { cap_match = true }
+        }
+    }
+    if d.capability.len() == 0u64 {
+        view.capability_status = if has_confirmed_judgment { "由关联已确认判断支撑" } else { "未填写" }
+    } else if cap_match {
+        view.capability_status = "本人已确认（与关联判断一致）"
+    } else {
+        view.capability_status = "待确认推断（本人填写）"
+        push_question(mut qs, "capability_inferred", "capability", "能力判断「${d.capability}」属于本人填写的推断（尚未作为已确认判断核对），已与原文证据分开标注。", false)
+    }
+
+    view.questions = qs
+    view.unverified_numbers = unverified
+    view.question_count = view.questions.len()
+    for q in view.questions {
+        if q.blocking { view.blocking_count += 1u64 }
+    }
+    view.ready = view.blocking_count == 0u64
+    if view.review {
+        view.status = "待复核"
+    } else if view.withdrawn {
+        view.status = "含已撤回依据"
+    } else if view.unverified_numbers.len() > 0u64 {
+        view.status = "数字待核"
+    } else if view.blocking_count > 0u64 {
+        view.status = "待补充"
+    } else {
+        view.status = "已核对"
+    }
+    view
+}
+
+pub fn achievement_needs_review(records: Vec<Record>, r: Record) -> bool {
+    if !is_achievement_record(r) { return false }
+    for item in resolve_evidence(records, r.links) {
+        if item.review { return true }
+    }
+    false
+}
+
+pub fn build_achievements(book: Archive) -> Vec<AchievementView> {
+    let out: Vec<AchievementView> = []
+    for r in book.latest {
+        if is_achievement_record(r) {
+            out.push(analyze_achievement(book.records, r))
+        }
+    }
+    out
+}
