@@ -116,4 +116,40 @@ respond({id: last().id, ok: true, data: snapshot("戊")})
 assert.equal((await p14).folder, "戊")
 ok("cancel while uncertain keeps block; late response after resync ignored")
 
+const achItem = {
+  key: "0123456789abcdef.1", uid: "0123456789abcdef", version: 1,
+  draft: "编写清单；两组采用", status: "待复核", review: true, ready: false,
+  links: ["1111111111111111.1"], evidence: [], questions: [], unverified_numbers: [],
+}
+const withAch = (achievements) => ({...snapshot("己"), achievements})
+const pAch1 = bridge.save(values, null)
+respond({id: last().id, ok: true, data: withAch([achItem])})
+const rAch1 = await pAch1
+assert.equal(rAch1.achievements.length, 1)
+assert.equal(rAch1.achievements[0].status, "待复核")
+assert.equal(rAch1.achievements[0].links[0], "1111111111111111.1")
+ok("achievement snapshot passes save bridge")
+
+const pAch2 = bridge.save(values, null)
+respond({id: last().id, ok: true, data: withAch("not-an-array")})
+const rAch2 = await pAch2
+assert.ok("error" in rAch2 && rAch2.error.includes("无法确认保存结果"))
+const pAch3 = bridge.save(values, null)
+respond({id: last().id, ok: true, data: snapshot("己")})
+await pAch3
+ok("malformed achievements array rejected on save")
+
+const pAch4 = bridge.choose()
+respond({id: last().id, ok: true, data: withAch({bad: 1})})
+const rAch4 = await pAch4
+assert.ok("error" in rAch4)
+const beforeAchBlock = count()
+assert.ok("error" in (await bridge.save(values, null)))
+assert.equal(count(), beforeAchBlock)
+const pAch5 = bridge.choose()
+respond({id: last().id, ok: true, data: withAch([achItem])})
+const rAch5 = await pAch5
+assert.equal(rAch5.achievements[0].key, achItem.key)
+ok("malformed achievements on choose blocks save until resync")
+
 console.log(JSON.stringify({passed: true, checks}))

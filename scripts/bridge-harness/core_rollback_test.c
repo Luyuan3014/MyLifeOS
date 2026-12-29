@@ -76,6 +76,130 @@ static char *build_big_save(const char *id, size_t body_len) {
     return buf;
 }
 
+static int extract_selected_key(char *out, size_t cap) {
+    const char *needle = "\"selected\":\"";
+    char *p = g_last ? strstr(g_last, needle) : NULL;
+    if (!p) return 0;
+    p += strlen(needle);
+    char *end = strchr(p, '"');
+    if (!end || (size_t)(end - p) >= cap) return 0;
+    size_t n = (size_t)(end - p);
+    memcpy(out, p, n);
+    out[n] = '\0';
+    return n > 0;
+}
+
+static int json_escape(const char *src, char *dst, size_t cap) {
+    size_t w = 0u;
+    for (const char *p = src; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        const char *rep = NULL;
+        char tmp[3] = {'\\', (char)c, '\0'};
+        if (c == '\\' || c == '"') rep = tmp;
+        else if (c == '\n') rep = "\\n";
+        else if (c == '\r') rep = "\\r";
+        else if (c < 0x20u) return 0;
+        if (rep) {
+            size_t rl = strlen(rep);
+            if (w + rl >= cap) return 0;
+            memcpy(dst + w, rep, rl);
+            w += rl;
+        } else {
+            if (w + 1u >= cap) return 0;
+            dst[w++] = (char)c;
+        }
+    }
+    dst[w] = '\0';
+    return 1;
+}
+
+static int send_save_custom(handle_request_fn fn, const char *id, const char *kind, const char *body, const char *links_json, const char *prev_key, const char *app_utf8, uint64_t *state) {
+    char ekind[64], ebody[16384], links_buf[4096];
+    if (!json_escape(kind, ekind, sizeof(ekind)) || !json_escape(body, ebody, sizeof(ebody))) return -1;
+    strncpy(links_buf, links_json ? links_json : "[]", sizeof(links_buf) - 1u);
+    links_buf[sizeof(links_buf) - 1u] = '\0';
+    char prev[96];
+    if (prev_key) snprintf(prev, sizeof(prev), "\"%s\"", prev_key);
+    else snprintf(prev, sizeof(prev), "null");
+    size_t need = strlen(id) + strlen(ekind) + strlen(ebody) + strlen(links_buf) + strlen(prev) + 256u;
+    char *req = (char *)malloc(need);
+    if (!req) return -1;
+    snprintf(req, need, "{\"id\":\"%s\",\"method\":\"save\",\"params\":{\"values\":{\"kind\":\"%s\",\"when\":\"\",\"state\":\"\",\"body\":\"%s\",\"links\":%s},\"previous\":%s}}",
+        id, ekind, ebody, links_buf, prev);
+    int32_t rc = call_req(fn, req, strlen(req), app_utf8, state);
+    free(req);
+    return rc;
+}
+
+static int achievement_bridge_flow(handle_request_fn fn, const wchar_t *dir_ach, const char *app_utf8, uint64_t *state, int *subchecks, int *file_delta_after_reject) {
+    CreateDirectoryW(dir_ach, NULL);
+    char ach_utf8[2048];
+    wide_to_utf8(dir_ach, ach_utf8, sizeof(ach_utf8));
+    strncpy(g_choose_path, ach_utf8, sizeof(g_choose_path) - 1u);
+    g_respond_rc = 0;
+    const char *c0 = "{\"id\":\"ach-c0\",\"method\":\"choose\",\"params\":{}}";
+    int c_ok = (call_req(fn, c0, strlen(c0), app_utf8, state) == 0 && g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"achievements\":[]"));
+
+    const char *priv_body = "私人童年回忆与第三人林某某的秘密标记ZUOWEN100";
+    int priv_ok = (send_save_custom(fn, "ach-priv", "经历", priv_body, "[]", NULL, app_utf8, state) == 0 && g_last && strstr(g_last, "\"ok\":true"));
+
+    const char *src1 = "我和同事甲整理了交付问题，写了清单，后来两组采用了我的清单。";
+    int e1_ok = (send_save_custom(fn, "ach-e1", "经历", src1, "[]", NULL, app_utf8, state) == 0 && g_last && strstr(g_last, "\"ok\":true"));
+    char e1_key[64] = "", e2_key[64] = "", a1_key[64] = "";
+    int k1_ok = extract_selected_key(e1_key, sizeof(e1_key));
+
+    char links1[128];
+    snprintf(links1, sizeof(links1), "[\"%s\"]", e1_key);
+    const char *abody1 = "【MyLifeOS 成果整理 v1】\n- 个人行动：编写交付检查清单\n- 结果：两组采用了清单\n- 量化依据：\n- 能力判断：";
+    int a1_ok = (send_save_custom(fn, "ach-a1", "项目", abody1, links1, NULL, app_utf8, state) == 0 && g_last && strstr(g_last, "\"ok\":true"));
+    int ka1_ok = extract_selected_key(a1_key, sizeof(a1_key));
+    int a1_draft_ok = (g_last && strstr(g_last, "\"draft\":\"编写交付检查清单；两组采用了清单\"") && strstr(g_last, "\"status\":\"已核对\"") && strstr(g_last, "\"ready\":true"));
+
+    int e2_ok = (send_save_custom(fn, "ach-e2", "经历", "我写了清单，后来只有一组试用过。", "[]", e1_key, app_utf8, state) == 0 && g_last && strstr(g_last, "\"ok\":true"));
+    int k2_ok = extract_selected_key(e2_key, sizeof(e2_key));
+
+    int stale_ok = 0;
+    if (g_last && strstr(g_last, "\"ok\":true")) {
+        char pat_links[160], pat_lk[160];
+        snprintf(pat_links, sizeof(pat_links), "\"links\":[\"%s\"]", e1_key);
+        snprintf(pat_lk, sizeof(pat_lk), "\"latest_key\":\"%s\"", e2_key);
+        stale_ok = (strstr(g_last, "\"achievements\":[{") != NULL
+            && strstr(g_last, "\"status\":\"待复核\"") != NULL
+            && strstr(g_last, pat_links) != NULL
+            && strstr(g_last, pat_lk) != NULL);
+    }
+
+    wchar_t pat1[2200];
+    _snwprintf(pat1, 2200, L"%ls\\*.md", dir_ach);
+    WIN32_FIND_DATAW fd;
+    int files_before = 0;
+    HANDLE h = FindFirstFileW(pat1, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do { if (wcscmp(fd.cFileName, L"档案格式.md") != 0) files_before++; } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    int reject_ok = (send_save_custom(fn, "ach-bad", "项目", "【MyLifeOS 成果整理 v1】\n- 个人行动：坏格式", links1, NULL, app_utf8, state) == 0
+        && g_last && strstr(g_last, "\"ok\":false") && strstr(g_last, "成果整理格式无效"));
+    int files_after = 0;
+    h = FindFirstFileW(pat1, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do { if (wcscmp(fd.cFileName, L"档案格式.md") != 0) files_after++; } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    *file_delta_after_reject = files_after - files_before;
+
+    char links2[128];
+    snprintf(links2, sizeof(links2), "[\"%s\"]", e2_key);
+    const char *abody2 = "【MyLifeOS 成果整理 v1】\n- 个人行动：编写交付检查清单\n- 结果：一组试用过清单\n- 量化依据：\n- 能力判断：";
+    int re_ok = (send_save_custom(fn, "ach-a2", "项目", abody2, links2, a1_key, app_utf8, state) == 0
+        && g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"status\":\"已核对\"") && strstr(g_last, "\"ready\":true"));
+
+    subchecks[0] = c_ok; subchecks[1] = priv_ok; subchecks[2] = e1_ok && k1_ok;
+    subchecks[3] = a1_ok && ka1_ok && a1_draft_ok; subchecks[4] = e2_ok && k2_ok;
+    subchecks[5] = stale_ok; subchecks[6] = reject_ok; subchecks[7] = re_ok;
+    return c_ok && priv_ok && e1_ok && k1_ok && a1_ok && ka1_ok && a1_draft_ok && e2_ok && k2_ok && stale_ok && reject_ok && re_ok && (files_after == files_before);
+}
+
 int main(void) {
     wchar_t exe[2048];
     if (!GetModuleFileNameW(NULL, exe, 2048)) return 2;
@@ -148,14 +272,29 @@ int main(void) {
     size_t big_choose_response = g_last_len;
     int big_choose_ok = (rc4 == 0 && g_last && strstr(g_last, "\"ok\":true") && big_choose_response > 16u * 1024u * 1024u);
 
-    int passed = choose_a && choose_b_failed && save_stayed_a && big_save_ok && big_choose_ok;
-    printf("{\"passed\":%s,\"checks\":{\"chooseA\":%s,\"chooseBResponseDelivered\":%s,\"saveStayedInA\":%s,\"bigSaveResponse\":%s,\"bigChooseResponse\":%s},\"bigSaveResponseBytes\":%zu,\"bigChooseResponseBytes\":%zu,\"recordsA\":%d,\"recordsB\":%d}\n",
+    wchar_t dir_ach[2048];
+    _snwprintf(dir_ach, 2048, L"%ls\\dataAch", base);
+    int ach_sub[8] = {0};
+    int ach_file_delta = -99;
+    int ach_flow_ok = achievement_bridge_flow(handle, dir_ach, app_utf8, &state, ach_sub, &ach_file_delta);
+
+    int passed = choose_a && choose_b_failed && save_stayed_a && big_save_ok && big_choose_ok && ach_flow_ok && ach_file_delta == 0;
+    printf("{\"passed\":%s,\"checks\":{\"chooseA\":%s,\"chooseBResponseDelivered\":%s,\"saveStayedInA\":%s,\"bigSaveResponse\":%s,\"bigChooseResponse\":%s,\"achChoose\":%s,\"achPrivateSaved\":%s,\"achSourceSaved\":%s,\"achDraftSaved\":%s,\"achRevisedSource\":%s,\"achStaleReview\":%s,\"achBadRejected\":%s,\"achManualReconfirmed\":%s,\"achRejectWroteNothing\":%s},\"bigSaveResponseBytes\":%zu,\"bigChooseResponseBytes\":%zu,\"recordsA\":%d,\"recordsB\":%d}\n",
         passed ? "true" : "false",
         choose_a ? "true" : "false",
         choose_b_failed ? "true" : "false",
         save_stayed_a ? "true" : "false",
         big_save_ok ? "true" : "false",
         big_choose_ok ? "true" : "false",
+        ach_sub[0] ? "true" : "false",
+        ach_sub[1] ? "true" : "false",
+        ach_sub[2] ? "true" : "false",
+        ach_sub[3] ? "true" : "false",
+        ach_sub[4] ? "true" : "false",
+        ach_sub[5] ? "true" : "false",
+        ach_sub[6] ? "true" : "false",
+        ach_sub[7] ? "true" : "false",
+        ach_file_delta == 0 ? "true" : "false",
         big_save_response, big_choose_response, count_record_files(dir_a), count_record_files(dir_b));
     free(g_last);
     return passed ? 0 : 1;

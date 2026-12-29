@@ -252,3 +252,122 @@ test "选档未提交时保留原会话" {
         }
     }
 }
+
+test "成果整理会话快照：保存重开、待复核联动与坏格式拒写" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-session-ach")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_session_guide(app)?
+        let data = tmp.join("成果档案")?
+        std.sys.Fs.create_dir(data)?
+        provide { std.sys.Env.Test, FakeDialog } {
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            let session = Session.new(app.clone())
+            match Session.choose(mut session) {
+                .Ok { .. } => (),
+                _ => assert false,
+            }
+            let ev = Session.save(mut session, SaveValues {
+                body: "我和同事甲整理了清单，后来两组采用。", kind: "经历", when: "去年", state: "", links: [],
+            }, .None)
+            let ev_key = match ev {
+                .Ok { snapshot } => snapshot.selected ?? "",
+                _ => "",
+            }
+            assert ev_key.len() > 0u64
+
+            let legacy_proj = Session.save(mut session, SaveValues {
+                body: "普通项目记录，不是成果整理。", kind: "项目", when: "", state: "", links: [],
+            }, .None)
+            let legacy_key = match legacy_proj {
+                .Ok { snapshot } => snapshot.selected ?? "",
+                _ => "",
+            }
+
+            let draft_body = mylifeos.core.format_achievement_body(mylifeos.core.AchievementDraft {
+                action: "编写检查清单", result: "两组采用", quant: "", capability: "善于梳理流程",
+            })?
+            let saved_ach = Session.save(mut session, SaveValues {
+                body: draft_body, kind: "项目", when: "去年", state: "", links: [ev_key.clone()],
+            }, .None)
+            let snap1 = match saved_ach {
+                .Ok { snapshot } => snapshot,
+                _ => { assert false; Snapshot { folder: "", kinds: [], states: [], records: [], latest: [], selected: .None } }
+            }
+            assert snap1.achievements.len() == 1u64
+            let ach_key = snap1.selected ?? ""
+            let a1 = snap1.achievements[0]
+            assert a1.key == ach_key && a1.ready && !a1.review
+            assert a1.draft == "编写检查清单；两组采用" && !a1.draft.contains("同事甲")
+            let sr_ach = find_snapshot_record(snap1, ach_key.clone()) ?? SnapshotRecord {
+                uid: "", version: 0u64, kind: "", created: "", when: "", state: "", links: [], body: "", key: "", review: true,
+            }
+            assert !sr_ach.review
+            let sr_legacy = find_snapshot_record(snap1, legacy_key.clone()) ?? SnapshotRecord {
+                uid: "", version: 0u64, kind: "", created: "", when: "", state: "", links: [], body: "", key: "", review: true,
+            }
+            assert sr_legacy.kind == "项目" && !sr_legacy.review
+            let json1 = snap1.to_json()
+            assert json1.contains("\"achievements\":[{")
+            assert json1.contains("\"draft_source\":\"本人填写（个人行动与结果）\"")
+
+            let files_before = std.sys.Fs.list(data)?.len()
+            let before_bad = Session.snapshot(session, snap1.selected.clone()) ?? snap1
+            let bad_save = Session.save(mut session, SaveValues {
+                body: "【MyLifeOS 成果整理 v1】\n- 个人行动：缺其余三行", kind: "项目", when: "", state: "", links: [ev_key.clone()],
+            }, .None)
+            match bad_save {
+                .Error { message } => assert message.contains("成果整理格式无效"),
+                _ => assert false,
+            }
+            assert std.sys.Fs.list(data)?.len() == files_before
+            let after_bad = Session.snapshot(session, snap1.selected.clone()) ?? snap1
+            assert after_bad.records.len() == snap1.records.len()
+            assert after_bad.achievements == before_bad.achievements
+
+            let rev_ev = Session.save(mut session, SaveValues {
+                body: "我写了清单，后来只有一组试用。", kind: "经历", when: "去年", state: "", links: [],
+            }, .Some(ev_key.clone()))
+            let snap2 = match rev_ev {
+                .Ok { snapshot } => snapshot,
+                _ => { assert false; Snapshot { folder: "", kinds: [], states: [], records: [], latest: [], selected: .None } }
+            }
+            let ev2_key = snap2.selected ?? ""
+            assert ev2_key != ev_key
+            assert snap2.achievements.len() == 1u64
+            assert snap2.achievements[0].review && snap2.achievements[0].status == "待复核"
+            assert snap2.achievements[0].links[0] == ev_key
+            let sr_ach2 = find_snapshot_record(snap2, ach_key.clone()) ?? SnapshotRecord {
+                uid: "", version: 0u64, kind: "", created: "", when: "", state: "", links: [], body: "", key: "", review: false,
+            }
+            assert sr_ach2.review
+
+            let fixed_body = mylifeos.core.format_achievement_body(mylifeos.core.AchievementDraft {
+                action: "编写检查清单", result: "一组试用过", quant: "", capability: "",
+            })?
+            let rev_ach = Session.save(mut session, SaveValues {
+                body: fixed_body, kind: "项目", when: "去年", state: "", links: [ev2_key.clone()],
+            }, .Some(ach_key.clone()))
+            let snap3 = match rev_ach {
+                .Ok { snapshot } => snapshot,
+                _ => { assert false; Snapshot { folder: "", kinds: [], states: [], records: [], latest: [], selected: .None } }
+            }
+            assert snap3.achievements.len() == 1u64
+            assert snap3.achievements[0].ready && !snap3.achievements[0].review
+            assert snap3.achievements[0].version == 2u64
+
+            let reopened_book = mylifeos.core.Archive.open(data, app, false)?
+            let reopened_session = Session { app_root: app.clone(), book: .Some(reopened_book) }
+            let rs = Session.snapshot(reopened_session, snap3.selected.clone())
+            if rs is .Some(rs_snap) {
+                assert rs_snap.achievements == snap3.achievements
+                assert rs_snap.records.len() == snap3.records.len()
+                assert find_snapshot_record(rs_snap, snap3.achievements[0].key) == find_snapshot_record(snap3, snap3.achievements[0].key)
+                assert find_snapshot_record(rs_snap, ev2_key) == find_snapshot_record(snap3, ev2_key)
+            } else { assert false }
+        }
+    }
+}

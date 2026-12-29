@@ -36,6 +36,7 @@ pub struct Snapshot {
     pub records: Vec<SnapshotRecord>
     pub latest: Vec<str>
     pub selected: Option<str>
+    pub achievements: Vec<mylifeos.core.AchievementView> = []
 }
 
 pub fn Snapshot.to_json(s: Snapshot) -> str {
@@ -89,13 +90,25 @@ priv fn snapshot_of(book: mylifeos.core.Archive, selected: Option<str>) -> Snaps
             links: clone_links(r.links),
             body: r.body.clone(),
             key: r.key(),
-            review: book.needs_review(r),
+            review: if mylifeos.core.is_achievement_record(r) {
+                mylifeos.core.achievement_needs_review(book.records, r)
+            } else {
+                book.needs_review(r)
+            },
         })
     }
     let ordered = book.search("")
     let latest: Vec<str> = []
     for r in ordered { latest.push(r.key()) }
-    Snapshot { folder, kinds, states, records, latest, selected: selected.clone() }
+    Snapshot {
+        folder,
+        kinds,
+        states,
+        records,
+        latest,
+        selected: selected.clone(),
+        achievements: mylifeos.core.build_achievements(book),
+    }
 }
 
 pub fn Session.snapshot(s: Session, selected: Option<str>) -> Option<Snapshot> {

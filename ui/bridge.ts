@@ -19,6 +19,63 @@ export type SnapshotRecord = {
   review: boolean
 }
 
+export type EvidenceItem = {
+  key: string
+  code: string
+  uid: string
+  version: number
+  kind: string
+  state: string
+  when: string
+  origin: string
+  status: string
+  latest_key: string
+  exists: boolean
+  record_valid: boolean
+  is_latest: boolean
+  stale: boolean
+  withdrawn: boolean
+  review: boolean
+  usable: boolean
+  confirmed: boolean
+  blocking: boolean
+  note: string
+}
+
+export type GapQuestion = {
+  code: string
+  field: string
+  text: string
+  blocking: boolean
+}
+
+export type AchievementView = {
+  key: string
+  uid: string
+  version: number
+  created: string
+  when: string
+  action: string
+  result: string
+  quant: string
+  capability: string
+  draft: string
+  draft_source: string
+  links: string[]
+  evidence: EvidenceItem[]
+  review: boolean
+  stale: boolean
+  withdrawn: boolean
+  ready: boolean
+  status: string
+  quant_origin: string
+  capability_status: string
+  unverified_numbers: string[]
+  questions: GapQuestion[]
+  question_count: number
+  blocking_count: number
+}
+
 export type Snapshot = {
   folder: string
   kinds: string[]
@@ -26,6 +83,7 @@ export type Snapshot = {
   records: SnapshotRecord[]
   latest: string[]
   selected: string | null
+  achievements?: AchievementView[]
 }
 
 export type BridgeError = {error: string}
@@ -64,7 +122,8 @@ function isSnapshot(value: unknown): value is Snapshot {
   const snapshot = value as Partial<Snapshot>
   return typeof snapshot.folder === "string" && Array.isArray(snapshot.kinds) &&
     Array.isArray(snapshot.states) && Array.isArray(snapshot.records) &&
-    Array.isArray(snapshot.latest) && (snapshot.selected === null || typeof snapshot.selected === "string")
+    Array.isArray(snapshot.latest) && (snapshot.selected === null || typeof snapshot.selected === "string") &&
+    (snapshot.achievements === undefined || Array.isArray(snapshot.achievements))
 }
 
 function errorText(value: unknown, fallback: string): string {
