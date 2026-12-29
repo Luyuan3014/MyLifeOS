@@ -1,0 +1,342 @@
+/* Adapted from Daniel Miessler’s LifeOS Pulse. See THIRD_PARTY_NOTICES.md. */
+/* Halo · dark */
+:root,
+html[data-theme="halo"][data-mode="dark"] {
+  --abyss: #010309;
+  --midnight: #020511;
+  --navy: #0E2149;
+  --lapis: #1D4089;
+  --lead: #283B63;
+  --slate: #41547F;
+  --pewter: #8796B6;
+  --ash: #AFBBD4;
+  --bone: #DDE3EE;
+  --halo: #F4F5EF;
+  --hand: #D4FF2A;
+  --flare: #FF5D3A;
+  --warn: #FF9A7A;
+  --glow: #AAC4FF;
+  --series-1: #FF8BD0;
+  --series-2: #8CB8FF;
+  --series-3: #5BE3A4;
+  --series-4: #FFC75A;
+  --series-5: #B9A0FF;
+  --series-6: #4ED6EA;
+  --series-7: #FF6F66;
+  --series-8: #FF9E45;
+  --background: 228 78.9% 3.7%;
+  --foreground: 70 23.1% 94.9%;
+  --card: 220.7 67.8% 17.1%;
+  --card-foreground: 70 23.1% 94.9%;
+  --popover: 228 78.9% 3.7%;
+  --popover-foreground: 70 23.1% 94.9%;
+  --primary: 70 23.1% 94.9%;
+  --primary-foreground: 225 80% 2%;
+  --secondary: 220.7 67.8% 17.1%;
+  --secondary-foreground: 218.8 33.3% 90%;
+  --muted: 220.7 67.8% 17.1%;
+  --muted-foreground: 220.5 30.1% 75.9%;
+  --accent: 220.6 65.1% 32.5%;
+  --accent-foreground: 70 23.1% 94.9%;
+  --destructive: 10.7 100% 61.4%;
+  --destructive-foreground: 225 80% 2%;
+  --border: 220.7 42.4% 27.3%;
+  --input: 220.7 42.4% 27.3%;
+  --ring: 72.1 100% 58.2%;
+  --chart-1: 324.3 100% 77.3%;
+  --chart-2: 217 100% 77.5%;
+  --chart-3: 152.2 70.8% 62.4%;
+  --chart-4: 39.6 100% 67.6%;
+  --chart-5: 255.8 100% 81.4%;
+}
+
+/* Avionics · dark */
+html[data-theme="avionics"][data-mode="dark"] {
+  --abyss: #010101;
+  --midnight: #050607;
+  --navy: #101315;
+  --lapis: #414547;
+  --lead: #26292B;
+  --slate: #37393B;
+  --pewter: #7E8082;
+  --ash: #A4A7A9;
+  --bone: #CACDCF;
+  --halo: #F7F9FA;
+  --hand: #FF3FD8;
+  --flare: #FF3030;
+  --warn: #FFB300;
+  --glow: #E8F0F5;
+  --series-1: #FF8A3D;
+  --series-2: #4C9BFF;
+  --series-3: #34E26B;
+  --series-4: #FFDD00;
+  --series-5: #A97BFF;
+  --series-6: #2FD6FF;
+  --series-7: #FF4A4A;
+  --series-8: #D6FF3A;
+  --background: 210 16.7% 2.4%;
+  --foreground: 200 23.1% 97.5%;
+  --card: 204 13.5% 7.3%;
+  --card-foreground: 200 23.1% 97.5%;
+  --popover: 210 16.7% 2.4%;
+  --popover-foreground: 200 23.1% 97.5%;
+  --primary: 200 23.1% 97.5%;
+  --primary-foreground: 0 0% 0.4%;
+  --secondary: 204 13.5% 7.3%;
+  --secondary-foreground: 204 5% 80.2%;
+  --muted: 204 13.5% 7.3%;
+  --muted-foreground: 204 2.8% 65.3%;
+  --accent: 200 4.4% 26.7%;
+  --accent-foreground: 200 23.1% 97.5%;
+  --destructive: 0 100% 59.4%;
+  --destructive-foreground: 0 0% 0.4%;
+  --border: 204 6.2% 15.9%;
+  --input: 204 6.2% 15.9%;
+  --ring: 312.2 100% 62.4%;
+  --chart-1: 23.8 100% 62%;
+  --chart-2: 213.5 100% 64.9%;
+  --chart-3: 139 75% 54.5%;
+  --chart-4: 52 100% 50%;
+  --chart-5: 260.9 100% 74.1%;
+}
+
+/* Tokyo Night · dark */
+html[data-theme="tokyo-night"][data-mode="dark"] {
+  --abyss: #16161E;
+  --midnight: #1A1B26;
+  --navy: #24283B;
+  --lapis: #3D59A1;
+  --lead: #292E42;
+  --slate: #414868;
+  --pewter: #7982AA;
+  --ash: #A9B1D6;
+  --bone: #C0CAF5;
+  --halo: #DCE3FF;
+  --hand: #7DCFFF;
+  --flare: #F7768E;
+  --warn: #FF9E64;
+  --glow: #7AA2F7;
+  --series-1: #FF8A50;
+  --series-2: #7AA2F7;
+  --series-3: #9ECE6A;
+  --series-4: #E8C35A;
+  --series-5: #BB9AF7;
+  --series-6: #7DCFFF;
+  --series-7: #F7768E;
+  --series-8: #FF007C;
+  --background: 235 18.8% 12.5%;
+  --foreground: 228 100% 93.1%;
+  --card: 229.6 24.2% 18.6%;
+  --card-foreground: 228 100% 93.1%;
+  --popover: 235 18.8% 12.5%;
+  --popover-foreground: 228 100% 93.1%;
+  --primary: 228 100% 93.1%;
+  --primary-foreground: 240 15.4% 10.2%;
+  --secondary: 229.6 24.2% 18.6%;
+  --secondary-foreground: 228.7 72.6% 85.7%;
+  --muted: 229.6 24.2% 18.6%;
+  --muted-foreground: 229.3 35.4% 75.1%;
+  --accent: 223.2 45% 43.5%;
+  --accent-foreground: 228 100% 93.1%;
+  --destructive: 348.8 89% 71.6%;
+  --destructive-foreground: 240 15.4% 10.2%;
+  --border: 228 23.4% 21%;
+  --input: 228 23.4% 21%;
+  --ring: 202.2 100% 74.5%;
+  --chart-1: 19.9 100% 65.7%;
+  --chart-2: 220.8 88.7% 72.4%;
+  --chart-3: 88.8 50.5% 61.2%;
+  --chart-4: 44.4 75.5% 63.1%;
+  --chart-5: 261.3 85.3% 78.6%;
+}
+
+@layer base {
+  /* ══════════════════════════════════════════════════════════════
+     PULSE DESIGN TOKENS — themed (ThemeISA HALO-11..14, 2026-11-17).
+     The palette roles (abyss … halo, hand, flare, warn, glow, series-1..8)
+     come from src/app/themes.css, generated from src/lib/themes.ts: ten
+     themes, each dark and light, Halo dark by default. Everything below is
+     DERIVED from those roles, so it follows whichever theme is picked.
+     Each colour has one job:
+       halo  = the instrument and primary text
+       hand  = now / current / the primary action, nothing else
+       flare = alarms and failures, nothing else
+     Chrome primitives: src/components/ui/chrome.tsx. Guide: HALO-GUIDE.md.
+     ══════════════════════════════════════════════════════════════ */
+  :root {
+    --jura: 'Jura', 'Segoe UI', system-ui, sans-serif;
+    --mono: 'Geist Mono', ui-monospace, 'SF Mono', monospace;
+    --font-mono: var(--mono);
+    --sans: var(--jura);
+    --pulse-display: var(--jura);
+
+    /* Mode-level light: dark rooms are lit from within, light rooms from above. */
+    --rim: color-mix(in srgb, var(--glow) 26%, transparent);   /* the lit top edge of glass */
+    --shadow-ink: #000000;
+    --vignette: color-mix(in srgb, #000000 70%, transparent);
+    --room-field-strength: 0.55;
+    --glass-veil: color-mix(in srgb, var(--glow) 3%, transparent);
+    --header-bg: color-mix(in srgb, var(--abyss) 95%, transparent);
+    --raised-bg: color-mix(in srgb, var(--abyss) 97%, transparent);
+
+    --ground: var(--midnight);
+    --surface-1: color-mix(in srgb, var(--abyss) 62%, transparent);  /* sunken: table heads, toolbars, inputs */
+    /* The crystal: see-through, so the room shows behind every panel (HALO-35), with crisp edges and no veil (HALO-15). */
+    --surface-2: color-mix(in srgb, color-mix(in srgb, var(--navy) 42%, var(--abyss)) 55%, transparent);
+    --surface-3: color-mix(in srgb, var(--lapis) 38%, transparent);  /* hover / raised */
+
+    --line-1: color-mix(in srgb, var(--ash) 16%, transparent);   /* hairline */
+    --line-2: color-mix(in srgb, var(--ash) 26%, transparent);   /* rule, glass rim */
+    --line-3: color-mix(in srgb, var(--halo) 55%, transparent);  /* hover rim */
+
+    --sheet-bg: transparent;
+    --sheet-blur: 0px;
+
+    --ink-1: var(--halo);    /* primary text */
+    --ink-2: var(--ash);     /* muted text */
+    --ink-3: var(--pewter);  /* faint labels (dimmest text allowed) */
+
+    --accent-blue: var(--halo);
+    --accent-soft: var(--ash);
+
+    --glass-edge: var(--rim);
+    --glass-edge-hover: color-mix(in srgb, var(--halo) 30%, transparent);
+    --glass-shadow: 0 1px 0 color-mix(in srgb, var(--shadow-ink) 60%, transparent), 0 14px 32px -22px color-mix(in srgb, var(--shadow-ink) 90%, transparent);
+    /* A graph's own field (HALO-16): Cortex, the knowledge graph, Atlas and the risk map draw on this, never on the room. */
+    --field: color-mix(in srgb, var(--abyss) 70%, var(--midnight));
+
+    --ember: var(--halo);
+
+    /* Status: bone for ok, warn (the theme's lighter alarm) for warnings, flare for errors. */
+    --ok: var(--bone);
+    --err: var(--flare);
+
+    /* Life dimensions: steps on the theme's text ladder. */
+    --health: var(--halo);
+    --money: var(--bone);
+    --freedom: color-mix(in srgb, var(--bone) 50%, var(--ash));
+    --creative: var(--ash);
+    --relationships: color-mix(in srgb, var(--ash) 50%, var(--pewter));
+    --rhythms: var(--pewter);
+
+    --neon-blue: var(--halo);
+    --radius: 0.5rem;
+  }
+}
+@layer base {
+  * {
+    border-color: var(--line-1);
+  }
+  html, body {
+    overflow-x: hidden; /* Prevent horizontal scroll on mobile */
+  }
+  /* The ground lives on html ONLY. body stays transparent so the room layers
+     (fixed pseudo-elements at negative z-index) paint between ground and
+     content. */
+  html {
+    background: var(--abyss);
+    color-scheme: dark;
+    --ht-horizon: min(88vh, calc(100vh - 128px));
+  }
+  html[data-mode="light"] { color-scheme: light; }
+  body {
+    color: var(--halo);
+    background: transparent;
+    font-family: var(--jura);
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.55;
+    letter-spacing: 0.01em;
+    font-feature-settings: "rlig" 1, "calt" 1;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+    text-shadow: none;
+  }
+
+  /* Pulse room ground without the remote sky data. */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none;
+    background:
+      radial-gradient(ellipse 120% 95% at 50% 46%, transparent 55%, var(--vignette) 100%),
+      linear-gradient(180deg, var(--midnight) 0%, color-mix(in srgb, var(--midnight) 50%, var(--abyss)) var(--ht-horizon), var(--abyss) 100%);
+    background-color: var(--abyss);
+  }
+
+  html::before { content: none; }
+
+  /* Headings: Jura. No caps, no lowercase tricks; size and weight do the work. */
+  h1 {
+    font-family: var(--jura);
+    font-size: 2rem;
+    line-height: 1.15;
+    font-weight: 300;
+    letter-spacing: 0.005em;
+    color: var(--halo);
+    text-shadow: none;
+  }
+  h2 {
+    font-family: var(--jura);
+    font-size: 1.25rem;
+    line-height: 1.3;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--halo);
+  }
+  h3 {
+    font-family: var(--jura);
+    font-size: 1.0625rem;
+    line-height: 1.35;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+  h4, h5, h6 {
+    font-family: var(--jura);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+  code, kbd, samp, pre {
+    font-family: var(--mono);
+  }
+  a:focus-visible, button:focus-visible, [role="button"]:focus-visible, [tabindex]:focus-visible {
+    outline: 1.5px solid var(--hand);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--halo) 22%, transparent);
+    color: var(--halo);
+  }
+}
+.glass,
+.glass-raised,
+.glass-sunken {
+  background: linear-gradient(180deg, var(--glass-veil) 0%, transparent 24%), var(--surface-2);
+  border: 1px solid var(--line-1);
+  border-top-color: var(--rim);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--glass-shadow);
+}
+.glass-raised {
+  background: linear-gradient(180deg, var(--glass-veil) 0%, transparent 30%), var(--raised-bg);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--line-2);
+  border-top-color: var(--rim);
+  box-shadow: inset 0 1px 0 var(--glass-edge-hover),
+    0 30px 80px color-mix(in srgb, var(--shadow-ink) 60%, transparent);
+}
+.glass-sunken {
+  background: var(--surface-1);
+  border-color: var(--line-1);
+  box-shadow: inset 0 1px 6px color-mix(in srgb, var(--shadow-ink) 30%, transparent);
+}
+.pulse-stat-value {
+  font-family: var(--jura);
+  font-variant-numeric: tabular-nums; font-feature-settings: "tnum";
+  letter-spacing: -0.01em; font-size: 36px; font-weight: 300;
+  color: var(--halo);
+}
+.pulse-page-header {
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, color-mix(in srgb, var(--glow) 26%, transparent), color-mix(in srgb, var(--glow) 8%, transparent) 60%, transparent) 1;
+  padding-bottom: 18px;
+}

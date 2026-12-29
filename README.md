@@ -4,7 +4,7 @@
 
 记录自己经历过什么，理解自己擅长什么，为下一次选择找到依据。即使多年后换掉 MyLifeOS 和 AI 工具，也能用普通文本编辑器读懂整份人生档案。
 
-**已确定**　独立建项，选择性提取 LifeOS 核心模块。软件与个人数据必须独立存放、迁移和备份。
+**项目来源**　MyLifeOS 是独立项目，部分界面组件移植自 Daniel Miessler 的 [LifeOS Pulse](https://github.com/danielmiessler/LifeOS/tree/b0f3e2457e94c15e747c1f5bc0167ee46e916c66/LifeOS/install/LIFEOS/PULSE/Observability/src)。中文档案工作流与 Markdown 存储由本项目实现。详见[来源、改动和上游 MIT 许可全文](THIRD_PARTY_NOTICES.md)。本项目与 LifeOS 官方无隶属关系。
 
 ## 开始使用
 
@@ -75,7 +75,7 @@
 | [People](https://github.com/danielmiessler/LifeOS/blob/b0f3e2457e94c15e747c1f5bc0167ee46e916c66/LifeOS/install/LIFEOS/PEOPLE/types.ts) | 人物与互动分开记录 | 先用代称和事件引用，暂缓自动采集 |
 | [Cortex 与 Pulse](https://github.com/danielmiessler/LifeOS#core-components) | 经验整理与按需回看 | 先验证查询是否有用，后续再选可视化组件 |
 
-不整体移植原版安装器、全局钩子、后台服务或 Claude Code 配置。正式提取前逐项核对来源版本、依赖和许可。复制或翻译上游材料时随附相应的[版权与 MIT 许可声明](https://github.com/danielmiessler/LifeOS/blob/b0f3e2457e94c15e747c1f5bc0167ee46e916c66/LICENSE)。本阶段仅记录设计和来源。
+已提取 Pulse 的页面框架、Today 卡片、HaloDial 仪表和三个深色主题。未引入原版安装器、后台服务、Hooks、AI 账户配置和演示数据。分发包含上游代码的版本时保留对应的版权及许可声明。
 
 ## 4. 按验收结果推进
 
