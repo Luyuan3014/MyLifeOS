@@ -1,5 +1,9 @@
 # 第三方来源与许可
 
+## 构建依赖
+
+Windows 桌面入口使用 pywebview。前端使用 React、React DOM、Lucide、Tailwind CSS、esbuild，以及 Fontsource 提供的 Jura 与 Geist Mono 字体。源码仓库不分发这些依赖的安装目录或编译产物。分发构建版本时，还需一并保留所打包依赖的许可文件，包括字体的 OFL 声明。
+
 ## LifeOS · Pulse
 
 MyLifeOS 是独立项目，未获上游背书。以下组件取自 Daniel Miessler 的

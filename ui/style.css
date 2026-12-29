@@ -1,0 +1,37 @@
+@import "./pulse/halo.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {--jura: Jura, "Microsoft YaHei UI", sans-serif; --mono:"Geist Mono", "Microsoft YaHei UI", monospace}
+  button:disabled {opacity:.5;cursor:not-allowed}
+  input,textarea,select {outline:0;background:var(--surface-1);color:var(--halo);padding:9px 12px;border:1px solid var(--line-2);border-radius:6px;font-size:14px}
+  input:focus,textarea:focus,select:focus {border-color:var(--hand)}
+  option {background:var(--midnight)}
+  input[type=checkbox]{accent-color:var(--hand)}
+  button {transition:background .15s}
+  dialog {color:var(--halo);margin:auto;max-height:92vh;max-width:94vw}
+  dialog::backdrop {background:#01030ac9;backdrop-filter:blur(6px)}
+}
+.bar {border-bottom:1px solid var(--line-1);background:var(--header-bg)}
+.action {display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:8px 14px;border:1px solid var(--line-2);border-radius:6px;font-size:14px;white-space:nowrap;color:var(--bone)}
+.action:hover,.row:hover {background:var(--surface-3)}
+.primary {background:var(--hand);color:var(--abyss);border-color:var(--hand);font-weight:700}
+.primary:hover {background:color-mix(in srgb,var(--hand) 85%,white)}
+.row {text-align:left;border-radius:6px;padding:11px;display:block;width:100%;min-width:0}
+.row[aria-current=true] {background:var(--surface-3);box-shadow:inset 2px 0 var(--hand)}
+.dash {display:grid;grid-template-columns:1fr minmax(310px,1.23fr) 1fr;gap:20px;align-items:start}
+.orbit {background:radial-gradient(ellipse at center,color-mix(in srgb,var(--lapis) 24%,transparent),transparent 70%)}
+.landing {display:grid;grid-template-columns:1fr 1fr;max-width:1020px;margin:auto;align-items:center;gap:3vw;min-height:calc(100vh - 140px);padding:36px}
+.landing .orbit {background:radial-gradient(ellipse at center,color-mix(in srgb,var(--lapis) 36%,transparent),transparent 69%)}
+.welcome {background:radial-gradient(ellipse at 73% 48%,color-mix(in srgb,var(--navy) 35%,transparent),transparent 60%)}
+@media(max-width:1070px) {
+  .dash {grid-template-columns:1fr 1fr}
+  .recent {grid-column:1/-1}
+  .landing {padding:28px}
+}
+@media(max-width:720px) {
+  .dash,.landing {grid-template-columns:1fr}
+  .landing .orbit {grid-row:1;max-width:280px;margin:auto}
+}

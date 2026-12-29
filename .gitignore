@@ -1,1 +1,4 @@
 __pycache__/
+/.runtime/
+/ui/node_modules/
+/ui/dist/

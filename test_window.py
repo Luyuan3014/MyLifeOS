@@ -1,60 +1,49 @@
 import runpy
-import tkinter as tk
 import unittest
+from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock
 
 from archive import Archive, PROJECT
 
+Desktop = runpy.run_path(str(PROJECT / "MyLifeOS.pyw"))["Desktop"]
 
-class WindowTests(unittest.TestCase):
-    def test_only_picker_owner_stays_on_top(self):
-        with TemporaryDirectory() as folder:
-            def select(parent, **options):
-                self.assertTrue(parent.winfo_viewable())
-                self.assertTrue(parent.attributes("-topmost"))
-                return folder
 
-            with patch("tkinter.filedialog.askdirectory", side_effect=select), \
-                    patch("tkinter.messagebox.askyesno", return_value=True), \
-                    patch("tkinter.Tk.mainloop"):
-                root = runpy.run_path(str(PROJECT / "MyLifeOS.pyw"), run_name="__main__")["root"]
-                self.addCleanup(root.destroy)
-                root.update_idletasks()
-                self.assertFalse(root.attributes("-topmost"))
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.window = Mock()
+        self.window.create_file_dialog.return_value = [folder.name]
+        self.window.create_confirmation_dialog.return_value = True
+        self.api = Desktop(self.window)
 
-    def test_capture_link_and_revise(self):
-        app = runpy.run_path(str(PROJECT / "MyLifeOS.pyw"))
-        root = tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
-        self.addCleanup(root.update_idletasks)
-        with TemporaryDirectory() as folder, patch("tkinter.filedialog.askdirectory", return_value=folder), \
-                patch("tkinter.messagebox.askyesno", return_value=True), \
-                patch("tkinter.messagebox.showerror", side_effect=AssertionError):
-            ui = app["Library"](root, app["choose_archive"](root))
-            editor = app["Editor"](ui)
-            editor.body.insert("1.0", "整理了交付清单")
-            editor.save()
-            original = ui.current
-            editor = app["Editor"](ui)
-            editor.kind.set("判断")
-            editor.toggle_state()
-            editor.body.insert("1.0", "擅长整理流程")
-            editor.refs.selection_set(0)
-            editor.save()
-            claim = ui.current
-            self.assertEqual(claim.links, (original.key,))
-            self.assertEqual(claim.state, "待确认")
-            ui.query.set("交付")
-            editor = app["Editor"](ui, ui.current)
-            editor.body.insert("end", "，仅供组内使用")
-            editor.save()
-            self.assertEqual(ui.current.version, 2)
-            ui.versions.current(1)
-            ui.preview()
-            self.assertEqual(ui.current, original)
-            self.assertTrue(ui.edit.instate(["disabled"]))
-            ui.query.set("判断")
-            self.assertIn("待复核", ui.text.get("1.0", "end"))
-            self.assertTrue(Archive(folder).needs_review(claim))
+    def test_choose_requires_confirmation_and_keeps_previous_on_cancel(self):
+        self.window.create_confirmation_dialog.return_value = False
+        self.assertIsNone(self.api.choose())
+        self.assertFalse(any(self.root.iterdir()))
+        self.window.create_confirmation_dialog.return_value = True
+        self.assertEqual(self.api.choose()["latest"], [])
+        book = self.api.book
+        self.window.create_file_dialog.return_value = None
+        self.assertIsNone(self.api.choose())
+        self.window.create_file_dialog.return_value = [str(PROJECT)]
+        self.assertIn("error", self.api.choose())
+        self.assertIs(self.api.book, book)
+
+    def test_link_revise_and_read_history(self):
+        self.api.choose()
+        event = dict(body="整理了交付清单", kind="经历", links=[], when="去年", state="")
+        key = self.api.save(event, None)["selected"]
+        claim = dict(body="擅长整理流程", kind="判断", links=[], when="", state="待确认")
+        self.assertIn("error", self.api.save(claim, None))
+        claim["links"] = [key]
+        claim_id = self.api.save(claim, None)["selected"]
+        data = self.api.save(dict(event, body="修订版"), key)
+        records = {r["key"]: r for r in data["records"]}
+        self.assertTrue(records[claim_id]["review"])
+        self.assertEqual(records[key]["body"], event["body"])
+        self.assertNotIn(key, data["latest"])
+        self.assertIn("error", self.api.save(event, key))
+        self.assertEqual(len(Archive(self.root).records), 3)
