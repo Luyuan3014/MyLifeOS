@@ -32,8 +32,10 @@ function Invoke-GhCli([string[]]$Arguments) {
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $raw }
 }
 
-function Invoke-GhApiJson([string]$Method, [string]$Path, [string]$InputFile = '', [switch]$AllowNotFound) {
+function Invoke-GhApiJson([string]$Method, [string]$Path, [string]$InputFile = '', [switch]$AllowNotFound, [string]$ContentType = '', [string[]]$QueryFields = @()) {
     $argsList = @('api', '--method', $Method, $Path)
+    if ($ContentType) { $argsList += @('-H', "Content-Type: $ContentType") }
+    foreach ($qf in $QueryFields) { $argsList += @('-f', $qf) }
     if ($InputFile) { $argsList += @('--input', $InputFile) }
     $result = Invoke-GhCli $argsList
     if ($result.ExitCode -ne 0) {
@@ -57,19 +59,39 @@ function Invoke-GhApiJsonBody([string]$Method, [string]$Path, $Payload) {
     }
 }
 
-function Invoke-ReleaseAssetUpload([string]$Repo, [string]$Tag, [string[]]$Files) {
-    $ghCmd = Get-Command gh -ErrorAction Stop
-    $raw = & $ghCmd.Source release upload $Tag @Files --repo $Repo 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if ($code -ne 0) { throw "gh release upload 失败（rc=$code）：$($raw.Trim())" }
+function Invoke-ReleaseAssetUpload([string]$Repo, [string]$ReleaseId, [string[]]$Files) {
+    if ($ReleaseId -notmatch '^[0-9]+$') { throw "ReleaseId 必须是数字 ID：$ReleaseId" }
+    foreach ($f in $Files) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "缺少待上传资产：$f" }
+        $name = Split-Path -Leaf $f
+        $ct = if ($name.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) { 'application/zip' } else { 'application/octet-stream' }
+        $urlPath = "repos/$Repo/releases/$ReleaseId/assets?name=$([Uri]::EscapeDataString($name))"
+        # 按已创建草稿的 ID 走 REST POST 新增资产：不依赖按 tag/GraphQL 查找草稿，同名时服务端返回 422 拒绝，绝不覆盖。
+        $asset = Invoke-GhApiJson -Method POST -Path $urlPath -InputFile $f -ContentType $ct
+        if (-not $asset -or -not $asset.id) { throw "上传资产响应缺少 id：$name" }
+    }
+}
+
+function Assert-NoExistingReleaseForTag([string]$Repo, [string]$Tag) {
+    # 官方 REST GET /releases/tags/{tag} 只返回已发布版本；草稿必须由列表接口（有 push/write 权限时包含草稿）检出。
+    $published = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/tags/$Tag" -AllowNotFound
+    if ($published) { throw "标签 $Tag 已存在 Release（id=$($published.id), draft=$($published.draft)），禁止覆盖。" }
+    $page = 1
+    while ($true) {
+        $batch = @(Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases" -QueryFields @('per_page=100', "page=$page") | Where-Object { $null -ne $_ })
+        $hit = @($batch | Where-Object { [string]$_.tag_name -ceq $Tag }) | Select-Object -First 1
+        if ($hit) { throw "标签 $Tag 已存在 Release（id=$($hit.id), draft=$($hit.draft)，列表检出含草稿），禁止覆盖或复用。" }
+        if ($batch.Count -lt 100) { break }
+        $page++
+        if ($page -gt 100) { throw 'Release 列表分页超过 10000 条仍未结束，拒绝在未排除同名草稿时发布。' }
+    }
 }
 
 function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$BundleDir, [string]$RepoRoot, [string]$MainRef = 'origin/main', [string]$ExpectedCommit = '', [bool]$CheckHead = $true) {
     if (-not $Repo -or $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw "Repo 参数必须是 owner/name：$Repo" }
     $bundleFull = (Resolve-Path $BundleDir).Path
-    $draftCreated = $false
     $draftId = $null
-    $publishedConfirmed = $false
+    $visibilityState = 'none'
 
     try {
         $guard = Invoke-ReleaseGuard -Tag $Tag -RepoRoot $RepoRoot -MainRef $MainRef -ExpectedCommit $ExpectedCommit -SummaryPath '' -CheckHead $CheckHead
@@ -95,9 +117,8 @@ function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$Bun
             'SHA256SUMS.txt' = @{ size = [int64](Get-Item -LiteralPath $sumsPath).Length; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $sumsPath).Hash.ToLowerInvariant() }
         }
 
-        # 禁止覆盖任何已存在的 Release（包括已发布或遗留草稿）；404 之外的错误直接失败关闭。
-        $existing = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/tags/$Tag" -AllowNotFound
-        if ($existing) { throw "标签 $Tag 已存在 Release（id=$($existing.id), draft=$($existing.draft)），禁止覆盖。" }
+        # 禁止覆盖任何已存在的 Release（含按 tag 接口不可见的遗留草稿）；任何非 404 错误直接失败关闭。
+        Assert-NoExistingReleaseForTag -Repo $Repo -Tag $Tag
 
         # generate-notes 为纯计算接口，不保存或创建任何 Release。
         $notes = Invoke-GhApiJsonBody -Method POST -Path "repos/$Repo/releases/generate-notes" -Payload ([ordered]@{ tag_name = $Tag; target_commitish = $guard.commit })
@@ -113,44 +134,58 @@ function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$Bun
             prerelease = $false
         }
         $draft = Invoke-GhApiJsonBody -Method POST -Path "repos/$Repo/releases" -Payload $draftPayload
-        if (-not $draft -or -not $draft.id) { throw '创建草稿 Release 响应缺少 id。' }
-        $draftCreated = $true
+        if (-not $draft -or -not $draft.id) {
+            $visibilityState = 'unknown'
+            throw '创建草稿 Release 响应缺少有效 id，远端是否已建草稿未知。'
+        }
         $draftId = $draft.id
+        $visibilityState = if ($draft.draft -eq $true) { 'draft' } else { 'unknown' }
         if ($draft.draft -ne $true) { throw "创建响应 draft 标志异常（draft=$($draft.draft)），拒绝继续上传或发布。" }
-        Write-Host "已创建私有草稿 Release id=$draftId，开始上传已验证产物（不使用 --clobber）。"
+        Write-Host "已创建私有草稿 Release id=$draftId，开始按草稿 ID 上传已验证产物（POST 新增、不覆盖同名资产）。"
 
-        Invoke-ReleaseAssetUpload -Repo $Repo -Tag $Tag -Files @($zipPath, $sumsPath)
+        Invoke-ReleaseAssetUpload -Repo $Repo -ReleaseId ([string]$draftId) -Files @($zipPath, $sumsPath)
 
         $cur = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/$draftId"
+        $visibilityState = if ($cur -and $cur.draft -eq $true) { 'draft' } else { 'unknown' }
         if (-not $cur -or $cur.draft -ne $true -or $cur.tag_name -cne $Tag -or -not $cur.body -or -not $cur.body.Trim()) {
-            throw '发布前回读草稿状态、标签或说明校验失败，保持草稿不公开。'
+            throw '发布前回读草稿状态、标签或说明校验失败。'
         }
         $assets = @($cur.assets)
         Assert-ExactStringSet @($assets | ForEach-Object { [string]$_.name }) @($zipName, 'SHA256SUMS.txt') '草稿资产清单'
         foreach ($a in $assets) {
             $exp = $expectedAssets[[string]$a.name]
             if ($a.state -cne 'uploaded' -or [int64]$a.size -ne $exp.size -or -not $a.digest -or ([string]$a.digest).ToLowerInvariant() -ne ('sha256:' + $exp.sha256)) {
-                throw "草稿资产状态/大小/SHA-256 digest 校验未通过：$($a.name)（保持草稿不公开）"
+                throw "草稿资产状态/大小/SHA-256 digest 校验未通过：$($a.name)"
             }
         }
 
-        # 仅在全部只读校验通过后取消草稿发布；绝不覆盖或删除任何 Release。
+        # 仅在全部只读校验通过后发出取消草稿 PATCH；一旦发出，请求异常或回读失败都可能发生在服务端已发布之后。
+        $visibilityState = 'unknown'
         $pub = Invoke-GhApiJsonBody -Method PATCH -Path "repos/$Repo/releases/$draftId" -Payload ([ordered]@{ draft = $false; prerelease = $false })
-        if (-not $pub -or $pub.draft -ne $false) { throw '发布 PATCH 响应 draft 标志不是 false。' }
-        $final = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/$draftId"
-        if (-not $final -or $final.draft -ne $false) { throw '发布后回读 draft 标志仍不是 false，需人工检查。' }
-        $publishedConfirmed = $true
+        if ($pub -and $pub.draft -eq $true) { $visibilityState = 'draft' }
+        if (-not $pub -or $pub.draft -ne $false) { throw '发布 PATCH 响应未确认 draft=false，公开状态需人工核实。' }
+        try {
+            $final = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/$draftId"
+        } catch {
+            throw "发布 PATCH 已返回 draft=false，但最终回读失败（公开状态未知）：$($_.Exception.Message)"
+        }
+        if ($final -and $final.draft -eq $true) {
+            $visibilityState = 'draft'
+            throw '发布后回读仍显示 draft=true（已确认仍为草稿），需人工检查。'
+        }
+        if (-not $final -or $final.draft -ne $false) { throw '发布后回读响应异常，公开状态需人工核实。' }
+        $visibilityState = 'published'
 
         Write-Host "发布完成：$($final.html_url)"
         return [ordered]@{ ok = $true; tag = $Tag; version = $version; release_id = $draftId; url = $final.html_url; zip = $zipName; zip_sha256 = $bundleVerify.sha256 }
     } catch {
         $reason = $_.Exception.Message
-        if ($publishedConfirmed) {
-            throw "发布已确认完成（Release id=$draftId 已公开），但后续结果输出异常：$reason"
-        } elseif ($draftCreated) {
-            throw "发布中止：草稿 Release（id=$draftId）保持未公开（draft）状态，未公开残缺版本；请检查后手工清理草稿，脚本不自动删除或覆盖。原因：$reason"
+        switch ($visibilityState) {
+            'published' { throw "发布已确认完成（Release id=$draftId 已公开），但后续结果输出异常：$reason" }
+            'draft' { throw "发布中止：草稿 Release（id=$draftId）保持未公开（已确认 draft=true）；请检查后手工清理草稿，脚本不自动删除或覆盖。原因：$reason" }
+            'unknown' { throw "发布中止且公开状态未知（Release id=$draftId 可能已公开也可能仍为草稿；切勿假定未公开，请立即执行 gh release view $Tag 或查询 API 核实后再处理）：$reason" }
+            default { throw "发布中止（未创建新 Release）：$reason" }
         }
-        throw "发布中止（未创建新 Release）：$reason"
     }
 }
 

@@ -13,36 +13,16 @@ function Out-Json($Obj) { [Console]::Out.WriteLine(($Obj | ConvertTo-Json -Depth
 $rest = @($args)
 if ($rest.Count -lt 2) { Stop-Http 400 'too few arguments' }
 
-if ($rest[0] -eq 'release' -and $rest[1] -eq 'upload') {
-    if ($rest -contains '--clobber') { Stop-Http 400 'clobber is forbidden' }
-    $tag = $rest[2]
-    $files = @()
-    for ($i = 3; $i -lt $rest.Count; $i++) {
-        if ($rest[$i] -eq '--repo') { $i++; continue }
-        if (-not $rest[$i].StartsWith('-')) { $files += $rest[$i] }
-    }
-    $state = Read-State
-    $rel = ($state.releases | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1)
-    if (-not $rel) { Stop-Http 404 'release not found' }
-    foreach ($f in $files) {
-        $name = Split-Path -Leaf $f
-        if (@($rel.assets | Where-Object { $_.name -eq $name }).Count -gt 0) { Stop-Http 422 'already_exists' }
-        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant()
-        $asset = [pscustomobject]@{ id = ($state.nextId + 1000); name = $name; size = [int64](Get-Item -LiteralPath $f).Length; digest = "sha256:$hash"; state = 'uploaded' }
-        $rel.assets = @($rel.assets) + @($asset)
-    }
-    Write-State $state
-    Add-Log 'upload'
-    exit 0
-}
+if ($rest[0] -eq 'release') { Stop-Http 400 'legacy release subcommand forbidden in test; use REST asset POST by draft ID' }
 
 if ($rest[0] -ne 'api') { Stop-Http 400 'only api and release upload supported' }
 $mIdx = [Array]::IndexOf($rest, '--method')
 if ($mIdx -lt 0 -or $mIdx + 2 -ge $rest.Count) { Stop-Http 400 'missing --method' }
 $method = $rest[$mIdx + 1]
 $path = $rest[$mIdx + 2]
+$purePath = ($path -split '\?')[0]
 $inIdx = [Array]::IndexOf($rest, '--input')
-$body = if ($inIdx -ge 0) { Get-Content -LiteralPath $rest[$inIdx + 1] -Raw -Encoding utf8 | ConvertFrom-Json } else { $null }
+$body = if ($inIdx -ge 0 -and $purePath -notmatch '/assets$') { Get-Content -LiteralPath $rest[$inIdx + 1] -Raw -Encoding utf8 | ConvertFrom-Json } else { $null }
 
 $state = Read-State
 
@@ -50,8 +30,24 @@ if ($method -eq 'GET') {
     if ($path.StartsWith('repos/octo/test/releases/tags/')) {
         $tag = $path.Substring('repos/octo/test/releases/tags/'.Length)
         Add-Log 'preflight-get'
-        $found = ($state.releases | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1)
+        $allowDraft = ($state.PSObject.Properties['tagLookupReturnsDrafts'] -and $state.tagLookupReturnsDrafts) -or $false
+        $found = ($state.releases | Where-Object { $_.tag_name -eq $tag -and ($_.draft -eq $false -or $allowDraft) } | Select-Object -First 1)
         if ($found) { Out-Json $found } else { Stop-Http 404 'Not Found' }
+    }
+    if ($purePath -eq 'repos/octo/test/releases') {
+        Add-Log 'list-releases'
+        if ($state.PSObject.Properties['listHttpError'] -and $state.listHttpError) { Stop-Http ([int]$state.listHttpError) 'list forbidden' }
+        $page = 1; $perPage = 100
+        if ($path -match '[?&]page=(\d+)') { $page = [int]$Matches[1] }
+        if ($path -match '[?&]per_page=(\d+)') { $perPage = [int]$Matches[1] }
+        for ($k = 0; $k -lt $rest.Count - 1; $k++) {
+            if ($rest[$k] -eq '-f' -and $rest[$k + 1] -like 'page=*') { $page = [int]$rest[$k + 1].Substring(5) }
+            if ($rest[$k] -eq '-f' -and $rest[$k + 1] -like 'per_page=*') { $perPage = [int]$rest[$k + 1].Substring(9) }
+        }
+        $slice = @(@($state.releases) | Select-Object -Skip (($page - 1) * $perPage) -First $perPage)
+        $jsonItems = @($slice | ForEach-Object { $_ | ConvertTo-Json -Depth 30 -Compress })
+        [Console]::Out.WriteLine('[' + ($jsonItems -join ',') + ']')
+        exit 0
     }
     if ($path.StartsWith('repos/octo/test/git/ref/tags/')) {
         Out-Json ([ordered]@{ object = [ordered]@{ sha = $state.tagObjSha; type = 'tag' } })
@@ -67,6 +63,28 @@ if ($method -eq 'GET') {
         Out-Json $rel
     }
     Stop-Http 400 "unsupported GET $path"
+}
+
+if ($method -eq 'POST' -and $purePath -match '^repos/octo/test/releases/(\d+)/assets$') {
+    $id = [int64]$Matches[1]
+    if ($inIdx -lt 0) { Stop-Http 400 'asset upload missing --input file' }
+    $uploadFile = $rest[$inIdx + 1]
+    if (-not (Test-Path -LiteralPath $uploadFile -PathType Leaf)) { Stop-Http 400 'asset file missing' }
+    $assetName = [IO.Path]::GetFileName($uploadFile)
+    if ($path -match '[?&]name=([^&]+)') { $assetName = [Uri]::UnescapeDataString($Matches[1]) }
+    $state = Read-State
+    $rel = ($state.releases | Where-Object { $_.id -eq $id } | Select-Object -First 1)
+    if (-not $rel) { Stop-Http 404 'release id not found' }
+    if (@($rel.assets | Where-Object { $_.name -eq $assetName }).Count -gt 0) { Stop-Http 422 'already_exists' }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $uploadFile).Hash.ToLowerInvariant()
+    $asset = [pscustomobject]@{ id = [int64]$state.nextId + 1000; name = $assetName; size = [int64](Get-Item -LiteralPath $uploadFile).Length; digest = "sha256:$hash"; state = 'uploaded' }
+    $rel.assets = @($rel.assets) + @($asset)
+    $failPartial = ($state.PSObject.Properties['failUploadAfterFirst'] -and $state.failUploadAfterFirst -and -not $state.PSObject.Properties['failUploadTriggered'])
+    if ($failPartial) { $state | Add-Member -NotePropertyName failUploadTriggered -NotePropertyValue $true -Force }
+    Write-State $state
+    Add-Log 'upload'
+    if ($failPartial) { Stop-Http 500 'simulated partial upload failure after first asset' }
+    Out-Json $asset
 }
 
 if ($method -eq 'POST' -and $path -eq 'repos/octo/test/releases/generate-notes') {
