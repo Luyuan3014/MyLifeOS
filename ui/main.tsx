@@ -7,6 +7,7 @@ import geist from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-n
 import {PageHeader, PageShell, TabBar} from "./pulse/chrome"
 import {Section, SectionHead, Capsule, SegmentBar, Legend, Dot} from "./pulse/marks"
 import {HaloDial, Radial, DialLabel, arc} from "./pulse/HaloDial"
+import {bridge, type SaveValues} from "./bridge"
 
 for (const [name, url] of [["Jura", jura], ["Geist Mono", geist]])
   document.fonts.add(new FontFace(name, "url("+url+")", {weight:"300 700"}))
@@ -35,11 +36,11 @@ function Editor({original,book,rows,all,cancel,saved}) {
   async function submit(e) {
     e.preventDefault()
     const form=new FormData(e.currentTarget)
-    const values={kind, when:form.get("when"),state:form.get("state")||"",body:form.get("body"),links:form.getAll("refs")}
+    const values: SaveValues={kind, when:String(form.get("when") ?? ""),state:String(form.get("state") ?? ""),body:String(form.get("body") ?? ""),links:form.getAll("refs").map(String)}
     setBusy(true)
     try {
-      const result=await window.pywebview.api.save(values,original.key||null)
-      if (result.error) fail(result.error)
+      const result=await bridge.save(values,original.key||null)
+      if ("error" in result) fail(result.error)
       else saved(result)
     } catch {fail("无法确认保存结果，请保留正文并检查档案。")}
     finally {setBusy(false)}
@@ -86,18 +87,17 @@ function App() {
   const [draft,edit]=useState(null)
   const [error,fail]=useState("")
   const [busy,busySet]=useState(false)
-  const [ready,enable]=useState(!!window.pywebview?.api?.choose)
+  const [ready,enable]=useState(bridge.available)
   useEffect(()=>{
     const timer=setInterval(()=>tick(new Date()),10000)
-    if(window.pywebview?.api?.choose) enable(true)
-    window.addEventListener("pywebviewready",()=>enable(true),{once:true})
+    if(bridge.available) enable(true)
     return ()=>clearInterval(timer)
   },[])
   async function choose() {
     busySet(true);fail("")
     try {
-      const result=await window.pywebview.api.choose()
-      if(result?.error) fail(result.error)
+      const result=await bridge.choose()
+      if(result && "error" in result) fail(result.error)
       else if(result) {load(result);view("今日")}
     } catch {fail("未能打开本地目录，请重新选择。")}
     finally {busySet(false)}
