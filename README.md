@@ -116,6 +116,33 @@ pwsh -NoProfile -File scripts/ci.ps1 -SkipSetup
 - 可选参数：`-PkgCacheDir` 指定 Blood 包缓存；`-StageFilter` 仅供本地聚焦排障某阶段，云端验收始终不传。完整运行请保证 `dist` 未被正在运行的实例占用（构建会重建 `dist`）。
 - 便携测试包与第三方许可：`package-release.ps1` 生成 `MyLifeOS-v<版本>-windows-x64.zip` 与 `SHA256SUMS.txt`（`<64位小写SHA-256>  <文件名>`）。解压后程序根目录直接包含完整 `dist`（含 `manifest.json` 与 `档案格式.md`）以及根目录的 `THIRD_PARTY_NOTICES.md` 和 `licenses/`（React/React DOM/scheduler/Tailwind MIT、Lucide ISC、Jura/Geist Mono 字体 OFL、Blood 的 LICENSE/THIRD-PARTY-NOTICES/UNICODE-LICENSE 与 WebView2 SDK 静态库许可）。打包先在临时目录生成并完整验证（ZIP 外层 SHA-256、ZIP 条目安全与精确清单、解压后 `manifest.json` 版本及逐文件大小与 SHA-256），全部通过才复制到目标目录，失败不会留下残缺 ZIP。可用 `pwsh -File scripts/package-release.ps1 -VerifyOnly -ZipPath <zip> -Sha256SumsPath <sums>` 独立复核。
 
+### GitHub Actions 与 main 分支保护
+
+`.github/workflows/ci.yml` 在 PR、`main` 分支 push 和手动触发（`workflow_dispatch`）时运行，只使用 GitHub 托管 runner（`runs-on: windows-2022`），顶层权限固定为 `permissions: contents: read`，所有第三方 action 固定提交 SHA（注释标版本号）。同名 PR 新推送会通过 `concurrency` 取消过时运行；`main` push 之间不互相取消。工作流只执行 `pwsh -NoProfile -File scripts/ci.ps1` 这一条验收命令，并先用 `actions/setup-node` 固定 Node `24.24.0`（带 npm 缓存）和 `actions/cache` 缓存 `BLOOD_PKG_CACHE`（包内容仍由 Blood 按 BLAKE3 与 `package.lock` 校验）。
+
+- **Required check 固定名称**：`ci-windows-required`（来自 job 的 `name`）。按 GitHub 规则，工作流 type 的 required status check 名称格式为 `<job name>`，不含工作流名；所有工作流中的 job `name` 必须全局唯一，release 工作流使用不同名称。
+- **成功/失败产物**：全部阶段成功才上传 `mylifeos-windows-x64-test-<run_attempt>`（保留 14 天），内含便携 `MyLifeOS-vX.Y.Z-windows-x64.zip`、`SHA256SUMS.txt` 和 `ci-report.json`（下载 GitHub artifact 后需先解外层 ZIP 取得便携 ZIP）。任一阶段失败只上传 `mylifeos-windows-x64-failure-reports-<run_attempt>`（保留 7 天）：`ci-report.json`、报告目录 JSON 与阶段日志，**不上传** `bundle/` 中的任何 ZIP。脚本与测试不输出令牌、不读取真实个人档案，桥回归只使用临时虚构材料。
+
+main PR 保护方案用可执行脚本 `scripts/enable-main-protection.ps1` 落地（需要具有仓库 admin 权限的 `gh` 登录或 PAT；本次开发不会代执行写入）：
+
+```powershell
+# 1. 只读预览（默认行为，绝不写远端）：读取现有规则集与经典保护并输出拟写入 JSON
+pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLifeOS
+
+# 2. 可选试运行（evaluate 模式记录不拦截）：
+pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLifeOS -Enforcement evaluate -Apply
+
+# 3. 协调者确认后正式启用：
+pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLifeOS -Enforcement active -Apply
+```
+
+为什么可执行且不覆盖已有规则、兼容单人仓库：
+
+- 使用 **GitHub Repository Rulesets**（`POST /repos/{owner}/{repo}/rulesets` 或仅针对本脚本托管同名规则集的 `PUT /rulesets/{id}`），规则集之间以及与经典分支保护之间都是**叠加生效**而非替换。脚本绝不调用 `DELETE`，绝不写入 `/branches/.../protection`，写入前还有端点白名单硬校验。
+- 只管理名为 `mylifeos-main-pr-required` 的**本仓库级**规则集：不存在则新建；内容一致则幂等跳过写入（`-Apply` 也不发写请求）；存在多个同名仓库规则集或同名非仓库规则集时拒绝猜测覆盖。遇到经典保护 GET 非 404 错误（如 403）直接非零退出，不把权限失败误判为“未保护”。
+- 规则内容：`pull_request`（必须经 PR 合入，`required_approving_review_count: 0` 避免单人作者无法自审批卡死，不强制 code owner / last push approval）+ `required_status_checks`（`context: ci-windows-required`、`integration_id: 15368` 即 GitHub Actions、`strict_required_status_checks_policy: true` 要求分支与 main 同步）+ `bypass_actors: []`（含管理员在内都必须走 PR 且该 check 通过）。
+- 若仓库已有经典保护或其他规则集要求 `required_approving_review_count > 0`，叠加后单人作者仍会被旧规则拦住；脚本预览会明确输出 WARNING 提示，由协调者决定是否手工调整旧规则，脚本绝不代改。同样建议在 GitHub `Settings → Tags` 或规则集中限制 `v*` 标签仅允许管理员/发布者创建，与发布工作流配合。
+
 ## 开始使用
 
 1. 启动 `dist\MyLifeOS.exe`。

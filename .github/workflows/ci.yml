@@ -1,0 +1,76 @@
+name: ci
+
+on:
+  pull_request: {}
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows_ci:
+    name: ci-windows-required
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN_AUTO: '0'
+      BLOOD_OFFLINE: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node 24.24.0 with npm cache
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.24.0'
+          cache: 'npm'
+          cache-dependency-path: 'ui/package-lock.json'
+
+      - name: Configure Blood package cache path
+        shell: pwsh
+        run: Add-Content -LiteralPath $env:GITHUB_ENV -Value ("BLOOD_PKG_CACHE=" + (Join-Path $env:RUNNER_TEMP 'mylifeos-blood-pkgs'))
+
+      - name: Restore Blood package cache (content-hash verified)
+        uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+        with:
+          path: ${{ env.BLOOD_PKG_CACHE }}
+          key: ${{ runner.os }}-blood-pkgs-${{ hashFiles('package.lock') }}
+          restore-keys: ${{ runner.os }}-blood-pkgs-
+
+      - name: Run unified verification and package
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/ci.ps1
+
+      - name: Upload portable test package on success
+        if: success()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: mylifeos-windows-x64-test-${{ github.run_attempt }}
+          path: |
+            artifacts/bundle/MyLifeOS-v*-windows-x64.zip
+            artifacts/bundle/SHA256SUMS.txt
+            artifacts/ci-report.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload safe diagnostic reports on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: mylifeos-windows-x64-failure-reports-${{ github.run_attempt }}
+          path: |
+            artifacts/ci-report.json
+            artifacts/reports/
+            artifacts/logs/
+          if-no-files-found: warn
+          retention-days: 7
