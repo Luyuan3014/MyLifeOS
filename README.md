@@ -1,6 +1,6 @@
 # MyLifeOS
 
-**本地个人档案 · Pulse 界面**　｜　Windows · Python 3.12 · WebView2
+**本地个人档案 · Pulse 界面**　｜　Windows · Blood 0.0.26 · WebView2
 
 MyLifeOS 是面向个人的长期私人档案与决策助手。让今天记下的一段经历，多年后仍能为一次选择提供依据。
 
@@ -22,19 +22,59 @@ MyLifeOS 是面向个人的长期私人档案与决策助手。让今天记下�
 
 **项目来源**　MyLifeOS 是独立项目，部分界面组件移植自 Daniel Miessler 的 [LifeOS Pulse](https://github.com/danielmiessler/LifeOS/tree/b0f3e2457e94c15e747c1f5bc0167ee46e916c66/LifeOS/install/LIFEOS/PULSE/Observability/src)。中文档案工作流与 Markdown 存储由本项目实现。详见[来源、改动和上游 MIT 许可全文](THIRD_PARTY_NOTICES.md)。本项目与 LifeOS 官方无隶属关系。
 
-## 开始使用
+## 构建与运行
 
-从源码首次安装需要 Node.js 和 npm。在项目根目录执行以下命令。已安装并构建过的电脑可直接启动。
+### 前置条件
+
+- Windows 10/11 x86-64。
+- PowerShell 7（`pwsh`）。
+- Node.js 与 npm（仅用于构建前端）。
+- LLVM Clang 16+ 工具链：`clang`、`lld-link`、`llvm-ar`、`llvm-dlltool`、`llvm-readobj`，可在 `PATH` 中，也可通过 `LLVM_BIN` 指向工具目录。
+- Visual Studio C++ Build Tools（MSVC 工具链）与 Windows SDK（Blood 链接 UCRT 与 Windows 库需要）。
+- Blood `0.0.26` 并排安装于 `%LOCALAPPDATA%\Blood\toolchains\v0.0.26\bin\blood.exe`；构建脚本会精确核对版本。
+- 系统已安装 Microsoft Edge WebView2 Evergreen Runtime。缺失时程序会显示中文错误与微软官方安装链接：<https://developer.microsoft.com/microsoft-edge/webview2/>。
+- WebView2 编译 SDK 固定为 `1.0.4443.33`。缓存为空时，`scripts/build.ps1` 会从指定的 NuGet 地址下载并核对固定 SHA-256，哈希不符立即停止；无需手工准备 SDK。
+
+### 构建
+
+在仓库根目录运行：
 
 ```powershell
-python -m pip install -r requirements.txt --target .runtime
-npm --prefix ui ci --ignore-scripts
-npm --prefix ui run build
+pwsh -File scripts/build.ps1
 ```
 
-Python 依赖、前端依赖和构建结果均保存在项目内，不进入 Git。前端源码更新后重新运行构建命令。运行时无需 Node 服务。
+脚本会构建前端、执行 `blood check --offline` 与 `blood test --offline`、生成发布目录，并写入 `dist/manifest.json`：
 
-1. 在项目目录中双击 `MyLifeOS.pyw`，或在 PowerShell 中运行 `python .\MyLifeOS.pyw`。
+```text
+dist/
+├── MyLifeOS.exe
+├── webview_core.dll
+├── 档案格式.md
+├── manifest.json
+└── ui/dist/{index.html,style.css,app.js}
+```
+
+`MyLifeOS.exe` 从自身所在目录加载 `webview_core.dll`、`ui/dist` 与 `档案格式.md`。**移动、备份或分发程序时请复制整个 `dist` 目录**，不要只复制单个 exe。构建后 `vendor/`、`dll/vendor/`、`native/vendor/` 会保留为 Git 忽略的本地链接库，便于直接运行 `blood test`；不要提交这些中间库。
+
+### 启动与离线运行
+
+双击 `dist\MyLifeOS.exe`，或在 PowerShell 中运行 `.\dist\MyLifeOS.exe`。应用通过本地虚拟域名加载随包界面资源，不启动 Node 服务，不调用 AI，也不访问网络，可离线打开与修订档案。
+
+### 测试
+
+```powershell
+$env:Path = "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin;$env:LOCALAPPDATA\Programs\LLVM\23.1.7\bin;$env:Path"
+$env:BLOOD_TOOLCHAIN_AUTO = '0'
+$env:BLOOD_OFFLINE = '1'
+blood test
+pwsh -File scripts/verify-bridge.ps1
+```
+
+`blood test` 在仓库根目录运行（构建完成后可运行；覆盖档案核心、会话编排、并发发布、junction 与属性测试）。Blood 按并排方式安装且安装器未修改 `PATH`，直接执行 `blood test` 前需在当前 PowerShell 会话中把 Blood 与 LLVM 的 `bin` 目录加入 `PATH`（否则直接执行会找不到 `blood`；上面的 LLVM 路径是默认示例；实际安装位置不同时改成对应目录，或使用绝对路径调用 `& "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin\blood.exe" test --offline`，但链接仍需要会话内可找到 `clang`/`lld-link`）。`scripts/build.ps1` 会自动探测 LLVM 与 Blood，不修改全局设置。`scripts/verify-bridge.ps1` 是基于 PowerShell 7、Node 与 LLVM 的桥回归：以生产 EXE 配合临时模拟核心 DLL 检查 WebView2 桥与恶意消息、验证 `ui/bridge.ts` 的选档不确定态、并用真实核心 DLL 检查回包失败回滚与大快照响应；不修改 `dist`。测试只使用临时目录和虚构材料。
+
+## 开始使用
+
+1. 启动 `dist\MyLifeOS.exe`。
 2. 点「选择档案文件夹」，选择独立的空文件夹或已有档案。空目录会询问是否写入[档案格式说明](档案格式.md)。取消选择会保留当前页面。打开后点右上角目录名可切换档案。
 3. 从「今日」点「新记录」，直接填写正文即可保存一段经历。可选填大致发生时间。也可以记录人物、项目、求职进度、目标和决策。
 4. 再建一条「判断」，例如“我擅长梳理流程”。点选作为证据的经历，选择确认状态，保存后可在右侧查阅引用。
@@ -42,9 +82,17 @@ Python 依赖、前端依赖和构建结果均保存在项目内，不进入 Git
 
 **隐私提醒**　文件在本地明文保存。请选用本人可控的目录，另做独立备份。若选择网盘同步目录，网盘可能上传内容。当前应用不调用 AI、不联网、不自动分享，也不自动备份。
 
-**迁移**　关闭程序，复制整个档案目录到新位置。重新打开并选择副本，核对历史和附件后再处置原件。应用不会移动或删除旧档案。
+**迁移**　关闭程序，复制整个档案目录到新位置。重新打开并选择副本，核对历史、原文和附件后再处置原件。应用不会移动或删除旧档案。
 
-开发验证使用 `python -B -m unittest -v`。测试只用临时目录和虚构材料，目录选择和确认对话框使用模拟对象。
+## 实际限制
+
+- 档案格式固定为[第 1 版](档案格式.md)，迁移与升级不改变文件格式。
+- 单次请求 JSON 上限 16 MiB；单条正文上限 8 MiB；关联最多 256 条；发生时间仅允许一行（上限 4096 字节）。超限请求不进入写盘流程。
+- 记录版本总数（含历史版本）上限 10000；达到上限后拒绝写入并提示先整理或新建档案。
+- 响应不设人为的 64 MiB 上限，仅受 Windows UTF-16 转换 API 有符号 int 范围与可用内存限制；转换、分配或投递失败时返回明确失败或“无法确认保存结果”提示，选档不会提交新会话。
+- 选档请求超时 300 秒，保存请求超时 30 秒。选档超时、响应不确定或迟到时，旧页面保存会被阻止，直到重新成功选档；正常取消保留当前会话。
+- 档案目录不能与软件目录相同或互相包含，也不能位于 Git 仓库内；指向软件目录的 junction/符号链接同样被拒绝。
+- 应用只展示附件引用，不主动打开附件；不加密、不自动备份。
 
 ## 使用场景与设计来源
 

@@ -13,8 +13,8 @@
 ```mermaid
 flowchart TB
     subgraph OS["MyLifeOS · 可替换的软件"]
-        UI["Pulse 界面 · 记录与检索"] --> Desktop["桌面入口 · 选择档案与保存"]
-        Desktop --> Archive["档案服务 · 校验、版本、关联"]
+        UI["Pulse 界面 · 记录与检索"] --> Desktop["会话编排 · 选择档案与保存"]
+        Desktop --> Archive["档案核心 · 校验、版本、关联"]
         Tools["规划中 · AI Skills、通用模板、分析与导出"] -.->|提交建议，由本人确认| Desktop
     end
     Archive <-->|本人选定目录后，在授权范围内读写| Files
@@ -28,18 +28,44 @@ flowchart TB
 
 ```text
 MyLifeOS/                       软件仓库，可单独克隆与替换
-├── README.md                   用法与产品规划
+├── README.md                   构建、运行、测试与使用说明
 ├── ARCHITECTURE.md             架构决策和验收标准
-├── MyLifeOS.pyw                Windows 桌面入口与界面桥接
-├── archive.py                  档案读写与一致性规则
-├── 档案格式.md                  初始化时复制的通用说明
+├── BLOOD_MIGRATION.md          迁移方案历史与完成状态
+├── VISION.md                   产品方向与需求取舍
+├── THIRD_PARTY_NOTICES.md      上游来源、改动与许可
+├── 档案格式.md                  初始化时复制的通用说明（第 1 版不变）
+├── workspace.blood / package.blood / package.lock / main.blood
+├── core/
+│   ├── archive.blood           档案核心：记录、版本、关联、复核、检索、无覆盖发布
+│   └── archive_tests.blood     档案核心测试（真文件系统 + MemFs + 属性）
+├── app/
+│   ├── session.blood           选档/保存会话编排与快照 JSON
+│   └── session_tests.blood     会话与界面桥接口测试
+├── dll/
+│   ├── main.blood              核心 DLL 入口与 C 宿主适配
+│   └── package.blood           核心 DLL 包与 FFI 符号声明
+├── native/
+│   ├── main.blood              桌面 EXE 入口
+│   ├── package.blood           宿主包、Windows 元数据与链接配置
+│   ├── webview_host.c          极薄 C WebView2 宿主与无覆盖改名原语
+│   └── webview_host.h          C ABI 与请求/正文上限
 ├── ui/
 │   ├── main.tsx                中文页面与交互
+│   ├── bridge.ts               强类型桥协议与选档不确定态保护
+│   ├── index.html              收紧 CSP 的本地页面入口
+│   ├── build.mjs               仅操作 ui/dist 的前端构建脚本
 │   ├── pulse/                  从上游提取的展示组件及主题
 │   └── style.css               本地界面样式
-├── test_archive.py             目录隔离、版本与迁移测试
-├── test_window.py              桌面接口测试
-└── THIRD_PARTY_NOTICES.md      上游来源、改动与许可
+├── scripts/
+│   ├── build.ps1               PowerShell 7 构建与发布脚本（需 Node、LLVM、Blood）
+│   ├── verify-bridge.ps1       长期桥回归入口（不修改 dist）
+│   └── bridge-harness/         桥回归夹具与模拟核心源（不进入发布）
+└── dist/                       生成的可运行发布目录，需整体复制
+    ├── MyLifeOS.exe
+    ├── webview_core.dll
+    ├── 档案格式.md
+    ├── manifest.json
+    └── ui/dist/{index.html,style.css,app.js}
 
 MyLifeData/                     独立档案示例，不在软件仓库内
 ├── 档案格式.md                  可脱离软件阅读的说明
@@ -53,20 +79,23 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 ## 2. 当前实现与调用边界
 
-采用单机桌面应用，运行时由 WebView2 加载本地构建的 React 界面。基础读写和检索无需 Node 服务、云账户、AI 或外部数据库。
+采用单机桌面应用：**纯 Blood 业务核心 + 极薄 C WebView2 桌面宿主 + 保留现有 React/Pulse 界面**。运行时由 WebView2 通过本地虚拟域名加载构建后的界面资源。基础读写和检索无需 Node 服务、云账户、AI 或外部数据库。迁移方案与验收记录见 [Blood 迁移实施方案](BLOOD_MIGRATION.md)；当前发布形态为 `MyLifeOS.exe` 与同目录的 `webview_core.dll` 一起分发。
 
 | 层次 | 负责什么 | 边界 |
 | --- | --- | --- |
-| 界面 [ui/main.tsx](ui/main.tsx) | 今日概览、七类记录、搜索、编辑、历史查看 | 根据当前档案快照展示和筛选，不自行拼接文件路径或写盘 |
-| 桌面入口 [MyLifeOS.pyw](MyLifeOS.pyw) | 通过 `Desktop.choose` 和 `Desktop.save` 连接界面与档案，维护当前档案会话 | 由本人通过系统对话框选目录。页面不能指定任意读写路径 |
-| 档案服务 [archive.py](archive.py) | `Archive` 载入、保存和检索，`Record` 解析并校验记录，`check_root` 校验位置 | 持有版本、关联和写入规则，不依赖 React、WebView2 或 AI |
-| 私人档案 [第 1 版格式](档案格式.md) | UTF-8 Markdown 文件、格式说明和可选附件 | 文件是原始依据。界面快照、统计结果及未来的索引都应能从档案重建 |
+| 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) | 今日概览、七类记录、搜索、编辑、历史查看；桥请求类型、超时与选档不确定态保护 | 根据当前档案快照展示和筛选，不自行拼接文件路径或写盘；选档不确定时阻止旧页面保存 |
+| 桌面宿主 [native/webview_host.c](native/webview_host.c)、[native/main.blood](native/main.blood) | WebView2 初始化与本地资源映射、系统目录/确认对话框、请求边界校验、响应 UTF-16 转换与投递、失败兜底；从 EXE 同目录加载核心 DLL | 不写业务规则；不信任页面传入路径；禁用 DevTools、外部导航、新窗口、通用自动填充与密码保存；缺失 Runtime 显示中文错误与微软官方链接 |
+| 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000 |
+| 档案核心 [core/archive.blood](core/archive.blood)、[main.blood](main.blood) | `Archive` 载入/保存/检索、`Record` 解析校验、路径隔离、版本/关联/复核与无覆盖原子发布 | 持有格式与写入不变量；不依赖界面、WebView2 或 AI；Blood 包仅声明 `.Fs/.Clock/.Random` |
+| 私人档案 [第 1 版格式](档案格式.md) | UTF-8 Markdown 文件、格式说明和可选附件 | 文件是原始依据；界面快照、统计结果及未来的索引都应能从档案重建；第 1 版格式保持不变 |
 
-**打开与切换。** 先校验用户选择的路径和实际解析路径，拒绝相同目录、双向嵌套、指回项目的联接点或符号链接，以及 Git 仓库内的档案目录。空目录需确认后才写入格式说明。非空目录需通过格式和引用校验。取消或打开失败时保留原会话，不回退到软件目录。
+**打开与切换。** 先校验用户选择的路径和实际解析路径，拒绝相同目录、双向嵌套、指回软件目录的联接点或符号链接，以及 Git 仓库内的档案目录。空目录需确认后才写入格式说明。非空目录需通过格式和引用校验。选档先构造候选会话与快照，仅在快照成功投递到页面后才提交；取消或打开失败保留原会话，不回退到软件目录。若页面侧选档超时、响应不确定或收到迟到响应，保存会被阻止，直到重新成功选档。
 
-**读取与检索。** 当前会话把选中档案的全部记录版本送到本机界面内存。常规列表按每条记录的最新版展示，历史查看和证据链接可以定位旧版。应用只展示附件引用，不自动打开附件。将来如需按需加载，只改变读取方式，保留文件语义。
+**读取与检索。** 当前会话把选中档案的全部记录版本送到本机界面内存。常规列表按每条记录的最新版展示，历史查看和证据链接可以定位旧版。应用只展示附件引用，不自动打开附件。将来如需按需加载，只改变读取方式，保留文件语义。响应大小不设人为 64 MiB 上限，仅受 Windows UTF-16 转换 API 有符号 int 范围与可用内存限制。
 
-**写入与修订。** 保存前重新校验目录、重读档案，检查修订依据仍为同类型的最新版本。写完临时文件再发布，目标已存在时拒绝覆盖。遇到路径失效、格式异常、引用缺失或版本冲突时停止写入并提示用户。修订只追加新版本。
+**写入与修订。** 保存前重新校验目录、重读档案，检查修订依据仍为同类型的最新版本，并在写盘前拒绝超过 10000 个记录版本的档案。写完同目录唯一临时文件并落盘后，通过无覆盖 Win32 原子改名发布，目标已存在时拒绝覆盖。遇到路径失效、格式异常、引用缺失或版本冲突时停止写入并提示用户。修订只追加新版本。请求 JSON 上限 16 MiB、单条正文上限 8 MiB、关联最多 256 条；投递失败或 trap 时保存返回结果不确定提示。
+
+**桥与信任边界。** 页面运行在 `https://app.mylifeos.local` 的本地虚拟主机映射下（`DENY_CORS`），CSP 禁止外部连接、内联脚本与表单提交。宿主仅接受该 origin 的消息，校验 UTF-8、NUL、字段类型与长度上限，拒绝重入和重复响应；所有业务校验与写盘规则留在 Blood 核心。前端桥只暴露 `choose` 与 `save` 两个强类型方法，页面不能指定任意文件路径。
 
 ## 3. 人生数据如何组织
 
@@ -105,10 +134,10 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 | 验收场景 | 通过条件 | 当前验证方式 |
 | --- | --- | --- |
-| 数据隔离 | 保存、检索独特的虚构标记后，软件目录中找不到它。新增日志、导出功能时也要检查其去向 | [档案测试](test_archive.py) 的 `test_portable_copy`，新增输出另查 |
-| 拒绝误写 | 同一目录、双向嵌套、Windows 联接点、失效路径均不能写入。取消选址或切换失败不丢失原会话 | `test_boundaries`、`test_windows_junction` 和[桌面接口测试](test_window.py) |
-| 历史可追溯 | 旧版可读，过期修订无法覆盖新内容，直接依据变化会提示复核 | `test_evidence_and_revisions`、`test_link_revise_and_read_history` |
-| 脱离软件 | 移走软件副本并断网，只凭档案说明和普通编辑器能读原文、追溯版本、找到附件 | `test_portable_copy` 覆盖文件关系，离线阅读另做人工验收 |
-| 迁移恢复 | 复制整个目录到新路径，用全新软件副本打开，逐项核对记录数、原文、历史、引用和附件 | `test_portable_copy` 覆盖档案层，完整桌面恢复另做人工验收 |
+| 数据隔离 | 保存、检索独特的虚构标记后，软件目录中找不到它。新增日志、导出功能时也要检查其去向 | [档案测试](core/archive_tests.blood) 的便携复制与隐私断言；独立发布目录离线验收另查 |
+| 拒绝误写 | 同一目录、双向嵌套、Windows 联接点、失效路径均不能写入。取消选址或切换失败不丢失原会话 | `test_boundaries`、`test_windows_junction`、[会话测试](app/session_tests.blood) 与 [桥回归](scripts/verify-bridge.ps1) |
+| 历史可追溯 | 旧版可读，过期修订无法覆盖新内容，直接依据变化会提示复核 | `test_evidence_and_revisions`、[会话测试](app/session_tests.blood) 的链接/修订/历史快照用例 |
+| 脱离软件 | 移走软件副本并断网，只凭档案说明和普通编辑器能读原文、追溯版本、找到附件 | `test_portable_copy` 覆盖文件关系；独立发布目录离线验收另做 |
+| 迁移恢复 | 复制整个目录到新路径，用全新软件副本打开，逐项核对记录数、原文、历史、引用和附件 | `test_portable_copy` 覆盖档案层；独立发布副本离线修订与历史核对另做 |
 
 涉及持久化格式、授权范围或模块职责的变更，应在同一批修改中更新本文、受影响的[格式说明](档案格式.md)及对应测试。[README](README.md) 保留使用入口，[开发方向](VISION.md) 维护产品路线。
