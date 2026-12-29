@@ -202,8 +202,15 @@ function Install-BloodToolchain([string]$Scratch) {
     Invoke-DownloadVerified "$base/SHA256SUMS.txt" $sums $BloodSumsSha256
     $installRoot = Join-Path $env:LOCALAPPDATA "Blood\toolchains\v$BloodVersionPin"
     $pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
-    & $pwshExe -NoProfile -File $installer -Version $BloodVersionPin -ArchivePath $zip -ChecksumsPath $sums -ExpectedSha256 $BloodZipSha256 -InstallRoot $installRoot -NoPathUpdate -SkipDoctor
-    if ($LASTEXITCODE -ne 0) { throw "Blood 官方安装器执行失败（rc=$LASTEXITCODE）。" }
+    # 子进程安装器的所有输出只进本地日志，不能混入函数返回值；退出码立即从 $LASTEXITCODE 读取。
+    $installOut = & $pwshExe -NoProfile -File $installer -Version $BloodVersionPin -ArchivePath $zip -ChecksumsPath $sums -ExpectedSha256 $BloodZipSha256 -InstallRoot $installRoot -NoPathUpdate -SkipDoctor 2>&1 | Out-String
+    $installExit = $LASTEXITCODE
+    if ($installOut) { Write-Host $installOut.TrimEnd() }
+    if ($installExit -ne 0) {
+        $shortOut = $installOut.Trim()
+        if ($shortOut.Length -gt 1500) { $shortOut = $shortOut.Substring(0, 1500) }
+        throw "Blood 官方安装器执行失败（rc=$installExit）：$shortOut"
+    }
     return (Join-Path $installRoot 'bin\blood.exe')
 }
 

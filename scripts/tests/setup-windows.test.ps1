@@ -88,6 +88,48 @@ try {
     $summary = Get-Content -LiteralPath $summaryPath -Raw -Encoding utf8 | ConvertFrom-Json
     Assert-True ($summary.ok -and $summary.webview2_runtime -and $summary.windows_sdk.versions.Count -gt 0) '摘要字段完整'
 
+    # 回归：官方安装器 stdout/Host/对象输出不能混入 Install-BloodToolchain 返回路径，且退出码必须保留。
+    $script:DownloadCalls = 0
+    function Invoke-DownloadVerified([string]$Url, [string]$OutFile, [string]$ExpectedSha256 = '') {
+        $script:DownloadCalls++
+        if ($Url.EndsWith('install.ps1')) {
+            $fakeLines = @(
+                'param([string]$Version, [string]$ArchivePath, [string]$ChecksumsPath, [string]$ExpectedSha256, [string]$InstallRoot, [switch]$NoPathUpdate, [switch]$SkipDoctor)',
+                'if ($Version -ne "0.0.26" -or -not $NoPathUpdate -or $ExpectedSha256.Length -ne 64) { [Console]::Error.WriteLine("bad args"); exit 7 }',
+                'Write-Output "Verified SHA-256 (blood zip)"',
+                'Write-Host "Staged smoke check passed: blood 0.0.26"',
+                '[pscustomobject]@{ note = "installer pipeline object" }',
+                'if ($env:MYLIFEOS_TEST_INSTALL_MODE -eq "fail23") { [Console]::Out.WriteLine("installer failed mid-way"); exit 23 }',
+                'New-Item -ItemType Directory -Path (Join-Path $InstallRoot "bin") -Force | Out-Null',
+                '[IO.File]::WriteAllText((Join-Path $InstallRoot "bin\blood.exe"), "MZ-stub")',
+                'Write-Output ("Blood installed to: " + $InstallRoot)'
+            )
+            [IO.File]::WriteAllText($OutFile, ($fakeLines -join "`n"), [Text.UTF8Encoding]::new($false))
+        } else {
+            [IO.File]::WriteAllText($OutFile, 'dummy-download-stub', [Text.UTF8Encoding]::new($false))
+        }
+    }
+    $savedLad = $env:LOCALAPPDATA
+    $savedInstallMode = $env:MYLIFEOS_TEST_INSTALL_MODE
+    try {
+        $env:LOCALAPPDATA = Join-Path $work 'fake-localappdata'
+        $env:MYLIFEOS_TEST_INSTALL_MODE = 'ok'
+        $scratch1 = Join-Path $work 'blood-scratch-ok'
+        New-Item -ItemType Directory -Path $scratch1 -Force | Out-Null
+        $out1 = Install-BloodToolchain $scratch1
+        $expectedBloodPath = Join-Path $env:LOCALAPPDATA 'Blood\toolchains\v0.0.26\bin\blood.exe'
+        Assert-True ($out1 -is [string] -and $out1 -ceq $expectedBloodPath) "返回值必须是单个安装路径字符串（不得混入 stdout/Host/对象），实际：$($out1 -join ' | ')"
+        Assert-True (Test-Path -LiteralPath $expectedBloodPath -PathType Leaf) '假安装器已在隔离目录产出目标文件'
+
+        $env:MYLIFEOS_TEST_INSTALL_MODE = 'fail23'
+        $scratch2 = Join-Path $work 'blood-scratch-fail'
+        New-Item -ItemType Directory -Path $scratch2 -Force | Out-Null
+        Assert-Throws { Install-BloodToolchain $scratch2 | Out-Null } 'rc=23[\s\S]+installer failed mid-way' '安装器非零退出码必须保留并在错误中包含输出'
+    } finally {
+        if ($null -eq $savedLad) { Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue } else { $env:LOCALAPPDATA = $savedLad }
+        if ($null -eq $savedInstallMode) { Remove-Item Env:MYLIFEOS_TEST_INSTALL_MODE -ErrorAction SilentlyContinue } else { $env:MYLIFEOS_TEST_INSTALL_MODE = $savedInstallMode }
+    }
+
     Write-Host 'PASS setup-windows.test.ps1'
 } finally {
     Remove-VerifiedTempDir $work
