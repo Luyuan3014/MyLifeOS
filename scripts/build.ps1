@@ -4,7 +4,25 @@ Set-StrictMode -Version Latest
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $LlvmVersion = '23.1.7'
 $BloodVersion = '0.0.26'
-$ProductVersion = '0.1.0'
+function Get-BloodPackageVersion([string]$Package) {
+    $text = Get-Content -LiteralPath (Join-Path $Root $Package) -Raw -Encoding utf8
+    if ($text -notmatch '(?m)^\s*version:\s*"(\d+\.\d+\.\d+)"\s*$') {
+        throw "$Package 缺少有效的产品版本号。"
+    }
+    $Matches[1]
+}
+
+$ProductVersion = Get-BloodPackageVersion 'package.blood'
+foreach ($package in 'native/package.blood', 'dll/package.blood') {
+    if ((Get-BloodPackageVersion $package) -ne $ProductVersion) {
+        throw "$package 的版本必须与根包 $ProductVersion 一致。"
+    }
+}
+$uiPackage = Get-Content -LiteralPath (Join-Path $Root 'ui/package.json') -Raw -Encoding utf8 | ConvertFrom-Json
+$uiLock = Get-Content -LiteralPath (Join-Path $Root 'ui/package-lock.json') -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+if ($uiPackage.version -ne $ProductVersion -or $uiLock.version -ne $ProductVersion -or $uiLock.packages[''].version -ne $ProductVersion) {
+    throw "前端及锁文件版本必须与根包 $ProductVersion 一致。"
+}
 $WebViewVersion = '1.0.4443.33'
 $NupkgHash = 'A570CB0767DB31C525040C4F889AA32CEDBD71FF92D5FC2E0E98B85F9530D44B'
 $HeaderHash = '730FA7BF0C90F0F3CAEBFF4A2FD3827AFA894C67BBC8FE06FFFF0037183C9198'
@@ -225,7 +243,7 @@ foreach ($name in @('index.html', 'style.css', 'app.js')) {
 $headers = & $tools.readobj --file-headers (Join-Path $dist 'MyLifeOS.exe') 2>&1 | Out-String
 if ($headers -notmatch 'IMAGE_SUBSYSTEM_WINDOWS_GUI') { throw 'MyLifeOS.exe 不是 Windows GUI 子系统。' }
 $vi = (Get-Item -LiteralPath (Join-Path $dist 'MyLifeOS.exe')).VersionInfo
-if ($vi.ProductName -ne 'MyLifeOS' -or $vi.FileDescription -ne 'MyLifeOS 本地私人档案' -or $vi.ProductVersion -notlike "$ProductVersion*") {
+if ($vi.ProductName -ne 'MyLifeOS' -or $vi.FileDescription -ne 'MyLifeOS 本地私人档案' -or $vi.ProductVersion -ne $ProductVersion -or $vi.FileVersion -ne $ProductVersion) {
     throw "PE 版本信息不匹配：ProductName=$($vi.ProductName) FileDescription=$($vi.FileDescription) ProductVersion=$($vi.ProductVersion)"
 }
 

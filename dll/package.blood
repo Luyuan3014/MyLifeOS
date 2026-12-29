@@ -1,6 +1,6 @@
 Package {
     name: "mylifeos_core_dll"
-    version: "0.1.0"
+    version: "0.2.1"
     caps: [.Fs, .Clock, .Random]
     deps: [Dep { name: "mylifeos", source: .Path { path: ".." }, caps: [.Fs, .Clock, .Random], allow_ffi: true }]
     ffi: Ffi {
