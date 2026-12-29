@@ -77,7 +77,16 @@ dist/
 
 ### 版本与发布
 
-产品使用 `主版本.次版本.修订号`，以根 `package.blood` 为准。发布前同步 `native`、`dll` 两个 Blood 包，在 `ui` 目录执行 `npm version <版本号> --no-git-tag-version --ignore-scripts` 更新前端与锁文件。根 `package.lock` 只锁定 Blood 依赖，依赖版本与产品版本独立。档案格式单独版本化。
+产品使用 `主版本.次版本.修订号`（SemVer 三段、无前导零、每段不超过 Blood PE 版本资源上限 `65535`），以根 `package.blood` 为准。统一版本同步入口：
+
+```powershell
+# 同步根 package.blood、native、dll、ui/package.json 与 ui/package-lock.json（不创建 git 提交或标签）：
+pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.3.0
+# 只读校验 5 处版本全部一致（发布守卫与 CI 自检使用）：
+pwsh -NoProfile -File scripts/sync-version.ps1 -Check
+```
+
+根 `package.lock` 只锁定 Blood 依赖，依赖版本与产品版本独立；档案格式单独版本化。`scripts/sync-version.ps1` 先完整校验目标版本与三份 Blood 清单字段格式（非法版本在写任何文件前抛错），再在 `ui` 版本变化时调用 `npm version <版本号> --no-git-tag-version --ignore-scripts` 并用 `npm install --package-lock-only --ignore-scripts` 校准锁文件（因此重复执行幂等，可修复部分不一致状态），最后回读全部 5 处确认一致，任一步不一致以退出码 `1` 失败。
 
 构建会在清理输出前检查各包版本，并核对 EXE 版本与发布清单。构建和桥接回归通过后，为对应提交创建带注释的 `vX.Y.Z` 标签。GitHub Release 使用同一标签，附完整便携包、第三方许可和 SHA-256 校验值。已发布的标签保持不变，修复另发新版本。
 

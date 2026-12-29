@@ -140,7 +140,7 @@ function Get-CiStageSet([string]$Root, [string]$PwshExe, [string]$ReportDir, [st
         [ordered]@{
             name = 'self-tests'
             run = ({
-                foreach ($testName in @('ci-package.test.ps1', 'protection.test.ps1')) {
+                foreach ($testName in @('ci-package.test.ps1', 'protection.test.ps1', 'version-release.test.ps1')) {
                     Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot "scripts\tests\$testName")) $filterRoot
                 }
             }).GetNewClosure()
