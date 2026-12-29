@@ -130,6 +130,56 @@ try {
         if ($null -eq $savedInstallMode) { Remove-Item Env:MYLIFEOS_TEST_INSTALL_MODE -ErrorAction SilentlyContinue } else { $env:MYLIFEOS_TEST_INSTALL_MODE = $savedInstallMode }
     }
 
+    # 回归：补装遇到已有不完整目标目录时必须在下载前安全报错，绝不递归删除用户内容；空目录正常安装仍可用。
+    $script:NodeZipFixture = Join-Path $work 'node-fixture.zip'
+    $nodeSrcInner = Join-Path $work 'node-zip-src\node-v24.24.0-win-x64'
+    New-Item -ItemType Directory -Path $nodeSrcInner -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $nodeSrcInner 'node.exe'), 'stub-node', [Text.UTF8Encoding]::new($false))
+    Compress-Archive -Path $nodeSrcInner -DestinationPath $script:NodeZipFixture -Force
+
+    $script:DlMode = 'forbid'
+    $script:DlCount = 0
+    function Invoke-DownloadVerified([string]$Url, [string]$OutFile, [string]$ExpectedSha256 = '') {
+        $script:DlCount++
+        if ($script:DlMode -eq 'forbid') { throw "不应发起下载：$Url" }
+        Copy-Item -LiteralPath $script:NodeZipFixture -Destination $OutFile -Force
+    }
+    $savedLad2 = $env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA = Join-Path $work 'guard-localappdata'
+        $destLlvm = Join-Path $env:LOCALAPPDATA 'Programs\LLVM\23.1.7'
+        New-Item -ItemType Directory -Path (Join-Path $destLlvm 'bin') -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $destLlvm 'KEEP-ME.txt'), 'partial llvm user data', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $destLlvm 'bin\clang.exe'), 'incomplete', [Text.UTF8Encoding]::new($false))
+        $destNode = Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node-v24.24.0-win-x64'
+        New-Item -ItemType Directory -Path $destNode -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $destNode 'KEEP-ME.txt'), 'partial node user data', [Text.UTF8Encoding]::new($false))
+
+        $scratchL = Join-Path $work 'scratch-llvm-guard'
+        New-Item -ItemType Directory -Path $scratchL -Force | Out-Null
+        $script:DlMode = 'forbid'; $script:DlCount = 0
+        Assert-Throws { Install-LlvmToolset $scratchL | Out-Null } '拒绝递归删除' 'LLVM 已有不完整目录拒绝删除'
+        Assert-True ($script:DlCount -eq 0) 'LLVM 目标冲突必须在下载前报错'
+        Assert-True ((Get-Content (Join-Path $destLlvm 'KEEP-ME.txt') -Raw) -eq 'partial llvm user data' -and (Test-Path (Join-Path $destLlvm 'bin\clang.exe'))) 'LLVM 原目录内容必须原封不动保留'
+
+        $scratchN = Join-Path $work 'scratch-node-guard'
+        New-Item -ItemType Directory -Path $scratchN -Force | Out-Null
+        $script:DlCount = 0
+        Assert-Throws { Install-NodeRuntime $scratchN | Out-Null } '拒绝递归删除' 'Node 已有不完整目录拒绝删除'
+        Assert-True ($script:DlCount -eq 0) 'Node 目标冲突必须在下载前报错'
+        Assert-True ((Get-Content (Join-Path $destNode 'KEEP-ME.txt') -Raw) -eq 'partial node user data') 'Node 原目录内容必须原封不动保留'
+
+        # 目标不存在时正常安装分支仍可工作
+        $env:LOCALAPPDATA = Join-Path $work 'fresh-localappdata'
+        $script:DlMode = 'fresh-node'; $script:DlCount = 0
+        $scratchFresh = Join-Path $work 'scratch-node-fresh'
+        New-Item -ItemType Directory -Path $scratchFresh -Force | Out-Null
+        $newNodeDir = Install-NodeRuntime $scratchFresh
+        Assert-True ($newNodeDir -is [string] -and (Test-Path -LiteralPath (Join-Path $newNodeDir 'node.exe') -PathType Leaf)) '目标不存在时 Node 正常解压安装可用'
+    } finally {
+        if ($null -eq $savedLad2) { Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue } else { $env:LOCALAPPDATA = $savedLad2 }
+    }
+
     Write-Host 'PASS setup-windows.test.ps1'
 } finally {
     Remove-VerifiedTempDir $work

@@ -54,6 +54,8 @@ pwsh -NoProfile -File scripts/setup-windows.ps1 -CheckOnly
 - **Blood `0.0.26`**：复用 `BLOOD_EXE` 指定路径、`%LOCALAPPDATA%\Blood\toolchains\v0.0.26` 或 `%LOCALAPPDATA%\Programs\Blood` 下版本精确匹配的 `blood.exe`；缺失时下载官方 `blood-0.0.26-windows-x86_64.zip`、`SHA256SUMS.txt` 和固定标签的 `install.ps1`，先自行核对三者固定 SHA-256，再交给官方安装器用 `-ArchivePath -ChecksumsPath -ExpectedSha256 -NoPathUpdate` 校验并排安装到默认目录。安装器的 stdout/`Write-Host` 输出只汇入阶段日志，不混入安装函数返回值；安装器退出码非零即原样报错中止。`scripts/build.ps1` 支持 `BLOOD_EXE` 覆盖可执行文件路径（仍强制校验 `0.0.26` 版本），并在 `manifest.json` 的 `toolchain.llvm` 记录实际 Clang 版本。
 - **离线 `verify` 依赖与冷启动证明**：显式设置 `BLOOD_PKG_CACHE`（默认 `%LOCALAPPDATA%\blood\cache\v1\pkgs`，含包内容、Git mirror 与 `.tag`/`.ws` 收据）后，先尝试 `blood pkg fetch --offline`；空缓存时按 `package.lock` 固定 commit 与 BLAKE3 哈希在线执行一次 `blood pkg fetch`，随后设置 `BLOOD_OFFLINE=1` 并在全新临时 `BLOOD_CACHE_DIR` 下运行 `blood test --offline --frozen --list`（仅解析与列出测试、不执行测试），证明后续离线检查无需网络。可通过 `-PkgCacheDir` 指定缓存目录。
 
+已有不完整安装目录保护：当 LLVM 或 Node 因找不到可复用安装而进入补装分支时，只要默认目标路径已存在（目录、普通文件、悬空链接或重解析点），脚本在下载和复制之前就直接报错退出，绝不递归删除或覆盖该路径。请使用者备份并手工处理该残留目录后重试，或改用 `LLVM_BIN` / `PATH` 指定已有完整安装。Blood 的版本升级仍交给官方安装器按固定哈希原子并排升级，不手工删除安装目录。
+
 ### 构建
 
 在仓库根目录运行：

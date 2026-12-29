@@ -165,6 +165,13 @@ function Remove-VerifiedTempDir([string]$Path) {
 }
 
 function Install-LlvmToolset([string]$Scratch) {
+    $dest = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Programs\LLVM\$LlvmVersionPin"))
+    $expectedDest = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\LLVM')).TrimEnd('\') + '\'
+    if (-not $dest.StartsWith($expectedDest, [StringComparison]::OrdinalIgnoreCase)) { throw "LLVM 安装目标路径异常：$dest" }
+    if ($null -ne (Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $dest)) {
+        throw "LLVM 补装目标路径已存在但未通过完整性/复用检查，拒绝递归删除或覆盖用户目录：$dest。请备份并手工处理后重试，或用 LLVM_BIN 环境变量指定完整 LLVM 目录。"
+    }
+
     $msi = Join-Path $Scratch "LLVM-$LlvmVersionPin-win64.msi"
     Invoke-DownloadVerified "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LlvmVersionPin/LLVM-$LlvmVersionPin-win64.msi" $msi $LlvmMsiSha256
     $extract = Join-Path $Scratch 'extract'
@@ -179,12 +186,8 @@ function Install-LlvmToolset([string]$Scratch) {
     if (-not $clangFile) { throw 'LLVM MSI 解包后未找到完整工具集 bin 目录。' }
     $srcRoot = Split-Path -Parent $clangFile.DirectoryName
     if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'lib\clang') -PathType Container)) { throw "LLVM 解包缺少 lib\clang 资源目录：$srcRoot" }
-    $dest = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Programs\LLVM\$LlvmVersionPin"))
-    $expectedDest = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\LLVM')).TrimEnd('\') + '\'
-    if (-not $dest.StartsWith($expectedDest, [StringComparison]::OrdinalIgnoreCase)) { throw "LLVM 安装目标路径异常：$dest" }
-    if (Test-Path -LiteralPath $dest) {
-        if ((Get-Item -LiteralPath $dest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "LLVM 目标目录是重解析点：$dest" }
-        Remove-Item -LiteralPath $dest -Recurse -Force
+    if ($null -ne (Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue)) {
+        throw "LLVM 安装期间目标目录被其他进程创建，拒绝覆盖：$dest"
     }
     New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
     Copy-Item -LiteralPath $srcRoot -Destination $dest -Recurse -Force
@@ -215,16 +218,19 @@ function Install-BloodToolchain([string]$Scratch) {
 }
 
 function Install-NodeRuntime([string]$Scratch) {
+    $dest = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Programs\nodejs\node-v$NodeVersionPin-win-x64"))
+    if ($null -ne (Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $dest)) {
+        throw "Node 补装目标路径已存在但未通过完整性/复用检查，拒绝递归删除或覆盖用户目录：$dest。请备份并手工处理后重试，或用 PATH 指定可用 Node >= 22 目录。"
+    }
+
     $zip = Join-Path $Scratch "node-v$NodeVersionPin-win-x64.zip"
     Invoke-DownloadVerified "https://nodejs.org/dist/v$NodeVersionPin/node-v$NodeVersionPin-win-x64.zip" $zip $NodeZipSha256
     $extract = Join-Path $Scratch 'node-extract'
     Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
     $inner = Join-Path $extract "node-v$NodeVersionPin-win-x64"
     if (-not (Test-Path -LiteralPath (Join-Path $inner 'node.exe') -PathType Leaf)) { throw 'Node ZIP 布局不符合预期。' }
-    $dest = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Programs\nodejs\node-v$NodeVersionPin-win-x64"))
-    if (Test-Path -LiteralPath $dest) {
-        if ((Get-Item -LiteralPath $dest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Node 目标目录是重解析点：$dest" }
-        Remove-Item -LiteralPath $dest -Recurse -Force
+    if ($null -ne (Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue)) {
+        throw "Node 安装期间目标目录被其他进程创建，拒绝覆盖：$dest"
     }
     New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
     Copy-Item -LiteralPath $inner -Destination $dest -Recurse -Force
