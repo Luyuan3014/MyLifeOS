@@ -37,6 +37,25 @@ MyLifeOS 是面向个人的长期私人档案与决策助手。让今天记下�
 - 系统已安装 Microsoft Edge WebView2 Evergreen Runtime。缺失时程序会显示中文错误与微软官方安装链接：<https://developer.microsoft.com/microsoft-edge/webview2/>。
 - WebView2 编译 SDK 固定为 `1.0.4443.33`。缓存为空时，`scripts/build.ps1` 会从指定的 NuGet 地址下载并核对固定 SHA-256，哈希不符立即停止；无需手工准备 SDK。
 
+### 环境准备（本地与云端统一）
+
+```powershell
+pwsh -NoProfile -File scripts/setup-windows.ps1
+# 只检查不下载、不安装；缺任一工具或离线 verify 缓存无效时非零退出：
+pwsh -NoProfile -File scripts/setup-windows.ps1 -CheckOnly
+```
+
+脚本在 Windows x64 + PowerShell 7 下运行，优先复用本机已有安装，仅在缺失时补齐，不改用户级 `PATH` 注册表：
+
+- **Node.js 与 npm**：复用现有 `Node >= 22`（含 `npm.cmd`）；缺失时下载固定 `v24.24.0` 官方 ZIP 并核对固定 SHA-256 后解压到 `%LOCALAPPDATA%\Programs\nodejs\`。
+- **LLVM 全工具集**：必须同一目录具备 `clang`、`lld-link`、`llvm-ar`、`llvm-dlltool`、`llvm-readobj`（Clang 16+）。依次检查 `LLVM_BIN`（显式指定不完整时报错）、本机并排 `23.1.7`、`C:\Program Files\LLVM\bin`（GitHub 托管 runner 已预装完整 LLVM）、VS 自带 LLVM 与 `PATH`。全部缺失时才下载固定 `LLVM 23.1.7` 官方 MSI（核对固定 SHA-256），用 `msiexec /a` 解包到 `%LOCALAPPDATA%\Programs\LLVM\23.1.7`，不做系统级 MSI 注册。
+- **MSVC 与 Windows SDK**：用 `vswhere` 核对 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`，并检查 Windows SDK `um/x64`、`ucrt/x64` 库与头文件；缺失时用官方 VS Build Tools 引导程序（先校验微软 Authenticode 签名）安装 `VCTools` 工作负载。
+- **WebView2 Runtime**：按微软官方方式读取注册表 `pv` 版本；缺失时下载官方 Evergreen Bootstrapper（`LinkId=2124703`，校验微软签名）执行 `/silent /install`。编译用 WebView2 SDK `1.0.4443.33` 仍由 `scripts/build.ps1` 下载并核对固定 SHA-256。
+- **Blood `0.0.26`**：复用 `BLOOD_EXE` 指定路径、`%LOCALAPPDATA%\Blood\toolchains\v0.0.26` 或 `%LOCALAPPDATA%\Programs\Blood` 下版本精确匹配的 `blood.exe`；缺失时下载官方 `blood-0.0.26-windows-x86_64.zip`、`SHA256SUMS.txt` 和固定标签的 `install.ps1`，先自行核对三者固定 SHA-256，再交给官方安装器用 `-ArchivePath -ChecksumsPath -ExpectedSha256 -NoPathUpdate` 校验并排安装到默认目录。安装器的 stdout/`Write-Host` 输出只汇入阶段日志，不混入安装函数返回值；安装器退出码非零即原样报错中止。`scripts/build.ps1` 支持 `BLOOD_EXE` 覆盖可执行文件路径（仍强制校验 `0.0.26` 版本），并在 `manifest.json` 的 `toolchain.llvm` 记录实际 Clang 版本。
+- **离线 `verify` 依赖与冷启动证明**：显式设置 `BLOOD_PKG_CACHE`（默认 `%LOCALAPPDATA%\blood\cache\v1\pkgs`，含包内容、Git mirror 与 `.tag`/`.ws` 收据）后，先尝试 `blood pkg fetch --offline`；空缓存时按 `package.lock` 固定 commit 与 BLAKE3 哈希在线执行一次 `blood pkg fetch`，随后设置 `BLOOD_OFFLINE=1` 并在全新临时 `BLOOD_CACHE_DIR` 下运行 `blood test --offline --frozen --list`（仅解析与列出测试、不执行测试），证明后续离线检查无需网络。可通过 `-PkgCacheDir` 指定缓存目录。
+
+已有不完整安装目录保护：当 LLVM 或 Node 因找不到可复用安装而进入补装分支时，只要默认目标路径已存在（目录、普通文件、悬空链接或重解析点），脚本在下载和复制之前就直接报错退出，绝不递归删除或覆盖该路径。请使用者备份并手工处理该残留目录后重试，或改用 `LLVM_BIN` / `PATH` 指定已有完整安装。Blood 的版本升级仍交给官方安装器按固定哈希原子并排升级，不手工删除安装目录。
+
 ### 构建
 
 在仓库根目录运行：
@@ -60,9 +79,35 @@ dist/
 
 ### 版本与发布
 
-产品使用 `主版本.次版本.修订号`，以根 `package.blood` 为准。发布前同步 `native`、`dll` 两个 Blood 包，在 `ui` 目录执行 `npm version <版本号> --no-git-tag-version --ignore-scripts` 更新前端与锁文件。根 `package.lock` 只锁定 Blood 依赖，依赖版本与产品版本独立。档案格式单独版本化。
+产品使用 `主版本.次版本.修订号`（SemVer 三段、无前导零、每段不超过 Blood PE 版本资源上限 `65535`），以根 `package.blood` 为准。统一版本同步入口：
 
-构建会在清理输出前检查各包版本，并核对 EXE 版本与发布清单。构建和桥接回归通过后，为对应提交创建带注释的 `vX.Y.Z` 标签。GitHub Release 使用同一标签，附完整便携包、第三方许可和 SHA-256 校验值。已发布的标签保持不变，修复另发新版本。
+```powershell
+# 同步根 package.blood、native、dll、ui/package.json 与 ui/package-lock.json（不创建 git 提交或标签）：
+pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.3.0
+# 只读校验 5 处版本全部一致（发布守卫与 CI 自检使用）：
+pwsh -NoProfile -File scripts/sync-version.ps1 -Check
+```
+
+根 `package.lock` 只锁定 Blood 依赖，依赖版本与产品版本独立；档案格式单独版本化。`scripts/sync-version.ps1` 先完整校验目标版本与三份 Blood 清单字段格式（非法版本在写任何文件前抛错），再在 `ui` 版本变化时调用 `npm version <版本号> --no-git-tag-version --ignore-scripts` 并用 `npm install --package-lock-only --ignore-scripts` 校准锁文件（因此重复执行幂等，可修复部分不一致状态），最后回读全部 5 处确认一致，任一步不一致以退出码 `1` 失败。
+
+构建会在清理输出前检查各包版本，并核对 EXE 版本与发布清单。正式发布由 `.github/workflows/release.yml` 在推送 `v*` 标签时自动执行；已发布的标签与版本永不复用，修复请用 `sync-version.ps1` 另发新版本。只读发布守卫 `scripts/release-guard.ps1` 要求：
+
+- 标签名严格为小写 `vX.Y.Z`（大小写敏感匹配；SemVer 三段、无前导零、每段 `<=65535`）。
+- `refs/tags/vX.Y.Z` 是 git 对象类型为 `tag` 的**带注释标签**（annotated tag）且说明文本非空；peel 后指向 `commit`，轻量标签直接拒绝。
+- 标签提交是 `origin/main`（或 `-MainRef` 指定引用）的祖先（`git merge-base --is-ancestor`，涵盖 `main` 已合并提交与当前 `main` 顶点），且 `-ExpectedCommit`（CI 中为 `GITHUB_SHA`）、`-CheckHead` 检出提交与标签 peel 提交一致。
+- 根、`native`、`dll`、`ui` 及前端锁文件全部版本等于标签版本；云端执行时 `GITHUB_REF` 必须是以 `refs/tags/` 开头的标签引用。任一条件不满足即非零退出，守卫本身绝不写远端或创建标签。
+
+发布操作步骤（以下标签创建与推送由维护者/协调者执行，本次开发不会执行）：
+
+1. 在 `main` 工作树干净的分支上运行 `pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.3.0`，再运行完整 `pwsh -NoProfile -File scripts/ci.ps1` 验收通过后单独提交，并按 PR 保护规则合入 `main`。
+2. 在该**已合入 `main` 的提交**上创建带说明的 annotated tag，例如 `git tag -a v0.3.0 -m "MyLifeOS v0.3.0"`，确认 `pwsh -File scripts/release-guard.ps1 -Tag v0.3.0 -MainRef origin/main` 通过后推送该标签 `git push origin v0.3.0`。建议在仓库规则集中对 `refs/tags/v*` 限制标签的创建/更新/删除权限（如仅允许管理员/发布者），防止误推轻量或错版本标签（即使误推，`verify` 也会在只读权限下失败）。
+3. `release.yml` 的 `verify` job（`permissions: contents: read`）重新获取最新 `main` 引用、运行 `release-guard.ps1`，随后完整运行与 `ci.yml` 完全相同的 `scripts/ci.ps1`（同一验证与打包逻辑）并再执行一次 `package-release.ps1 -VerifyOnly` 独立复核。全部通过才以内部 artifact（保留 1 天）把同一个 ZIP 与 `SHA256SUMS.txt` 交给发布 job；`verify` 失败时 `publish` 绝不运行，且 `verify` 只有只读令牌。
+4. `publish` job（唯一声明 `permissions: contents: write` 的 job，job `name` 为 `release-publish`，与 required check `ci-windows-required` 不冲突）不重新构建，只下载 `verify` 产出的同一产物并运行 `scripts/publish-release.ps1`（此步骤通过 `GH_TOKEN` 环境变量向 `gh` 提供写令牌，git 凭据持久化已关闭）：
+   - 复核本地守卫、远端注释标签对象与 peel 提交一致、下载 ZIP 的外层 SHA-256、内层 `manifest.json` 与许可清单（`Assert-PortableBundle`）。
+   - 防覆盖预检：官方 REST `GET releases/tags/{tag}` 只返回已发布版本，查不到草稿；因此先查 tag 接口，再用分页 `GET releases?per_page=100&page=N` 列表兜底查找同名草稿（发布 job 的 `contents: write` 令牌具备读取草稿列表权限）。只要列表或 tag 接口发现同名 Release（含任何一页的草稿）或遇到非 404 错误（如 403/500）立即抛错拒绝，绝不覆盖。
+   - 调用纯计算的 `POST /releases/generate-notes` 生成自动说明（该接口本身不创建或保存 Release），附上便携包校验提示后创建**私有草稿**（`draft: true`），随后使用草稿响应返回的 `upload_url`（上传主机为 `uploads.github.com`，不能改用返回 `api.github.com` 的 `assets_url` 或相对路径）逐个上传 `MyLifeOS-vX.Y.Z-windows-x64.zip` 与 `SHA256SUMS.txt`：在携带任何凭据调用 `gh` 前先严格校验该 URL 为 HTTPS、主机精确等于 `uploads.github.com`（默认 443、无 userinfo）、路径精确等于当前仓库加草稿数字 ID 的 `/assets` 路径（模板只允许 `{?name,label}`、无额外 query/fragment），移除模板后按 `EscapeDataString` 转义 `name` 参数并以 `--input` 二进制流 POST 上传（同名由服务端 422 拒绝，不用 `--clobber`）。鉴权通过 `GH_TOKEN` 环境变量交给 `gh` HTTP transport（按 `gh` 源码把 `uploads.github.com` 归一化为 `github.com` 读取 `GH_TOKEN`，跨主机重定向不附加令牌），令牌不出现在命令行参数中；URL 不合规在调用 `gh` 之前直接抛错，绝不向任意 URL 发送令牌。
+   - 回读草稿确认仍为 `draft`、说明非空、恰好 2 个资产、状态均为 `uploaded`、字节数与本地一致且 GitHub 返回的资产 `digest` 等于本地 SHA-256。全部核对后才发出最后一次 `PATCH` 将 `draft` 改为 `false` 并再次回读确认已公开。
+   - 失败以非零退出并按真实已知状态如实报告：① 创建草稿前失败：未创建新 Release；② 已确认 `draft=true` 的草稿在 PATCH 前失败：报告草稿保持未公开；③ 一旦发出 `PATCH draft=false` 后请求报错或最终回读失败：如实报告**公开状态未知**（可能已公开也可能仍为草稿），提示立即 `gh release view` 核实，绝不误报“仍未公开”。脚本从不调用 `DELETE`，也不自动删除草稿或标签。维护者排查原因后如需重发同一标签，需先人工确认状态并清理私有草稿；已发布版本永远不改，只发新版本。
 
 ### 启动与离线运行
 
@@ -70,7 +115,10 @@ dist/
 
 ### 测试
 
+前端类型检查使用 `ui/tsconfig.json`（`tsc --noEmit`）：检查模块导入、组件 props、已标注接口及 `bridge.ts` 契约；对历史未标注回调保留 `noImplicitAny: false` 与 `strictNullChecks: false` 渐进配置，不改动运行时行为。先运行 `npm --prefix ui ci --ignore-scripts` 安装锁定依赖，再运行 `npm --prefix ui run typecheck`。
+
 ```powershell
+npm --prefix ui run typecheck
 $env:Path = "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin;$env:LOCALAPPDATA\Programs\LLVM\23.1.7\bin;$env:Path"
 $env:BLOOD_TOOLCHAIN_AUTO = '0'
 $env:BLOOD_OFFLINE = '1'
@@ -79,6 +127,49 @@ pwsh -File scripts/verify-bridge.ps1
 ```
 
 `blood test` 在仓库根目录运行（构建完成后可运行；覆盖档案核心、会话编排、并发发布、junction 与属性测试）。Blood 按并排方式安装且安装器未修改 `PATH`，直接执行 `blood test` 前需在当前 PowerShell 会话中把 Blood 与 LLVM 的 `bin` 目录加入 `PATH`（否则直接执行会找不到 `blood`；上面的 LLVM 路径是默认示例；实际安装位置不同时改成对应目录，或使用绝对路径调用 `& "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin\blood.exe" test --offline`，但链接仍需要会话内可找到 `clang`/`lld-link`）。`scripts/build.ps1` 会自动探测 LLVM 与 Blood，不修改全局设置。`scripts/verify-bridge.ps1` 是基于 PowerShell 7、Node 与 LLVM 的桥回归：以生产 EXE 配合临时模拟核心 DLL 检查 WebView2 桥与恶意消息、验证 `ui/bridge.ts` 的选档不确定态、并用真实核心 DLL 检查回包失败回滚与大快照响应；不修改 `dist`。测试只使用临时目录和虚构材料。
+
+### 本地与云端统一 CI 验收
+
+本地和 GitHub Actions 都直接执行同一个入口（不要把构建或测试拆成别的顺序重跑）：
+
+```powershell
+pwsh -NoProfile -File scripts/ci.ps1
+# 已由外部准备好工具链（例如已单独运行 setup-windows.ps1）时：
+pwsh -NoProfile -File scripts/ci.ps1 -SkipSetup
+```
+
+固定阶段顺序：`environment`（环境准备 + 离线 `verify` 冷启动探测）→ `ui-deps`（`npm ci --ignore-scripts`）→ `typecheck`（独立 `tsc --noEmit`）→ `build`（`scripts/build.ps1 -SkipUiInstall -SkipBloodChecks`：前端构建一次、原生库与 EXE/DLL 发布构建、PE 版本与发布清单校验）→ `core-tests`（`blood check --offline` 与 `blood test --offline` 各一次）→ `bridge-tests`（真实 WebView2 桥回归一次）→ `self-tests`（脚本失败路径自检，不重复构建或核心测试）→ `package`（便携 ZIP 打包与双层哈希/清单校验）。因此 `npm ci`、前端构建、`blood check`/`blood test` 与桥回归在一次完整运行中各执行一次、不重复也不漏跑。
+
+- 报告与日志：默认写入已被 Git 忽略的 `artifacts/`（可用 `-ArtifactDir` 指定），其中 `ci-report.json` 含总体 `passed`、失败阶段名、各阶段 `status`（`passed`/`failed`/`skipped`）/耗时/日志路径/错误摘要，以及 GitHub 运行元数据（不收集令牌或环境变量全量）。任一步失败即停止后续阶段（标为 `skipped`），`ci.ps1` 以退出码 `1` 结束并保证已写出分阶段 JSON 报告；全部通过退出 `0`。
+- 可选参数：`-PkgCacheDir` 指定 Blood 包缓存；`-StageFilter` 仅供本地聚焦排障某阶段，云端验收始终不传。完整运行请保证 `dist` 未被正在运行的实例占用（构建会重建 `dist`）。
+- 便携测试包与第三方许可：`package-release.ps1` 生成 `MyLifeOS-v<版本>-windows-x64.zip` 与 `SHA256SUMS.txt`（`<64位小写SHA-256>  <文件名>`）。解压后程序根目录直接包含完整 `dist`（含 `manifest.json` 与 `档案格式.md`）以及根目录的 `THIRD_PARTY_NOTICES.md` 和 `licenses/`（React/React DOM/scheduler/Tailwind MIT、Lucide ISC、Jura/Geist Mono 字体 OFL、Blood 的 LICENSE/THIRD-PARTY-NOTICES/UNICODE-LICENSE 与 WebView2 SDK 静态库许可）。打包先在临时目录生成并完整验证（ZIP 外层 SHA-256、ZIP 条目安全与精确清单、解压后 `manifest.json` 版本及逐文件大小与 SHA-256），全部通过才复制到目标目录，失败不会留下残缺 ZIP。可用 `pwsh -File scripts/package-release.ps1 -VerifyOnly -ZipPath <zip> -Sha256SumsPath <sums>` 独立复核。
+
+### GitHub Actions 与 main 分支保护
+
+`.github/workflows/ci.yml` 在 PR、`main` 分支 push 和手动触发（`workflow_dispatch`）时运行，只使用 GitHub 托管 runner（`runs-on: windows-2022`），顶层权限固定为 `permissions: contents: read`，所有第三方 action 固定提交 SHA（注释标版本号）。同名 PR 新推送会通过 `concurrency` 取消过时运行；`main` push 之间不互相取消。工作流只执行 `pwsh -NoProfile -File scripts/ci.ps1` 这一条验收命令，并先用 `actions/setup-node` 固定 Node `24.24.0`（带 npm 缓存）和 `actions/cache` 缓存 `BLOOD_PKG_CACHE`（包内容仍由 Blood 按 BLAKE3 与 `package.lock` 校验）。
+
+- **Required check 固定名称**：`ci-windows-required`（来自 job 的 `name`）。按 GitHub 规则，工作流 type 的 required status check 名称格式为 `<job name>`，不含工作流名；所有工作流中的 job `name` 必须全局唯一，release 工作流使用不同名称。
+- **成功/失败产物**：全部阶段成功才上传 `mylifeos-windows-x64-test-<run_attempt>`（保留 14 天），内含便携 `MyLifeOS-vX.Y.Z-windows-x64.zip`、`SHA256SUMS.txt` 和 `ci-report.json`（下载 GitHub artifact 后需先解外层 ZIP 取得便携 ZIP）。任一阶段失败只上传 `mylifeos-windows-x64-failure-reports-<run_attempt>`（保留 7 天）：`ci-report.json`、报告目录 JSON 与阶段日志，**不上传** `bundle/` 中的任何 ZIP。脚本与测试不输出令牌、不读取真实个人档案，桥回归只使用临时虚构材料。
+
+main PR 保护方案用可执行脚本 `scripts/enable-main-protection.ps1` 落地（需要具有仓库 admin 权限的 `gh` 登录或 PAT；本次开发不会代执行写入）：
+
+```powershell
+# 1. 只读预览（默认行为，绝不写远端）：读取现有规则集与经典保护并输出拟写入 JSON
+pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLifeOS
+
+# 2. 可选试运行（evaluate 模式记录不拦截）：
+pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLifeOS -Enforcement evaluate -Apply
+
+# 3. 协调者确认后正式启用：
+pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLifeOS -Enforcement active -Apply
+```
+
+为什么可执行且不覆盖已有规则、兼容单人仓库：
+
+- 使用 **GitHub Repository Rulesets**（`POST /repos/{owner}/{repo}/rulesets` 或仅针对本脚本托管同名规则集的 `PUT /rulesets/{id}`），规则集之间以及与经典分支保护之间都是**叠加生效**而非替换。脚本绝不调用 `DELETE`，绝不写入 `/branches/.../protection`，写入前还有端点白名单硬校验。
+- 只管理名为 `mylifeos-main-pr-required` 的**本仓库级**规则集：不存在则新建；内容一致则幂等跳过写入（`-Apply` 也不发写请求）；存在多个同名仓库规则集或同名非仓库规则集时拒绝猜测覆盖。遇到经典保护 GET 非 404 错误（如 403）直接非零退出，不把权限失败误判为“未保护”。
+- 规则内容：`pull_request`（必须经 PR 合入，`required_approving_review_count: 0` 避免单人作者无法自审批卡死，不强制 code owner / last push approval）+ `required_status_checks`（`context: ci-windows-required`、`integration_id: 15368` 即 GitHub Actions、`strict_required_status_checks_policy: true` 要求分支与 main 同步）+ `bypass_actors: []`（含管理员在内都必须走 PR 且该 check 通过）。
+- 若仓库已有经典保护或其他规则集要求 `required_approving_review_count > 0`，叠加后单人作者仍会被旧规则拦住；脚本预览会明确输出 WARNING 提示，由协调者决定是否手工调整旧规则，脚本绝不代改。同样建议在 GitHub `Settings → Tags` 或规则集中限制 `v*` 标签仅允许管理员/发布者创建，与发布工作流配合。
 
 ## 开始使用
 

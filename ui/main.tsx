@@ -7,7 +7,7 @@ import geist from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-n
 import {PageHeader, PageShell, TabBar} from "./pulse/chrome"
 import {Section, SectionHead, Capsule, SegmentBar, Legend, Dot} from "./pulse/marks"
 import {HaloDial, Radial, DialLabel, arc} from "./pulse/HaloDial"
-import {bridge, type SaveValues} from "./bridge"
+import {bridge, type SaveValues, type SnapshotRecord} from "./bridge"
 import {AchievementsPage, AchievementEditor, seedForEdit, seedForNew, type AchFormSeed} from "./achievements"
 
 for (const [name, url] of [["Jura", jura], ["Geist Mono", geist]])
@@ -232,7 +232,7 @@ function Library({rows,all,filter,initial,edit,select,startAchievement}) {
   const matches=rows.filter(r=>(filter==="全部" || r.kind===filter) &&
     [r.key,r.kind,r.when,r.created,r.body,status(r)].some(s=>s.toLowerCase().includes(q.trim().toLowerCase())))
   const r=all[picked] || matches[0]
-  const versions=r && Object.values(all).filter(x=>x.uid===r.uid).sort((a,b)=>b.version-a.version)
+  const versions=r && (Object.values(all) as SnapshotRecord[]).filter(x=>x.uid===r.uid).sort((a,b)=>b.version-a.version)
   return <>
     <PageHeader icon={BookOpen} title={filter==="全部"?"全部档案":filter} actions={<>
       <label className="flex items-center gap-2"><Search size={16}/><input type="search" placeholder="搜索正文、时间或编号" aria-label="搜索" value={q} onChange={e=>{search(e.target.value);pick(null)}}/></label>

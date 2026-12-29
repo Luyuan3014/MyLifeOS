@@ -85,6 +85,8 @@ New-Item -ItemType Directory -Path $temp -Force | Out-Null
 $passed = $false
 $summary = [ordered]@{}
 $proc = $null
+$savedLocalAppData = $env:LOCALAPPDATA
+$savedProxyArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 
 try {
     $hostDef = @"
@@ -118,8 +120,17 @@ EXPORTS
     $env:Path = (($env:Path -split ';') | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $_ 'python.exe')) }) -join ';'
     $pythonInPath = $false
     try { $null = Get-Command python -ErrorAction Stop; $pythonInPath = $true } catch {}
+    # 为 harness 使用独立 WebView2 用户目录，避免附加到本机已运行实例的浏览器进程导致代理参数与安全测试失效。
+    $isolatedLocalAppData = Join-Path $temp 'local-appdata'
+    New-Item -ItemType Directory -Path $isolatedLocalAppData -Force | Out-Null
+    $env:LOCALAPPDATA = $isolatedLocalAppData
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=127.0.0.1:9'
-    $proc = Start-Process -FilePath $harnessExe -WorkingDirectory $decoy -PassThru
+    try {
+        $proc = Start-Process -FilePath $harnessExe -WorkingDirectory $decoy -PassThru
+    } finally {
+        $env:LOCALAPPDATA = $savedLocalAppData
+        if ($null -eq $savedProxyArgs) { Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue } else { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $savedProxyArgs }
+    }
     $reportPath = Join-Path $harness 'report.b64'
     $deadline = (Get-Date).AddSeconds(90)
     while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $reportPath)) {
@@ -222,7 +233,8 @@ EXPORTS
     $summary = [ordered]@{ passed = $false; error = $_.Exception.Message }
 } finally {
     if ($proc -and -not $proc.HasExited) { try { $proc.Kill() } catch {} }
-    Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+    if ($null -eq $savedLocalAppData) { Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue } else { $env:LOCALAPPDATA = $savedLocalAppData }
+    if ($null -eq $savedProxyArgs) { Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue } else { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $savedProxyArgs }
 }
 
 $json = $summary | ConvertTo-Json -Depth 8

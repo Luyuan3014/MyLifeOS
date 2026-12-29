@@ -1,3 +1,8 @@
+param(
+    [switch]$SkipUiInstall,
+    [switch]$SkipBloodChecks
+)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -154,11 +159,12 @@ if ($clangVersionLine -match 'clang version (\d+)\.') {
 } else {
     throw "无法识别 Clang 版本：$clangVersionLine"
 }
+$clangVersionNumber = if ($clangVersionLine -match 'clang version (\d+(?:\.\d+){1,2})') { $Matches[1] } else { '' }
 if ($clangVersionLine -notmatch [regex]::Escape($LlvmVersion)) {
     Write-Warning "Clang 版本未匹配已测试的 $LlvmVersion：$clangVersionLine"
 }
 
-$bloodExe = Join-Path $env:LOCALAPPDATA "Blood\toolchains\v$BloodVersion\bin\blood.exe"
+$bloodExe = if ($env:BLOOD_EXE) { $env:BLOOD_EXE } else { Join-Path $env:LOCALAPPDATA "Blood\toolchains\v$BloodVersion\bin\blood.exe" }
 if (-not (Test-Path -LiteralPath $bloodExe)) {
     throw "缺少 Blood $BloodVersion：$bloodExe（请按 Phase 0 文档并排安装）"
 }
@@ -209,8 +215,10 @@ $stage = Join-Path $env:TEMP ("mylifeos-build-" + [guid]::NewGuid().ToString('N'
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 Push-Location $Root
 try {
-    & $npm --prefix ui ci --ignore-scripts
-    if ($LASTEXITCODE -ne 0) { throw 'npm ci 失败。' }
+    if (-not $SkipUiInstall) {
+        & $npm --prefix ui ci --ignore-scripts
+        if ($LASTEXITCODE -ne 0) { throw 'npm ci 失败。' }
+    }
     & $npm --prefix ui run build
     if ($LASTEXITCODE -ne 0) { throw '前端构建失败。' }
     $uiNames = @(Get-ChildItem -LiteralPath (Join-Path $Root 'ui\dist') -File | ForEach-Object { $_.Name } | Sort-Object)
@@ -218,10 +226,12 @@ try {
         throw "前端产物包含非预期文件：$($uiNames -join ', ')"
     }
 
-    & $bloodExe check --offline
-    if ($LASTEXITCODE -ne 0) { throw 'blood check 失败。' }
-    & $bloodExe test --offline
-    if ($LASTEXITCODE -ne 0) { throw 'blood test 失败。' }
+    if (-not $SkipBloodChecks) {
+        & $bloodExe check --offline
+        if ($LASTEXITCODE -ne 0) { throw 'blood check 失败。' }
+        & $bloodExe test --offline
+        if ($LASTEXITCODE -ne 0) { throw 'blood test 失败。' }
+    }
 
     & $bloodExe build mylifeos_host.main --release --offline -o (Join-Path $dist 'MyLifeOS.exe')
     if ($LASTEXITCODE -ne 0) { throw 'MyLifeOS.exe 构建失败。' }
@@ -261,7 +271,7 @@ $files = foreach ($rel in $expected) {
 $manifest = [ordered]@{
     product = 'MyLifeOS'
     version = $ProductVersion
-    toolchain = [ordered]@{ blood = $BloodVersion; llvm = $LlvmVersion; clang = $clangVersionLine }
+    toolchain = [ordered]@{ blood = $BloodVersion; llvm = $clangVersionNumber; clang = $clangVersionLine }
     webview2 = [ordered]@{ version = $WebViewVersion; nupkgSha256 = $NupkgHash.ToLowerInvariant(); headerSha256 = $HeaderHash.ToLowerInvariant(); loaderSha256 = $LoaderHash.ToLowerInvariant() }
     files = @($files)
 }
