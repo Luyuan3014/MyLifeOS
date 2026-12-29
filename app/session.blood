@@ -1,0 +1,180 @@
+namespace mylifeos.app
+
+pub service ArchiveDialog {
+    fn choose_folder() -> Option<str>;
+    fn confirm_create(path: str) -> bool;
+}
+
+@derive(std.Json, Eq)
+pub struct SaveValues {
+    pub body: str
+    pub kind: str = "经历"
+    pub when: str = ""
+    pub state: str = ""
+    pub links: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct SnapshotRecord {
+    pub uid: str
+    pub version: u64
+    pub kind: str
+    pub created: str
+    pub when: str
+    pub state: str
+    pub links: Vec<str>
+    pub body: str
+    pub key: str
+    pub review: bool
+}
+
+@derive(std.Json, Eq)
+pub struct Snapshot {
+    pub folder: str
+    pub kinds: Vec<str>
+    pub states: Vec<str>
+    pub records: Vec<SnapshotRecord>
+    pub latest: Vec<str>
+    pub selected: Option<str>
+}
+
+pub fn Snapshot.to_json(s: Snapshot) -> str {
+    std.json.encode(s)
+}
+
+@derive(Eq)
+pub enum SessionResult {
+    Cancelled,
+    Ok { snapshot: Snapshot },
+    Error { message: str },
+}
+
+pub enum ChooseOutcome {
+    Cancelled,
+    Ok { book: mylifeos.core.Archive, snapshot: Snapshot },
+    Error { message: str },
+}
+
+pub struct Session {
+    pub app_root: str,
+    pub book: Option<mylifeos.core.Archive>,
+}
+
+pub fn Session.new(app_root: str) -> Session {
+    Session { app_root: app_root.clone(), book: .None }
+}
+
+priv fn clone_links(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+priv fn snapshot_of(book: mylifeos.core.Archive, selected: Option<str>) -> Snapshot {
+    let folder = std.path.file_name_in(std.path.PathFlavor.Windows, book.root) ?? book.root.clone()
+    let kinds: Vec<str> = []
+    for k in mylifeos.core.KINDS { kinds.push(k.clone()) }
+    let states: Vec<str> = []
+    for st in mylifeos.core.STATES { states.push(st.clone()) }
+    let records: Vec<SnapshotRecord> = []
+    for i in 0..book.records.len() {
+        let r = book.records[i]
+        records.push(SnapshotRecord {
+            uid: r.uid.clone(),
+            version: r.version,
+            kind: r.kind.clone(),
+            created: r.created.clone(),
+            when: r.when.clone(),
+            state: r.state.clone(),
+            links: clone_links(r.links),
+            body: r.body.clone(),
+            key: r.key(),
+            review: book.needs_review(r),
+        })
+    }
+    let ordered = book.search("")
+    let latest: Vec<str> = []
+    for r in ordered { latest.push(r.key()) }
+    Snapshot { folder, kinds, states, records, latest, selected: selected.clone() }
+}
+
+pub fn Session.snapshot(s: Session, selected: Option<str>) -> Option<Snapshot> {
+    if s.book is .Some(book) {
+        .Some(snapshot_of(book, selected))
+    } else {
+        .None
+    }
+}
+
+pub fn Session.choose_pending(s: Session) -> ChooseOutcome needs { ArchiveDialog, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+    let folder = match ArchiveDialog.choose_folder() {
+        .Some(p) => p,
+        .None => return ChooseOutcome.Cancelled,
+    }
+    let root = mylifeos.core.check_root(folder, s.app_root) catch {
+        e => return ChooseOutcome.Error { message: e.message() },
+    }
+    let entries = std.sys.Fs.list(root) catch {
+        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "读取档案目录失败：${kind.message()}" },
+    }
+    let empty = entries.len() == 0u64
+    if empty && !ArchiveDialog.confirm_create(root) {
+        return ChooseOutcome.Cancelled
+    }
+    let book = mylifeos.core.Archive.open(root, s.app_root, empty) catch {
+        e => return ChooseOutcome.Error { message: e.message() },
+    }
+    let snap = snapshot_of(book, .None)
+    ChooseOutcome.Ok { book, snapshot: snap }
+}
+
+pub fn Session.commit_choose(mut s: Session, move book: mylifeos.core.Archive) {
+    s.book = .Some(book)
+}
+
+pub fn Session.choose(mut s: Session) -> SessionResult needs { ArchiveDialog, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+    match Session.choose_pending(s) {
+        ChooseOutcome.Cancelled => SessionResult.Cancelled,
+        ChooseOutcome.Ok { book, snapshot } => {
+            s.book = .Some(book)
+            SessionResult.Ok { snapshot }
+        },
+        ChooseOutcome.Error { message } => SessionResult.Error { message },
+    }
+}
+
+pub fn Session.save(
+    mut s: Session,
+    values: SaveValues,
+    previous: Option<str>,
+) -> SessionResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+    let book_opt = std.mem.take(mut s.book)
+    let book = match book_opt {
+        .Some(b) => b,
+        .None => return SessionResult.Error { message: "档案已变更，请重新打开。" },
+    }
+    let prev_record: Option<mylifeos.core.Record> = match previous {
+        .Some(key) => {
+            let idx = mylifeos.core.find_record_index(book.records, key) ?? u64.MAX
+            if idx == u64.MAX {
+                s.book = .Some(book)
+                return SessionResult.Error { message: "档案已变更，请重新打开。" }
+            }
+            .Some(book.records[idx].clone())
+        },
+        .None => .None,
+    }
+    let saved: Result<mylifeos.core.Record, mylifeos.core.ArchiveError> =
+        try book.save(values.body, values.kind, values.when, values.state, values.links, prev_record)
+    match saved {
+        .Ok(record) => {
+            let snap = snapshot_of(book, .Some(record.key()))
+            s.book = .Some(book)
+            SessionResult.Ok { snapshot: snap }
+        },
+        .Err(e) => {
+            s.book = .Some(book)
+            SessionResult.Error { message: e.message() }
+        },
+    }
+}

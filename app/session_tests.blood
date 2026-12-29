@@ -1,0 +1,254 @@
+namespace mylifeos.app
+
+pub layer FakeDialog: ArchiveDialog needs { std.sys.Env } {
+    fn choose_folder() -> Option<str> {
+        match std.sys.Env.var("MYLIFEOS_TEST_CHOOSE") {
+            .Some(v) => if v == "__CANCEL__" { .None } else { .Some(v) },
+            .None => .None,
+        }
+    }
+
+    fn confirm_create(_path: str) -> bool {
+        match std.sys.Env.var("MYLIFEOS_TEST_CONFIRM") {
+            .Some(v) => v == "1",
+            .None => false,
+        }
+    }
+}
+
+priv fn write_session_guide(app: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(
+        mylifeos.core.join_path(app, mylifeos.core.GUIDE),
+        std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n测试说明\n"),
+    )?
+}
+
+priv fn find_snapshot_record(snapshot: Snapshot, key: str) -> Option<SnapshotRecord> {
+    for i in 0..snapshot.records.len() {
+        if snapshot.records[i].key == key { return .Some(snapshot.records[i].clone()) }
+    }
+    .None
+}
+
+priv fn latest_contains(snapshot: Snapshot, key: str) -> bool {
+    for i in 0..snapshot.latest.len() {
+        if snapshot.latest[i] == key { return true }
+    }
+    false
+}
+
+test "choose 需确认、取消与失败保持原会话" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-session-choose")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_session_guide(app)?
+        let data = tmp.join("空档案")?
+        std.sys.Fs.create_dir(data)?
+        let data2 = tmp.join("第二档案")?
+        std.sys.Fs.create_dir(data2)?
+        provide { std.sys.Env.Test, FakeDialog } {
+            let session = Session.new(app.clone())
+            assert Session.snapshot(session, .None) is .None
+            let no_book = Session.save(mut session, SaveValues { body: "虚构", kind: "经历", when: "", state: "", links: [] }, .None)
+            match no_book {
+                .Error { message } => assert message.contains("档案已变更"),
+                _ => assert false,
+            }
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "0")
+            let cancelled = Session.choose(mut session)
+            match cancelled {
+                .Cancelled => (),
+                _ => assert false,
+            }
+            assert std.sys.Fs.list(data)?.len() == 0u64
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            let chosen = Session.choose(mut session)
+            match chosen {
+                .Ok { snapshot } => {
+                    assert snapshot.folder == "空档案"
+                    assert snapshot.latest.len() == 0u64
+                },
+                _ => assert false,
+            }
+            let before = Session.snapshot(session, .None)
+            let missing_prev = Session.save(
+                mut session,
+                SaveValues { body: "虚构", kind: "经历", when: "", state: "", links: [] },
+                .Some("0000000000000000.1"),
+            )
+            match missing_prev {
+                .Error { message } => assert message.contains("档案已变更"),
+                _ => assert false,
+            }
+            assert Session.snapshot(session, .None) == before
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", "__CANCEL__")
+            let no_folder = Session.choose(mut session)
+            match no_folder {
+                .Cancelled => (),
+                _ => assert false,
+            }
+            assert Session.snapshot(session, .None) == before
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", app.clone())
+            let bad_folder = Session.choose(mut session)
+            match bad_folder {
+                .Error { message } => assert message.contains("不能相同或互相包含"),
+                _ => assert false,
+            }
+            assert Session.snapshot(session, .None) == before
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data2.clone())
+            let next = Session.choose(mut session)
+            match next {
+                .Ok { snapshot } => assert snapshot.folder == "第二档案",
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "link、修订与历史快照" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-session-save")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_session_guide(app)?
+        let data = tmp.join("虚构档案")?
+        std.sys.Fs.create_dir(data)?
+        provide { std.sys.Env.Test, FakeDialog } {
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            let session = Session.new(app.clone())
+            let chosen = Session.choose(mut session)
+            match chosen {
+                .Ok { snapshot } => assert snapshot.latest.len() == 0u64,
+                _ => assert false,
+            }
+
+            let event_values = SaveValues {
+                body: "整理了交付清单", kind: "经历", when: "去年", state: "", links: [],
+            }
+            let saved_event = Session.save(mut session, event_values, .None)
+            let event_key = match saved_event {
+                .Ok { snapshot } => snapshot.selected ?? "",
+                _ => "",
+            }
+            assert event_key.len() > 0u64
+
+            let claim_values = SaveValues {
+                body: "擅长整理流程", kind: "判断", when: "", state: "待确认", links: [],
+            }
+            let no_evidence = Session.save(mut session, claim_values, .None)
+            match no_evidence {
+                .Error { message } => assert message.contains("判断需要确认状态和至少一条经历作为依据"),
+                _ => assert false,
+            }
+
+            let linked_claim = SaveValues {
+                body: "擅长整理流程", kind: "判断", when: "", state: "待确认", links: [event_key.clone()],
+            }
+            let saved_claim = Session.save(mut session, linked_claim, .None)
+            let claim_key = match saved_claim {
+                .Ok { snapshot } => snapshot.selected ?? "",
+                _ => "",
+            }
+            assert claim_key.len() > 0u64
+
+            let revision_values = SaveValues {
+                body: "修订版", kind: "经历", when: "去年", state: "", links: [],
+            }
+            let revised = Session.save(mut session, revision_values, .Some(event_key.clone()))
+            let revision_snapshot = match revised {
+                .Ok { snapshot } => snapshot,
+                _ => {
+                    assert false
+                    Snapshot { folder: "", kinds: [], states: [], records: [], latest: [], selected: .None }
+                },
+            }
+            let revised_key = revision_snapshot.selected ?? ""
+            assert revised_key.len() > 0u64
+            assert revision_snapshot.records.len() == 3u64
+            let old_event = find_snapshot_record(revision_snapshot, event_key.clone()) ?? SnapshotRecord {
+                uid: "", version: 0u64, kind: "", created: "", when: "", state: "", links: [], body: "", key: "", review: false,
+            }
+            assert old_event.body == "整理了交付清单"
+            let claim_record = find_snapshot_record(revision_snapshot, claim_key.clone()) ?? SnapshotRecord {
+                uid: "", version: 0u64, kind: "", created: "", when: "", state: "", links: [], body: "", key: "", review: false,
+            }
+            assert claim_record.review
+            assert !latest_contains(revision_snapshot, event_key.clone())
+            assert latest_contains(revision_snapshot, revised_key.clone())
+            let json = revision_snapshot.to_json()
+            assert json.contains("\"folder\":\"虚构档案\"")
+            assert json.contains("\"review\":true")
+
+            let stale_values = SaveValues {
+                body: "整理了交付清单", kind: "经历", when: "去年", state: "", links: [],
+            }
+            let stale = Session.save(mut session, stale_values, .Some(event_key.clone()))
+            match stale {
+                .Error { message } => assert message.contains("只能修订同类型的最新版本"),
+                _ => assert false,
+            }
+            let reopened = mylifeos.core.Archive.open(data, app, false)?
+            assert reopened.records.len() == 3u64
+        }
+    }
+}
+
+test "选档未提交时保留原会话" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-session-pending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_session_guide(app)?
+        let data = tmp.join("档案甲")?
+        std.sys.Fs.create_dir(data)?
+        let data2 = tmp.join("档案乙")?
+        std.sys.Fs.create_dir(data2)?
+        provide { std.sys.Env.Test, FakeDialog } {
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            let session = Session.new(app.clone())
+            let first = Session.choose_pending(session)
+            match first {
+                .Ok { book, snapshot } => {
+                    assert snapshot.folder == "档案甲"
+                    Session.commit_choose(mut session, move book)
+                },
+                _ => assert false,
+            }
+            let values = SaveValues { body: "甲档案记录", kind: "经历", when: "", state: "", links: [] }
+            match Session.save(mut session, values, .None) {
+                .Ok { .. } => (),
+                _ => assert false,
+            }
+            let before = Session.snapshot(session, .None)
+            assert before is .Some(_)
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data2.clone())
+            let pending = Session.choose_pending(session)
+            match pending {
+                .Ok { snapshot, .. } => assert snapshot.folder == "档案乙",
+                _ => assert false,
+            }
+            assert Session.snapshot(session, .None) == before
+            let second_values = SaveValues { body: "回包失败后仍写甲", kind: "经历", when: "", state: "", links: [] }
+            match Session.save(mut session, second_values, .None) {
+                .Ok { snapshot } => assert snapshot.folder == "档案甲",
+                _ => assert false,
+            }
+            let reopened_a = mylifeos.core.Archive.open(data, app, false)?
+            let reopened_b = mylifeos.core.Archive.open(data2, app, false)?
+            assert reopened_a.records.len() == 2u64
+            assert reopened_b.records.len() == 0u64
+        }
+    }
+}
