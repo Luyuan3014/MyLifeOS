@@ -176,7 +176,7 @@ function Invoke-MylifeosCi([string]$Root, [string]$ArtifactDir, [string]$PkgCach
         foreach ($requested in $StageFilter) {
             if ($allNames -notcontains $requested) { throw "未知阶段筛选名称：$requested（可选：$($allNames -join ', ')）" }
         }
-        $selected = if ($StageFilter.Count -gt 0) { @($allStages | Where-Object { $StageFilter -contains $_.name }) } else { $allStages }
+        $selected = @($allStages | Where-Object { $StageFilter.Count -eq 0 -or $StageFilter -contains $_.name })
         $records = @(Invoke-CiStageRunner $selected $logDir)
         $failedCount = @($records | Where-Object { $_.status -eq 'failed' }).Count
         $passed = ($failedCount -eq 0 -and $records.Count -eq $selected.Count)

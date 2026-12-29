@@ -78,6 +78,13 @@ try {
     $r1 = Get-Content -LiteralPath (Join-Path $badArt1 'ci-report.json') -Raw -Encoding utf8 | ConvertFrom-Json
     Assert-True (-not $r1.passed -and $null -eq $r1.bundle -and $r1.fatal_error -match '未知阶段') '失败报告必须包含原因且 bundle 为空'
 
+    # 单阶段过滤通过时报告 passed 必须为 true 且进程退出 0（防 if 单元素解包把 Count 算成哈希表键数）
+    $okFilterArt = Join-Path $work 'ci-ok-filter'
+    & $pwshExe -NoProfile -File $ciScript -SkipSetup -ArtifactDir $okFilterArt -StageFilter environment *> $null
+    Assert-True ($LASTEXITCODE -eq 0) '单阶段过滤通过时 ci.ps1 必须退出 0'
+    $rf = Get-Content -LiteralPath (Join-Path $okFilterArt 'ci-report.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    Assert-True ($rf.passed -and @($rf.stages).Count -eq 1 -and $rf.stages[0].status -eq 'passed') '单阶段过滤通过时报告 passed 必须为 true'
+
     $badRoot = Join-Path $work 'empty-root'
     New-Item -ItemType Directory -Path $badRoot -Force | Out-Null
     $badArt2 = Join-Path $work 'ci-bad-package'
