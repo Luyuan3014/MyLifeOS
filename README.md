@@ -88,7 +88,24 @@ pwsh -NoProfile -File scripts/sync-version.ps1 -Check
 
 根 `package.lock` 只锁定 Blood 依赖，依赖版本与产品版本独立；档案格式单独版本化。`scripts/sync-version.ps1` 先完整校验目标版本与三份 Blood 清单字段格式（非法版本在写任何文件前抛错），再在 `ui` 版本变化时调用 `npm version <版本号> --no-git-tag-version --ignore-scripts` 并用 `npm install --package-lock-only --ignore-scripts` 校准锁文件（因此重复执行幂等，可修复部分不一致状态），最后回读全部 5 处确认一致，任一步不一致以退出码 `1` 失败。
 
-构建会在清理输出前检查各包版本，并核对 EXE 版本与发布清单。构建和桥接回归通过后，为对应提交创建带注释的 `vX.Y.Z` 标签。GitHub Release 使用同一标签，附完整便携包、第三方许可和 SHA-256 校验值。已发布的标签保持不变，修复另发新版本。
+构建会在清理输出前检查各包版本，并核对 EXE 版本与发布清单。正式发布由 `.github/workflows/release.yml` 在推送 `v*` 标签时自动执行；已发布的标签与版本永不复用，修复请用 `sync-version.ps1` 另发新版本。只读发布守卫 `scripts/release-guard.ps1` 要求：
+
+- 标签名严格为小写 `vX.Y.Z`（大小写敏感匹配；SemVer 三段、无前导零、每段 `<=65535`）。
+- `refs/tags/vX.Y.Z` 是 git 对象类型为 `tag` 的**带注释标签**（annotated tag）且说明文本非空；peel 后指向 `commit`，轻量标签直接拒绝。
+- 标签提交是 `origin/main`（或 `-MainRef` 指定引用）的祖先（`git merge-base --is-ancestor`，涵盖 `main` 已合并提交与当前 `main` 顶点），且 `-ExpectedCommit`（CI 中为 `GITHUB_SHA`）、`-CheckHead` 检出提交与标签 peel 提交一致。
+- 根、`native`、`dll`、`ui` 及前端锁文件全部版本等于标签版本；云端执行时 `GITHUB_REF` 必须是以 `refs/tags/` 开头的标签引用。任一条件不满足即非零退出，守卫本身绝不写远端或创建标签。
+
+发布操作步骤（以下标签创建与推送由维护者/协调者执行，本次开发不会执行）：
+
+1. 在 `main` 工作树干净的分支上运行 `pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.3.0`，再运行完整 `pwsh -NoProfile -File scripts/ci.ps1` 验收通过后单独提交，并按 PR 保护规则合入 `main`。
+2. 在该**已合入 `main` 的提交**上创建带说明的 annotated tag，例如 `git tag -a v0.3.0 -m "MyLifeOS v0.3.0"`，确认 `pwsh -File scripts/release-guard.ps1 -Tag v0.3.0 -MainRef origin/main` 通过后推送该标签 `git push origin v0.3.0`。建议在仓库规则集中对 `refs/tags/v*` 限制标签的创建/更新/删除权限（如仅允许管理员/发布者），防止误推轻量或错版本标签（即使误推，`verify` 也会在只读权限下失败）。
+3. `release.yml` 的 `verify` job（`permissions: contents: read`）重新获取最新 `main` 引用、运行 `release-guard.ps1`，随后完整运行与 `ci.yml` 完全相同的 `scripts/ci.ps1`（同一验证与打包逻辑）并再执行一次 `package-release.ps1 -VerifyOnly` 独立复核。全部通过才以内部 artifact（保留 1 天）把同一个 ZIP 与 `SHA256SUMS.txt` 交给发布 job；`verify` 失败时 `publish` 绝不运行，且 `verify` 只有只读令牌。
+4. `publish` job（唯一声明 `permissions: contents: write` 的 job，job `name` 为 `release-publish`，与 required check `ci-windows-required` 不冲突）不重新构建，只下载 `verify` 产出的同一产物并运行 `scripts/publish-release.ps1`（此步骤通过 `GH_TOKEN` 环境变量向 `gh` 提供写令牌，git 凭据持久化已关闭）：
+   - 复核本地守卫、远端注释标签对象与 peel 提交一致、下载 ZIP 的外层 SHA-256、内层 `manifest.json` 与许可清单（`Assert-PortableBundle`）。
+   - 先 GET `releases/tags/{tag}`：只要已存在任何 Release（包括已发布版本或遗留草稿）或查询遇到非 404 错误（如 403）立即抛错拒绝，绝不覆盖。
+   - 调用纯计算的 `POST /releases/generate-notes` 生成自动说明（该接口本身不创建或保存 Release），附上便携包校验提示后创建**私有草稿**（`draft: true`），不使用 `--clobber` 上传 `MyLifeOS-vX.Y.Z-windows-x64.zip` 与 `SHA256SUMS.txt`。
+   - 回读草稿确认仍为 `draft`、说明非空、恰好 2 个资产、状态均为 `uploaded`、字节数与本地一致且 GitHub 返回的资产 `digest` 等于本地 SHA-256。全部核对后才发出最后一次 `PATCH` 将 `draft` 改为 `false` 并回读确认已公开。
+   - 任一步失败以非零退出：若已创建草稿，草稿保持私有未公开，绝不公开残缺发布；脚本从不调用 `DELETE`，也不自动删除草稿或标签。维护者排查原因后如需重发同一标签，需先人工清理私有草稿并重新走标签流程；已发布版本永远不改，只发新版本。
 
 ### 启动与离线运行
 

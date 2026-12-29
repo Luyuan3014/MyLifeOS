@@ -1,0 +1,123 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: release-verify
+    runs-on: windows-2022
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      BLOOD_TOOLCHAIN_AUTO: '0'
+      BLOOD_OFFLINE: '1'
+    steps:
+      - name: Checkout tag with full history and tags
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Refresh origin/main ref (public repository)
+        shell: pwsh
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Setup Node 24.24.0 with npm cache
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.24.0'
+          cache: 'npm'
+          cache-dependency-path: 'ui/package-lock.json'
+
+      - name: Configure Blood package cache path
+        shell: pwsh
+        run: Add-Content -LiteralPath $env:GITHUB_ENV -Value ("BLOOD_PKG_CACHE=" + (Join-Path $env:RUNNER_TEMP 'mylifeos-blood-pkgs'))
+
+      - name: Restore Blood package cache (content-hash verified)
+        uses: actions/cache@a7833574556fa59680c1b7cb190c1735db73ebf0 # v5.0.0
+        with:
+          path: ${{ env.BLOOD_PKG_CACHE }}
+          key: ${{ runner.os }}-blood-pkgs-${{ hashFiles('package.lock') }}
+          restore-keys: ${{ runner.os }}-blood-pkgs-
+
+      - name: Verify annotated tag, main ancestry and product version
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/release-guard.ps1 -MainRef refs/remotes/origin/main -ExpectedCommit $env:GITHUB_SHA -CheckHead -SummaryPath (Join-Path $env:RUNNER_TEMP 'release-guard.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run same unified CI verification and packaging as ci.yml
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/ci.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Independently re-verify release bundle before handoff
+        shell: pwsh
+        run: |
+          $guard = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'release-guard.json') -Raw -Encoding utf8 | ConvertFrom-Json
+          $zip = Join-Path $env:GITHUB_WORKSPACE "artifacts/bundle/MyLifeOS-v$($guard.version)-windows-x64.zip"
+          $sums = Join-Path $env:GITHUB_WORKSPACE 'artifacts/bundle/SHA256SUMS.txt'
+          pwsh -NoProfile -File scripts/package-release.ps1 -VerifyOnly -ZipPath $zip -Sha256SumsPath $sums -ExpectedVersion $guard.version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload verified release candidate for publish job
+        if: success()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: mylifeos-release-bundle-${{ github.run_attempt }}
+          path: |
+            artifacts/bundle/MyLifeOS-v*-windows-x64.zip
+            artifacts/bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: release-publish
+    needs: verify
+    if: needs.verify.result == 'success'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout tag scripts without persisted git credentials
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Refresh origin/main ref (public repository)
+        shell: pwsh
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download verified release bundle from verify job
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: mylifeos-release-bundle-${{ github.run_attempt }}
+          path: bundle
+
+      - name: Create draft, upload, verify assets, then publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pwsh -NoProfile -File scripts/publish-release.ps1 -Repo $env:GITHUB_REPOSITORY -Tag $env:GITHUB_REF_NAME -BundleDir (Join-Path $env:GITHUB_WORKSPACE 'bundle') -RepoRoot $env:GITHUB_WORKSPACE -MainRef refs/remotes/origin/main -ExpectedCommit $env:GITHUB_SHA -CheckHead
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
