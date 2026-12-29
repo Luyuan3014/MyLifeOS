@@ -8,6 +8,7 @@ import {PageHeader, PageShell, TabBar} from "./pulse/chrome"
 import {Section, SectionHead, Capsule, SegmentBar, Legend, Dot} from "./pulse/marks"
 import {HaloDial, Radial, DialLabel, arc} from "./pulse/HaloDial"
 import {bridge, type SaveValues} from "./bridge"
+import {AchievementsPage, AchievementEditor, seedForEdit, seedForNew, type AchFormSeed} from "./achievements"
 
 for (const [name, url] of [["Jura", jura], ["Geist Mono", geist]])
   document.fonts.add(new FontFace(name, "url("+url+")", {weight:"300 700"}))
@@ -85,6 +86,7 @@ function App() {
   const [tab,go]=useState("今日")
   const [initial,pick]=useState(null)
   const [draft,edit]=useState(null)
+  const [achSeed,setAchSeed]=useState<AchFormSeed|null>(null)
   const [error,fail]=useState("")
   const [busy,busySet]=useState(false)
   const [ready,enable]=useState(bridge.available)
@@ -125,13 +127,16 @@ function App() {
         </div>
         {book && <TabBar className="w-full border-b-0" active={tab} onChange={k=>view(k)}
           tabs={[{id:"今日",label:"今日",icon:Sun},{id:"全部",label:"全部档案",icon:BookOpen,hint:rows.length},
+            {id:"成果",label:"经历成果",icon:BriefcaseBusiness,hint:(book.achievements||[]).length},
             ...parts.map(p=>({id:p.key,label:p.label,icon:kinds[p.key][0],hint:p.value}))]}/>}
       </div>
     </header>
     {error && <div role="alert" className="px-8 pt-4 text-flare break-all">{error}</div>}
     {book ? <PageShell>
       {tab==="今日"?<Today {...{now,rows,parts,edit,view,select}}/>:
-        <Library key={tab+initial} {...{rows,all,initial,edit,select}} filter={tab}/>}
+        tab==="成果"?<AchievementsPage book={book} all={all} select={select}
+          onNew={key=>setAchSeed(seedForNew(key,all))} onEdit={a=>setAchSeed(seedForEdit(a))}/>:
+        <Library key={tab+initial} {...{rows,all,initial,edit,select}} filter={tab} startAchievement={key=>setAchSeed(seedForNew(key,all))}/>}
     </PageShell> :
       <main className="landing">
         <div>
@@ -146,6 +151,8 @@ function App() {
       </main>}
     {draft && <Editor original={draft} {...{book,rows,all}} cancel={()=>edit(null)}
       saved={result=>{load(result);edit(null);select(result.selected)}}/>}
+    {achSeed && <AchievementEditor seed={achSeed} book={book} all={all} cancel={()=>setAchSeed(null)}
+      saved={result=>{load(result);setAchSeed(null)}}/>}
   </div>
 }
 
@@ -219,7 +226,7 @@ function Today({now,rows,parts,edit,view,select}) {
   </>
 }
 
-function Library({rows,all,filter,initial,edit,select}) {
+function Library({rows,all,filter,initial,edit,select,startAchievement}) {
   const [q,search]=useState("")
   const [picked,pick]=useState(initial)
   const matches=rows.filter(r=>(filter==="全部" || r.kind===filter) &&
@@ -244,6 +251,7 @@ function Library({rows,all,filter,initial,edit,select}) {
           <select aria-label="历史版本" value={r.key} onChange={e=>pick(e.target.value)}>
             {versions.map(v=><option key={v.key} value={v.key}>第 {v.version} 版 · {v.created.slice(0,16).replace("T"," ")}</option>)}
           </select>
+          {r.kind==="经历" && <button className="action" onClick={()=>startAchievement(r.key)}><Sparkles size={15}/>整理为成果</button>}
           {versions[0]===r && <button className="action" onClick={()=>edit(r)}><FilePenLine size={15}/>修订</button>}
         </>}/>
         <div className="flex items-center gap-3 flex-wrap text-sm text-ash break-all">

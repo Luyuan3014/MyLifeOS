@@ -37,7 +37,10 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 ├── workspace.blood / package.blood / package.lock / main.blood
 ├── core/
 │   ├── archive.blood           档案核心：记录、版本、关联、复核、检索、无覆盖发布
-│   └── archive_tests.blood     档案核心测试（真文件系统 + MemFs + 属性）
+│   ├── evidence.blood          精确版本键解析与证据状态判定（缺失/旧版/撤回/待复核/可用性）
+│   ├── achievement.blood       成果正文格式校验、数字与工时核对、缺口追问与成果快照模型
+│   ├── archive_tests.blood     档案核心测试（真文件系统 + MemFs + 属性）
+│   └── achievement_tests.blood 证据与成果引擎测试（生命周期、隐私隔离、撤回/缺失、属性往返）
 ├── app/
 │   ├── session.blood           选档/保存会话编排与快照 JSON
 │   └── session_tests.blood     会话与界面桥接口测试
@@ -51,6 +54,7 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   └── webview_host.h          C ABI 与请求/正文上限
 ├── ui/
 │   ├── main.tsx                中文页面与交互
+│   ├── achievements.tsx        经历成果整理、待补问题与原文对照界面（复用 choose/save）
 │   ├── bridge.ts               强类型桥协议与选档不确定态保护
 │   ├── index.html              收紧 CSP 的本地页面入口
 │   ├── build.mjs               仅操作 ui/dist 的前端构建脚本
@@ -97,6 +101,8 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 **桥与信任边界。** 页面运行在 `https://app.mylifeos.local` 的本地虚拟主机映射下（`DENY_CORS`），CSP 禁止外部连接、内联脚本与表单提交。宿主仅接受该 origin 的消息，校验 UTF-8、NUL、字段类型与长度上限，拒绝重入和重复响应；所有业务校验与写盘规则留在 Blood 核心。前端桥只暴露 `choose` 与 `save` 两个强类型方法，页面不能指定任意文件路径。
 
+**v0.2 经历成果首个迭代的桥边界。** 前端仍只调用 `choose` 与 `save`，`SaveValues` 五字段与 C 宿主消息校验完全不变。成果复用 `kind = "项目"` 保存：仅当正文首行完整等于 `【MyLifeOS 成果整理 v1】` 时识别为成果候选；`Archive.save` 写入侧严格校验四个固定字段行并拒写非法格式，`Archive.open`/`reload` 不因旧库中碰巧同名首行但格式不符的项目而阻塞（原文作为普通项目可读，成果视图标 `格式无效` 且 `ready=false`），首行带额外文字的旧项目仍按普通 `项目` 处理。数字与量化依据以当前有效原文为准，按数值与单位类别核对，量化依据中的原文外数字同样阻断已核对，但原文明确记载的比例结果（如效率提升 30%）不因缺少小时数据被误拦。`Snapshot.achievements` 由 Blood `build_achievements` 在生成快照时计算（含 `links` 原样保留、`evidence` 精确版本状态、`draft`、`status`、`ready`、`questions`）；仅成果记录的 `SnapshotRecord.review` 使用成果证据待复核判定，`Archive.needs_review` 与普通判断语义保持不变。
+
 ## 3. 人生数据如何组织
 
 一件事保留一份原始记录。不同用途通过引用组合信息，避免在多处复制同一段经历。记录编号标识同一件事，编号加版本标识某次原文。保存时间由程序记录，发生时间允许模糊或未知。
@@ -117,7 +123,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 | 计划能力 | 接入方式与约束 |
 | --- | --- |
-| 经历、能力与求职分析 | 每项成果能追溯到原文版本，缺失信息留空，待复核内容和第三人隐私不自动导出 |
+| 经历、能力与求职分析 | 首迭代已实现手工成果整理与精确版本证据核对（`core/evidence.blood`、`core/achievement.blood`）。后续扩展 JD 匹配与导出时仍须遵守：每项成果能追溯到原文版本，缺失信息留空，无证据数字不生成，待复核/撤回内容不作有效依据，私人备注及第三人身份不自动混入对外文本 |
 | AI 访谈与通用模板 | 复用 LifeOS 的 Interview、TELOS 思路。通用指令与空模板归软件，个人回答和草稿归私人侧。AI 只提出建议，由本人预览确认后经档案服务保存 |
 | 规划、关系与长期回顾 | 用已有目标、决策、人物和经历生成视图。能还原当时的理由，保留后来的变化 |
 | 检索索引和缓存 | 仅在实际检索性能需要时增加。按私人数据保护，可丢弃重建，不保存唯一原文或唯一关联 |
@@ -136,7 +142,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | --- | --- | --- |
 | 数据隔离 | 保存、检索独特的虚构标记后，软件目录中找不到它。新增日志、导出功能时也要检查其去向 | [档案测试](core/archive_tests.blood) 的便携复制与隐私断言；独立发布目录离线验收另查 |
 | 拒绝误写 | 同一目录、双向嵌套、Windows 联接点、失效路径均不能写入。取消选址或切换失败不丢失原会话 | `test_boundaries`、`test_windows_junction`、[会话测试](app/session_tests.blood) 与 [桥回归](scripts/verify-bridge.ps1) |
-| 历史可追溯 | 旧版可读，过期修订无法覆盖新内容，直接依据变化会提示复核 | `test_evidence_and_revisions`、[会话测试](app/session_tests.blood) 的链接/修订/历史快照用例 |
+| 历史可追溯 | 旧版可读，过期修订无法覆盖新内容，直接依据变化会提示复核；成果来源修订后保留旧链接待复核且只能手工修订换版 | `test_evidence_and_revisions`、[会话测试](app/session_tests.blood) 与 [成果测试](core/achievement_tests.blood) 的链接/修订/历史快照与两组改一组用例 |
 | 脱离软件 | 移走软件副本并断网，只凭档案说明和普通编辑器能读原文、追溯版本、找到附件 | `test_portable_copy` 覆盖文件关系；独立发布目录离线验收另做 |
 | 迁移恢复 | 复制整个目录到新路径，用全新软件副本打开，逐项核对记录数、原文、历史、引用和附件 | `test_portable_copy` 覆盖档案层；独立发布副本离线修订与历史核对另做 |
 
