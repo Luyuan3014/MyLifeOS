@@ -37,6 +37,23 @@ MyLifeOS 是面向个人的长期私人档案与决策助手。让今天记下�
 - 系统已安装 Microsoft Edge WebView2 Evergreen Runtime。缺失时程序会显示中文错误与微软官方安装链接：<https://developer.microsoft.com/microsoft-edge/webview2/>。
 - WebView2 编译 SDK 固定为 `1.0.4443.33`。缓存为空时，`scripts/build.ps1` 会从指定的 NuGet 地址下载并核对固定 SHA-256，哈希不符立即停止；无需手工准备 SDK。
 
+### 环境准备（本地与云端统一）
+
+```powershell
+pwsh -NoProfile -File scripts/setup-windows.ps1
+# 只检查不下载、不安装；缺任一工具或离线 verify 缓存无效时非零退出：
+pwsh -NoProfile -File scripts/setup-windows.ps1 -CheckOnly
+```
+
+脚本在 Windows x64 + PowerShell 7 下运行，优先复用本机已有安装，仅在缺失时补齐，不改用户级 `PATH` 注册表：
+
+- **Node.js 与 npm**：复用现有 `Node >= 22`（含 `npm.cmd`）；缺失时下载固定 `v24.24.0` 官方 ZIP 并核对固定 SHA-256 后解压到 `%LOCALAPPDATA%\Programs\nodejs\`。
+- **LLVM 全工具集**：必须同一目录具备 `clang`、`lld-link`、`llvm-ar`、`llvm-dlltool`、`llvm-readobj`（Clang 16+）。依次检查 `LLVM_BIN`（显式指定不完整时报错）、本机并排 `23.1.7`、`C:\Program Files\LLVM\bin`（GitHub 托管 runner 已预装完整 LLVM）、VS 自带 LLVM 与 `PATH`。全部缺失时才下载固定 `LLVM 23.1.7` 官方 MSI（核对固定 SHA-256），用 `msiexec /a` 解包到 `%LOCALAPPDATA%\Programs\LLVM\23.1.7`，不做系统级 MSI 注册。
+- **MSVC 与 Windows SDK**：用 `vswhere` 核对 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`，并检查 Windows SDK `um/x64`、`ucrt/x64` 库与头文件；缺失时用官方 VS Build Tools 引导程序（先校验微软 Authenticode 签名）安装 `VCTools` 工作负载。
+- **WebView2 Runtime**：按微软官方方式读取注册表 `pv` 版本；缺失时下载官方 Evergreen Bootstrapper（`LinkId=2124703`，校验微软签名）执行 `/silent /install`。编译用 WebView2 SDK `1.0.4443.33` 仍由 `scripts/build.ps1` 下载并核对固定 SHA-256。
+- **Blood `0.0.26`**：复用 `BLOOD_EXE` 指定路径、`%LOCALAPPDATA%\Blood\toolchains\v0.0.26` 或 `%LOCALAPPDATA%\Programs\Blood` 下版本精确匹配的 `blood.exe`；缺失时下载官方 `blood-0.0.26-windows-x86_64.zip`、`SHA256SUMS.txt` 和固定标签的 `install.ps1`，先自行核对三者固定 SHA-256，再交给官方安装器用 `-ArchivePath -ChecksumsPath -ExpectedSha256 -NoPathUpdate` 校验并排安装到默认目录。`scripts/build.ps1` 支持 `BLOOD_EXE` 覆盖可执行文件路径（仍强制校验 `0.0.26` 版本），并在 `manifest.json` 的 `toolchain.llvm` 记录实际 Clang 版本。
+- **离线 `verify` 依赖与冷启动证明**：显式设置 `BLOOD_PKG_CACHE`（默认 `%LOCALAPPDATA%\blood\cache\v1\pkgs`，含包内容、Git mirror 与 `.tag`/`.ws` 收据）后，先尝试 `blood pkg fetch --offline`；空缓存时按 `package.lock` 固定 commit 与 BLAKE3 哈希在线执行一次 `blood pkg fetch`，随后设置 `BLOOD_OFFLINE=1` 并在全新临时 `BLOOD_CACHE_DIR` 下运行 `blood test --offline --frozen --list`（仅解析与列出测试、不执行测试），证明后续离线检查无需网络。可通过 `-PkgCacheDir` 指定缓存目录。
+
 ### 构建
 
 在仓库根目录运行：

@@ -154,11 +154,12 @@ if ($clangVersionLine -match 'clang version (\d+)\.') {
 } else {
     throw "无法识别 Clang 版本：$clangVersionLine"
 }
+$clangVersionNumber = if ($clangVersionLine -match 'clang version (\d+(?:\.\d+){1,2})') { $Matches[1] } else { '' }
 if ($clangVersionLine -notmatch [regex]::Escape($LlvmVersion)) {
     Write-Warning "Clang 版本未匹配已测试的 $LlvmVersion：$clangVersionLine"
 }
 
-$bloodExe = Join-Path $env:LOCALAPPDATA "Blood\toolchains\v$BloodVersion\bin\blood.exe"
+$bloodExe = if ($env:BLOOD_EXE) { $env:BLOOD_EXE } else { Join-Path $env:LOCALAPPDATA "Blood\toolchains\v$BloodVersion\bin\blood.exe" }
 if (-not (Test-Path -LiteralPath $bloodExe)) {
     throw "缺少 Blood $BloodVersion：$bloodExe（请按 Phase 0 文档并排安装）"
 }
@@ -261,7 +262,7 @@ $files = foreach ($rel in $expected) {
 $manifest = [ordered]@{
     product = 'MyLifeOS'
     version = $ProductVersion
-    toolchain = [ordered]@{ blood = $BloodVersion; llvm = $LlvmVersion; clang = $clangVersionLine }
+    toolchain = [ordered]@{ blood = $BloodVersion; llvm = $clangVersionNumber; clang = $clangVersionLine }
     webview2 = [ordered]@{ version = $WebViewVersion; nupkgSha256 = $NupkgHash.ToLowerInvariant(); headerSha256 = $HeaderHash.ToLowerInvariant(); loaderSha256 = $LoaderHash.ToLowerInvariant() }
     files = @($files)
 }

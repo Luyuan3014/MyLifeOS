@@ -1,0 +1,94 @@
+[CmdletBinding()]
+param([switch]$Integration)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+. (Join-Path $PSScriptRoot '..\setup-windows.ps1')
+
+function Assert-True([bool]$Condition, [string]$Message) {
+    if (-not $Condition) { throw "断言失败：$Message" }
+}
+
+function Assert-Throws([scriptblock]$Action, [string]$ExpectedPattern, [string]$Label) {
+    $threw = $false
+    try { & $Action | Out-Null } catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw "$Label 应当失败"
+    if ($ExpectedPattern) { Assert-True ($msg -match $ExpectedPattern) "$Label 错误信息应匹配 $ExpectedPattern，实际：$msg" }
+}
+
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+$work = Join-Path $tempRoot ('mylifeos-setup-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+try {
+    $binA = Join-Path $work 'binA'
+    New-Item -ItemType Directory -Path $binA -Force | Out-Null
+    foreach ($name in @('clang.exe', 'lld-link.exe', 'llvm-ar.exe', 'llvm-dlltool.exe')) {
+        [IO.File]::WriteAllText((Join-Path $binA $name), '')
+    }
+    Assert-True (-not (Test-LlvmBinDir $binA)) '缺 llvm-readobj 时不能视为完整 LLVM'
+    Assert-True ($null -eq (Find-LlvmBinDirectory '' @($binA))) '不完整候选目录应返回 null'
+    Assert-Throws { Find-LlvmBinDirectory $binA @() } 'LLVM_BIN' '显式 LLVM_BIN 不完整'
+    [IO.File]::WriteAllText((Join-Path $binA 'llvm-readobj.exe'), '')
+    Assert-True (Test-LlvmBinDir $binA) '补齐五个工具后应通过'
+    Assert-True ((Find-LlvmBinDirectory '' @($binA)) -eq $binA) '应选择完整 LLVM 目录'
+
+    $hashFile = Join-Path $work 'hash.txt'
+    [IO.File]::WriteAllText($hashFile, 'mylifeos-ci-test', [Text.UTF8Encoding]::new($false))
+    $known = (Get-FileHash -Algorithm SHA256 -LiteralPath $hashFile).Hash.ToLowerInvariant()
+    Assert-FileSha256 $hashFile $known 'fixture'
+    Assert-Throws { Assert-FileSha256 $hashFile ('0' * 64) 'fixture' } 'SHA-256 不匹配' '错误哈希必须拒绝'
+
+    $libRoot = Join-Path $work 'Lib'
+    $incRoot = Join-Path $work 'Include'
+    foreach ($v in '10.0.22621.0', '10.0.1.0') {
+        New-Item -ItemType Directory -Path (Join-Path $libRoot "$v\um\x64"), (Join-Path $libRoot "$v\ucrt\x64"), (Join-Path $incRoot "$v\um") -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $libRoot "$v\um\x64\kernel32.lib"), '')
+        [IO.File]::WriteAllText((Join-Path $libRoot "$v\ucrt\x64\ucrt.lib"), '')
+        [IO.File]::WriteAllText((Join-Path $incRoot "$v\um\windows.h"), '')
+    }
+    Remove-Item -LiteralPath (Join-Path $libRoot '10.0.1.0\ucrt\x64\ucrt.lib') -Force
+    $sdks = @(Get-SdkLibVersions $libRoot $incRoot)
+    Assert-True ($sdks.Count -eq 1 -and $sdks[0] -eq '10.0.22621.0') "SDK 过滤错误：$($sdks -join ',')"
+
+    $lockCopy = Join-Path $work 'package.lock'
+    Copy-Item -LiteralPath (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'package.lock') -Destination $lockCopy
+    $hashHex = Get-BloodPackageHashHex $lockCopy
+    Assert-True ($hashHex -match '^[0-9a-f]{64}$') 'BLAKE3 哈希格式'
+    [IO.File]::WriteAllText($lockCopy, 'Lock { deps: [] }')
+    Assert-Throws { Get-BloodPackageHashHex $lockCopy } 'BLAKE3' '缺失锁哈希必须失败'
+
+    $fakeBlood = Join-Path $work 'blood.exe'
+    $clang = Find-LlvmBinDirectory $null @((Join-Path $env:LOCALAPPDATA 'Programs\LLVM\23.1.7\bin'))
+    $cSrc = Join-Path $work 'fake_blood.c'
+    [IO.File]::WriteAllText($cSrc, '#include <stdio.h>' + "`n" + 'int main(void){puts("blood 0.0.25");return 0;}', [Text.UTF8Encoding]::new($false))
+    $ccOut = & (Join-Path $clang 'clang.exe') -std=c11 $cSrc -o $fakeBlood 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { Write-Host $ccOut }
+    Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $fakeBlood)) '编译假 blood.exe'
+    Assert-True (-not (Test-BloodExecutable $fakeBlood)) '错误版本 blood 必须被拒绝'
+    Assert-Throws { Resolve-BloodExecutable $fakeBlood } '0.0.26' '显式 BLOOD_EXE 版本不符'
+
+    $setupPath = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'scripts\setup-windows.ps1'
+    $summaryPath = Join-Path $work 'summary.json'
+    $pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
+    $emptyPkgs = Join-Path $work 'empty-pkgs'
+    & $pwshExe -NoProfile -File $setupPath -CheckOnly -PkgCacheDir $emptyPkgs -SummaryPath $summaryPath | Out-Host
+    Assert-True ($LASTEXITCODE -ne 0) '空包缓存下 -CheckOnly 必须非零退出'
+
+    if ($Integration) {
+        $coldPkgs = Join-Path $work 'cold-pkgs'
+        & $pwshExe -NoProfile -File $setupPath -PkgCacheDir $coldPkgs -SummaryPath $summaryPath | Out-Host
+        Assert-True ($LASTEXITCODE -eq 0) '空包缓存完整冷启动准备应退出 0'
+        $coldSummary = Get-Content -LiteralPath $summaryPath -Raw -Encoding utf8 | ConvertFrom-Json
+        Assert-True ($coldSummary.blood.fetch_mode -eq 'online-lock' -and $coldSummary.blood.offline_probe -eq 'passed') '冷启动应先在线预热再离线探测通过'
+    }
+
+    & $pwshExe -NoProfile -File $setupPath -CheckOnly -SummaryPath $summaryPath | Out-Host
+    Assert-True ($LASTEXITCODE -eq 0) '本机已装工具链 -CheckOnly 应退出 0'
+    $summary = Get-Content -LiteralPath $summaryPath -Raw -Encoding utf8 | ConvertFrom-Json
+    Assert-True ($summary.ok -and $summary.webview2_runtime -and $summary.windows_sdk.versions.Count -gt 0) '摘要字段完整'
+
+    Write-Host 'PASS setup-windows.test.ps1'
+} finally {
+    Remove-VerifiedTempDir $work
+}
