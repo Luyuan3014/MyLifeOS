@@ -87,7 +87,10 @@ dist/
 
 ### 测试
 
+前端类型检查使用 `ui/tsconfig.json`（`tsc --noEmit`）：检查模块导入、组件 props、已标注接口及 `bridge.ts` 契约；对历史未标注回调保留 `noImplicitAny: false` 与 `strictNullChecks: false` 渐进配置，不改动运行时行为。先运行 `npm --prefix ui ci --ignore-scripts` 安装锁定依赖，再运行 `npm --prefix ui run typecheck`。
+
 ```powershell
+npm --prefix ui run typecheck
 $env:Path = "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin;$env:LOCALAPPDATA\Programs\LLVM\23.1.7\bin;$env:Path"
 $env:BLOOD_TOOLCHAIN_AUTO = '0'
 $env:BLOOD_OFFLINE = '1'
