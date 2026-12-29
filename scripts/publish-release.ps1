@@ -12,6 +12,17 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# Snapshot before dot-sourcing: dot-sourced scripts bind their own param() in this script scope.
+$script:PublishCli = [ordered]@{
+    Tag = $Tag
+    Repo = $Repo
+    BundleDir = $BundleDir
+    RepoRoot = $RepoRoot
+    MainRef = $MainRef
+    ExpectedCommit = $ExpectedCommit
+    CheckHead = [bool]$CheckHead
+}
+
 . (Join-Path $PSScriptRoot 'package-release.ps1')
 . (Join-Path $PSScriptRoot 'release-guard.ps1')
 
@@ -145,10 +156,11 @@ function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$Bun
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        $effectiveTag = if ($Tag) { $Tag } else { $env:GITHUB_REF_NAME }
-        $effectiveRepo = if ($Repo) { $Repo } else { $env:GITHUB_REPOSITORY }
-        $root = if ($RepoRoot) { $RepoRoot } else { Join-Path $PSScriptRoot '..' }
-        Invoke-MylifeosReleasePublish -Tag $effectiveTag -Repo $effectiveRepo -BundleDir $BundleDir -RepoRoot $root -MainRef $MainRef -ExpectedCommit $ExpectedCommit -CheckHead ([bool]$CheckHead) | Out-Null
+        $p = $script:PublishCli
+        $effectiveTag = if ($p.Tag) { $p.Tag } else { $env:GITHUB_REF_NAME }
+        $effectiveRepo = if ($p.Repo) { $p.Repo } else { $env:GITHUB_REPOSITORY }
+        $root = if ($p.RepoRoot) { $p.RepoRoot } else { Join-Path $PSScriptRoot '..' }
+        Invoke-MylifeosReleasePublish -Tag $effectiveTag -Repo $effectiveRepo -BundleDir $p.BundleDir -RepoRoot $root -MainRef $p.MainRef -ExpectedCommit $p.ExpectedCommit -CheckHead $p.CheckHead | Out-Null
         exit 0
     } catch {
         [Console]::Error.WriteLine($_.Exception.Message)

@@ -293,6 +293,55 @@ try {
     $cliOut = & $pwshExe -NoProfile -File $scriptPath -Repo 'bad-repo' -Tag 'v0.2.1' -BundleDir $bundleOk -RepoRoot $gr 2>&1 | Out-String
     Assert-True ($LASTEXITCODE -eq 1 -and $cliOut -match 'owner/name') "CLI 参数错误退出码应为 1：$LASTEXITCODE $cliOut"
 
+    # 7. 真实 pwsh -File 子进程 + PATH 前置 fake gh.cmd：验证 dot-source 不覆盖 CLI 参数、真实 gh 参数序列与退出码。
+    $fakeBin = Join-Path $work 'fake-gh-bin'
+    New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $TestRepoRoot 'scripts\tests\fake-gh.ps1') -Destination (Join-Path $fakeBin 'fake-gh.ps1')
+    $ghCmdText = '@echo off' + "`r`n" + 'pwsh -NoProfile -File "%~dp0fake-gh.ps1" %*' + "`r`n"
+    [IO.File]::WriteAllText((Join-Path $fakeBin 'gh.cmd'), $ghCmdText, [Text.UTF8Encoding]::new($false))
+    $stateFile = Join-Path $work 'fake-gh-state.json'
+    $initState = [ordered]@{ tagObjSha = $tagObjSha; commitSha = $A; nextId = 600; releases = @(); log = @() }
+    [IO.File]::WriteAllText($stateFile, ($initState | ConvertTo-Json -Depth 20) + "`n", [Text.UTF8Encoding]::new($false))
+    $savedPathEnv = $env:Path
+    $savedFakeState = $env:FAKE_GH_STATE
+    try {
+        $env:Path = "$fakeBin;$env:Path"
+        $env:FAKE_GH_STATE = $stateFile
+        $env:GITHUB_ACTIONS = 'true'
+        $env:GITHUB_REF = 'refs/tags/v0.2.1'
+        $env:GITHUB_REF_NAME = 'v0.2.1'
+        $env:GITHUB_SHA = $A
+
+        $cli1 = & $pwshExe -NoProfile -File $scriptPath -Tag 'v0.2.1' -Repo 'octo/test' -BundleDir $bundleOk -RepoRoot $gr -MainRef 'refs/remotes/origin/main' -ExpectedCommit $A -CheckHead 2>&1 | Out-String
+        $exit1 = $LASTEXITCODE
+        Assert-True ($exit1 -eq 0) "真实 CLI 首次发布应退出 0，实际 $exit1：$cli1"
+        $st1 = Get-Content -LiteralPath $stateFile -Raw -Encoding utf8 | ConvertFrom-Json
+        Assert-True (@($st1.releases).Count -eq 1 -and $st1.releases[0].draft -eq $false -and @($st1.releases[0].assets).Count -eq 2) 'CLI 首次后恰好 1 个已发布 Release 与 2 个资产'
+        Assert-True ($st1.releases[0].body -match 'notes from fake gh') 'CLI 写入自动说明 body'
+        $l1 = @($st1.log)
+        $seqIdx = @([Array]::IndexOf($l1, 'preflight-get'), [Array]::IndexOf($l1, 'gen-notes'), [Array]::IndexOf($l1, 'create-draft'), [Array]::IndexOf($l1, 'upload'), [Array]::IndexOf($l1, 'get-draft'), [Array]::IndexOf($l1, 'publish-patch'), [Array]::LastIndexOf($l1, 'get-final'))
+        for ($j = 0; $j -lt $seqIdx.Count; $j++) { Assert-True ($seqIdx[$j] -ge 0) "CLI 状态日志缺少事件（索引 $j）：$($l1 -join ',')" }
+        for ($j = 1; $j -lt $seqIdx.Count; $j++) { Assert-True ($seqIdx[$j] -gt $seqIdx[$j - 1]) "CLI 状态事件顺序错：$($l1 -join ',')" }
+
+        # 第二次发布同一标签：禁止覆盖且退出 1，不产生任何新的创建/上传/发布动作
+        $cli2 = & $pwshExe -NoProfile -File $scriptPath -Tag 'v0.2.1' -Repo 'octo/test' -BundleDir $bundleOk -RepoRoot $gr -MainRef 'refs/remotes/origin/main' -ExpectedCommit $A -CheckHead 2>&1 | Out-String
+        $exit2 = $LASTEXITCODE
+        Assert-True ($exit2 -eq 1 -and $cli2 -match '禁止覆盖') "重复发布必须退出 1 并提示禁止覆盖，实际 $exit2：$cli2"
+        $st2 = Get-Content -LiteralPath $stateFile -Raw -Encoding utf8 | ConvertFrom-Json
+        Assert-True (@($st2.releases).Count -eq 1 -and @($st2.log | Where-Object { $_ -in @('create-draft', 'upload', 'publish-patch') }).Count -eq 3) '禁止覆盖时不得产生新的创建/上传/PATCH 调用'
+
+        # 版本不符标签：在调用任何 gh API 之前失败退出 1
+        $env:GITHUB_REF = 'refs/tags/v0.2.8'; $env:GITHUB_REF_NAME = 'v0.2.8'
+        $cli3 = & $pwshExe -NoProfile -File $scriptPath -Tag 'v0.2.8' -Repo 'octo/test' -BundleDir $bundleOk -RepoRoot $gr -MainRef 'refs/remotes/origin/main' -ExpectedCommit $A -CheckHead 2>&1 | Out-String
+        $exit3 = $LASTEXITCODE
+        Assert-True ($exit3 -eq 1 -and $cli3 -match '不一致') "版本不符标签必须退出 1：$exit3 $cli3"
+        $st3 = Get-Content -LiteralPath $stateFile -Raw -Encoding utf8 | ConvertFrom-Json
+        Assert-True ($st3.log.Count -eq $st2.log.Count -and @($st3.releases).Count -eq 1) '标签守卫失败前不得调用任何 gh 接口'
+    } finally {
+        $env:Path = $savedPathEnv
+        if ($null -eq $savedFakeState) { Remove-Item Env:FAKE_GH_STATE -ErrorAction SilentlyContinue } else { $env:FAKE_GH_STATE = $savedFakeState }
+    }
+
     Write-Host 'PASS publish-release.test.ps1'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
