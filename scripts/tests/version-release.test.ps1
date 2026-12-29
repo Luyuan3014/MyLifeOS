@@ -46,6 +46,11 @@ function Copy-VersionFixtures([string]$DestRoot) {
 $script:TempWorkPrefix = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('mylifeos-ver-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8)))).TrimEnd('\') + '\'
 $work = $script:TempWorkPrefix.TrimEnd('\')
 New-Item -ItemType Directory -Path $work -Force | Out-Null
+$savedGhEnv = @{}
+foreach ($envKey in 'GITHUB_ACTIONS', 'GITHUB_REF', 'GITHUB_REF_NAME', 'GITHUB_SHA') {
+    $savedGhEnv[$envKey] = [Environment]::GetEnvironmentVariable($envKey)
+    [Environment]::SetEnvironmentVariable($envKey, $null)
+}
 try {
     $pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
 
@@ -159,4 +164,5 @@ try {
     Write-Host 'PASS version-release.test.ps1'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($envKey in $savedGhEnv.Keys) { [Environment]::SetEnvironmentVariable($envKey, $savedGhEnv[$envKey]) }
 }
