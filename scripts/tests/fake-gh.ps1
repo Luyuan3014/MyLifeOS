@@ -9,6 +9,25 @@ function Write-State($State) { [IO.File]::WriteAllText($statePath, ($State | Con
 function Add-Log([string]$Event) { $script:S = Read-State; $script:S.log = @($script:S.log) + @($Event); Write-State $script:S }
 function Stop-Http([int]$Code, [string]$Text) { [Console]::Error.WriteLine("gh: $Text (HTTP $Code)"); exit 1 }
 function Out-Json($Obj) { [Console]::Out.WriteLine(($Obj | ConvertTo-Json -Depth 30 -Compress)); exit 0 }
+# mock upload uses upload_url
+
+$script:LastPartialFailed = $false
+function Add-FakeAsset([int64]$ReleaseId, [string]$AssetName, [string]$FilePath) {
+    if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { Stop-Http 400 'asset file missing' }
+    $state = Read-State
+    $rel = ($state.releases | Where-Object { $_.id -eq $ReleaseId } | Select-Object -First 1)
+    if (-not $rel) { Stop-Http 404 'release id not found' }
+    if (@($rel.assets | Where-Object { $_.name -eq $AssetName }).Count -gt 0) { Stop-Http 422 'already_exists' }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath).Hash.ToLowerInvariant()
+    $asset = [pscustomobject]@{ id = [int64]$state.nextId + 1000 + @($rel.assets).Count; name = $AssetName; size = [int64](Get-Item -LiteralPath $FilePath).Length; digest = "sha256:$hash"; state = 'uploaded' }
+    $rel.assets = @($rel.assets) + @($asset)
+    $script:LastPartialFailed = ($state.PSObject.Properties['failUploadAfterFirst'] -and $state.failUploadAfterFirst -and -not $state.PSObject.Properties['failUploadTriggered'])
+    if ($script:LastPartialFailed) { $state | Add-Member -NotePropertyName failUploadTriggered -NotePropertyValue $true -Force }
+    Write-State $state
+    Add-Log 'upload-absolute'
+    if ($script:LastPartialFailed) { Stop-Http 500 'simulated partial upload failure after first asset' }
+    return $asset
+}
 
 $rest = @($args)
 if ($rest.Count -lt 2) { Stop-Http 400 'too few arguments' }
@@ -25,6 +44,28 @@ $inIdx = [Array]::IndexOf($rest, '--input')
 $body = if ($inIdx -ge 0 -and $purePath -notmatch '/assets$') { Get-Content -LiteralPath $rest[$inIdx + 1] -Raw -Encoding utf8 | ConvertFrom-Json } else { $null }
 
 $state = Read-State
+
+if ($env:FAKE_GH_REQUIRE_AUTH -eq '1') {
+    $cred = [Environment]::GetEnvironmentVariable('GH_TOKEN')
+    if (-not $cred) { Stop-Http 401 'mock 缺少环境鉴权凭据' }
+    $joinedArgs = $rest -join ' '
+    if ($joinedArgs.IndexOf($cred, [StringComparison]::Ordinal) -ge 0) { Stop-Http 400 '凭据值不得出现在参数列表中' }
+}
+if ($path.Contains('://')) {
+    $uUp = [Uri]$path
+    $prefix = '/repos/octo/test/releases/'
+    if ($method -ne 'POST' -or $uUp.Scheme -ne 'https' -or $uUp.Host -ne 'uploads.github.com' -or -not $uUp.AbsolutePath.StartsWith($prefix) -or -not $uUp.AbsolutePath.EndsWith('/assets')) {
+        Stop-Http 403 'absolute URL host or path rejected by mock'
+    }
+    $midPart = $uUp.AbsolutePath.Substring($prefix.Length)
+    $relId = [int64]($midPart.Substring(0, $midPart.Length - '/assets'.Length))
+    $assetName = $null
+    if ($uUp.Query.StartsWith('?name=')) { $assetName = [Uri]::UnescapeDataString($uUp.Query.Substring(6)) }
+    if (-not $assetName) { Stop-Http 400 'missing name query param' }
+    $assetUp = if ($inIdx -ge 0) { $rest[$inIdx + 1] } else { $null }
+    $okAsset = Add-FakeAsset -ReleaseId $relId -AssetName $assetName -FilePath $assetUp
+    Out-Json $okAsset
+}
 
 if ($method -eq 'GET') {
     if ($path.StartsWith('repos/octo/test/releases/tags/')) {
@@ -65,27 +106,7 @@ if ($method -eq 'GET') {
     Stop-Http 400 "unsupported GET $path"
 }
 
-if ($method -eq 'POST' -and $purePath -match '^repos/octo/test/releases/(\d+)/assets$') {
-    $id = [int64]$Matches[1]
-    if ($inIdx -lt 0) { Stop-Http 400 'asset upload missing --input file' }
-    $uploadFile = $rest[$inIdx + 1]
-    if (-not (Test-Path -LiteralPath $uploadFile -PathType Leaf)) { Stop-Http 400 'asset file missing' }
-    $assetName = [IO.Path]::GetFileName($uploadFile)
-    if ($path -match '[?&]name=([^&]+)') { $assetName = [Uri]::UnescapeDataString($Matches[1]) }
-    $state = Read-State
-    $rel = ($state.releases | Where-Object { $_.id -eq $id } | Select-Object -First 1)
-    if (-not $rel) { Stop-Http 404 'release id not found' }
-    if (@($rel.assets | Where-Object { $_.name -eq $assetName }).Count -gt 0) { Stop-Http 422 'already_exists' }
-    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $uploadFile).Hash.ToLowerInvariant()
-    $asset = [pscustomobject]@{ id = [int64]$state.nextId + 1000; name = $assetName; size = [int64](Get-Item -LiteralPath $uploadFile).Length; digest = "sha256:$hash"; state = 'uploaded' }
-    $rel.assets = @($rel.assets) + @($asset)
-    $failPartial = ($state.PSObject.Properties['failUploadAfterFirst'] -and $state.failUploadAfterFirst -and -not $state.PSObject.Properties['failUploadTriggered'])
-    if ($failPartial) { $state | Add-Member -NotePropertyName failUploadTriggered -NotePropertyValue $true -Force }
-    Write-State $state
-    Add-Log 'upload'
-    if ($failPartial) { Stop-Http 500 'simulated partial upload failure after first asset' }
-    Out-Json $asset
-}
+if ($purePath.EndsWith('/assets')) { Stop-Http 400 'relative asset path forbidden; use absolute upload URL' }
 
 if ($method -eq 'POST' -and $path -eq 'repos/octo/test/releases/generate-notes') {
     Add-Log 'gen-notes'
@@ -102,6 +123,7 @@ if ($method -eq 'POST' -and $path -eq 'repos/octo/test/releases') {
         body = $body.body
         draft = $true
         prerelease = $false
+        upload_url = ('https://uploads.github.com' + '/repos/octo/test/releases/' + [string]$state.nextId + '/assets{?name,label}')
         html_url = ('https://github.invalid/releases/' + $state.nextId)
         assets = @()
     }

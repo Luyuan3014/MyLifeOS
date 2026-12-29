@@ -85,18 +85,36 @@ function Get-MockReleaseView {
         name = $script:MockRelease.name
         body = $script:MockRelease.body
         draft = [bool]$script:MockRelease.draft
+        upload_url = $script:MockRelease.upload_url
         prerelease = $false
         html_url = $script:MockRelease.html_url
         assets = $assets
     }
 }
 
+$script:MockGhTotalCalls = 0
 function Invoke-GhCli([string[]]$Arguments) {
     if ($Arguments[0] -ne 'api') { throw "Mock 禁止非 api 的 gh 调用：$($Arguments -join ' ')" }
+    $script:MockGhTotalCalls++
     $mIdx = [Array]::IndexOf($Arguments, '--method')
     $method = $Arguments[$mIdx + 1]
     $path = $Arguments[$mIdx + 2]
 
+    if ($path.Contains('://')) {
+        if ($env:GH_TOKEN -and ($Arguments -join ' ').IndexOf($env:GH_TOKEN, [StringComparison]::Ordinal) -ge 0) { $script:MockAssetArgsClean = $false }
+        $uAbs = [Uri]$path
+        $expPrefix = '/repos/octo/test/releases/4242/assets'
+        if ($method -ne 'POST' -or $uAbs.Scheme -ne 'https' -or $uAbs.Host -ne 'uploads.github.com' -or -not ($uAbs.AbsolutePath -ieq $expPrefix) -or -not $uAbs.Query.StartsWith('?name=')) {
+            return [pscustomobject]@{ ExitCode = 1; Output = 'mock rejected absolute upload URL' }
+        }
+        $script:MockAssetUploadPaths.Add($path)
+        if ($Arguments -contains '--clobber' -or $Arguments -notcontains '-H') { $script:MockAssetArgsClean = $false }
+        $inIdxAbs = [Array]::IndexOf($Arguments, '--input')
+        if ($inIdxAbs -lt 0) { return [pscustomobject]@{ ExitCode = 1; Output = 'missing --input binary file' } }
+        $upAbs = $Arguments[$inIdxAbs + 1]
+        $nm = [Uri]::UnescapeDataString($uAbs.Query.Substring(6))
+        return (Respond-MockJson ([ordered]@{ id = 9876; name = $nm; size = (Get-Item -LiteralPath $upAbs).Length; state = 'uploaded' }))
+    }
     if ($method -eq 'GET') {
         if ($path.StartsWith('repos/octo/test/releases/tags/')) {
             $script:MockEvents.Add('get-existing')
@@ -149,14 +167,7 @@ function Invoke-GhCli([string[]]$Arguments) {
     $inIdx = [Array]::IndexOf($Arguments, '--input')
     $bodyObj = if ($inIdx -ge 0 -and $path -notmatch '/assets') { [IO.File]::ReadAllText($Arguments[$inIdx + 1]) | ConvertFrom-Json } else { $null }
 
-    if ($method -eq 'POST' -and $path -match '^repos/octo/test/releases/(\d+)/assets\?name=(.+)$') {
-        $script:MockAssetUploadPaths.Add($path)
-        if ($Arguments -contains '--clobber' -or $Arguments -notcontains '-H') { $script:MockAssetArgsClean = $false }
-        if ($path -match '\.zip$' -and $Arguments -notcontains 'Content-Type: application/zip') { $script:MockAssetArgsClean = $false }
-        if ($inIdx -lt 0) { return [pscustomobject]@{ ExitCode = 1; Output = 'missing --input' } }
-        $upFile = $Arguments[$inIdx + 1]
-        return (Respond-MockJson ([ordered]@{ id = 9876; name = $Matches[2]; size = (Get-Item $upFile).Length; state = 'uploaded' }))
-    }
+    if ($path.Contains('/assets')) { throw "mock 拒绝非绝对资产路径调用：$path" }
 
     if ($method -eq 'POST' -and $path -eq 'repos/octo/test/releases/generate-notes') {
         $script:MockEvents.Add('gen-notes')
@@ -172,6 +183,7 @@ function Invoke-GhCli([string[]]$Arguments) {
             name = $bodyObj.name
             body = $bodyObj.body
             draft = $isDraft
+            upload_url = ('https://uploads.github.com' + '/repos/octo/test/releases/4242/assets{?name,label}')
             html_url = 'https://github.invalid/octo/test/releases/tag/v0.2.1'
         }
         return (Respond-MockJson (Get-MockReleaseView))
@@ -191,7 +203,8 @@ function Invoke-GhCli([string[]]$Arguments) {
 }
 
 $script:RealAssetUploadFn = ${function:Invoke-ReleaseAssetUpload}
-function Invoke-ReleaseAssetUpload([string]$Repo, [string]$ReleaseId, [string[]]$Files) {
+function Invoke-ReleaseAssetUpload([string]$UploadUrl, [string]$ReleaseId, [string[]]$Files, [string]$Repo) {
+    [void](Assert-ValidUploadUrl -UploadUrl $UploadUrl -Repo $Repo -ReleaseId $ReleaseId)
     if ($ReleaseId -ne '4242') { throw "上传必须针对已创建草稿 ID（4242），实际收到：$ReleaseId" }
     $script:MockEvents.Add('upload')
     if ($script:MockFailMode -eq 'upload-partial-fail') {
@@ -264,11 +277,46 @@ try {
         Invoke-MylifeosReleasePublish -Tag 'v0.2.1' -Repo 'octo/test' -BundleDir $bundleOk -RepoRoot $gr -MainRef 'refs/remotes/origin/main' -ExpectedCommit $A -CheckHead $true
     }
 
-    # 真实 Invoke-ReleaseAssetUpload 走按草稿 ID 的 REST POST URL、Content-Type 与 --input，不使用 tag 子命令或 clobber
+    # 真实 Invoke-ReleaseAssetUpload 必须调用已校验的绝对上传 URL，凭据仅在环境变量
     Reset-PublishMock
-    & $script:RealAssetUploadFn 'octo/test' '4242' @((Join-Path $bundleOk 'MyLifeOS-v0.2.1-windows-x64.zip'), (Join-Path $bundleOk 'SHA256SUMS.txt'))
-    Assert-True ($script:MockAssetUploadPaths.Count -eq 2 -and $script:MockAssetUploadPaths[0] -eq 'repos/octo/test/releases/4242/assets?name=MyLifeOS-v0.2.1-windows-x64.zip' -and $script:MockAssetUploadPaths[1] -eq 'repos/octo/test/releases/4242/assets?name=SHA256SUMS.txt') "资产上传 URL 不符：$($script:MockAssetUploadPaths -join ',')"
-    Assert-True ($script:MockAssetArgsClean) '资产上传参数必须含 Content-Type 与 -H、不含 --clobber'
+    $validUp = 'https://uploads.github.com' + '/repos/octo/test/releases/4242/assets' + '{?name,label}'
+    $cleanBase = 'https://uploads.github.com' + '/repos/octo/test/releases/4242/assets'
+    $savedGhTok = $env:GH_TOKEN
+    try {
+        $env:GH_TOKEN = 'dummy-cred-value-xyz'
+        Assert-True ((Assert-ValidUploadUrl -UploadUrl $validUp -Repo 'octo/test' -ReleaseId '4242') -ceq $cleanBase) '模板移除后的基址不正确'
+        & $script:RealAssetUploadFn -UploadUrl $validUp -Repo 'octo/test' -ReleaseId '4242' -Files @((Join-Path $bundleOk 'MyLifeOS-v0.2.1-windows-x64.zip'), (Join-Path $bundleOk 'SHA256SUMS.txt'))
+        Assert-True ($script:MockAssetUploadPaths.Count -eq 2 -and $script:MockAssetUploadPaths[0] -eq ($cleanBase + '?name=MyLifeOS-v0.2.1-windows-x64.zip') -and $script:MockAssetUploadPaths[1] -eq ($cleanBase + '?name=SHA256SUMS.txt')) "上传绝对 URL 不符：$($script:MockAssetUploadPaths -join ',')"
+        Assert-True ($script:MockAssetArgsClean) '上传参数含凭据值或缺少 -H/二进制 --input'
+        $spFile = Join-Path $work 'part one#two.zip'
+        [IO.File]::WriteAllText($spFile, 'bytes')
+        $beforeSp = $script:MockAssetUploadPaths.Count
+        & $script:RealAssetUploadFn -UploadUrl $validUp -Repo 'octo/test' -ReleaseId '4242' -Files @($spFile)
+        Assert-True ($script:MockAssetUploadPaths[$beforeSp] -eq ($cleanBase + '?name=part%20one%23two.zip')) '文件名未按 URL 转义'
+    } finally {
+        if ($null -eq $savedGhTok) { Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue } else { $env:GH_TOKEN = $savedGhTok }
+    }
+
+    $badUps = @(
+        $cleanBase.Replace('https', 'http'),
+        $validUp.Replace('uploads.github.com', 'uploads.github.com.evil.test'),
+        $validUp.Replace('uploads.github.com', 'api.github.com'),
+        $validUp.Replace('uploads.github.com', 'user:pass@uploads.github.com'),
+        $validUp.Replace('uploads.github.com', 'uploads.github.com:8443'),
+        $validUp.Replace('4242', '9999'),
+        $validUp.Replace('octo/test', 'other/repo'),
+        ($cleanBase + '?extra=1'),
+        ($cleanBase + '/%2e%2e/assets'),
+        ('repos/octo/test/releases/4242/assets' + '{?name,label}'),
+        ('https://uploads.github.com' + '/repos/octo/test/releases/4242/assets{?evil}')
+    )
+    foreach ($badU in $badUps) {
+        Assert-Throws { Assert-ValidUploadUrl -UploadUrl $badU -Repo 'octo/test' -ReleaseId '4242' } 'upload_url' "非法 upload_url 校验：$badU"
+        Reset-PublishMock
+        $beforeBad = $script:MockGhTotalCalls
+        Assert-Throws { & $script:RealAssetUploadFn -UploadUrl $badU -Repo 'octo/test' -ReleaseId '4242' -Files @($spFile) } 'upload_url' "上传函数必须先拒绝非法 URL：$badU"
+        Assert-True ($script:MockGhTotalCalls -eq $beforeBad) '非法 upload_url 必须在调用任何 gh 接口前拒绝，令牌绝不外发'
+    }
 
     Reset-PublishMock
     $script:MockTagObjSha = $tagObjSha; $script:MockPeeledCommit = $A
@@ -381,9 +429,13 @@ try {
     [IO.File]::WriteAllText($stateFile, ($initState | ConvertTo-Json -Depth 20) + "`n", [Text.UTF8Encoding]::new($false))
     $savedPathEnv = $env:Path
     $savedFakeState = $env:FAKE_GH_STATE
+    $savedGhTok2 = $env:GH_TOKEN
+    $savedReqAuth = $env:FAKE_GH_REQUIRE_AUTH
     try {
         $env:Path = "$fakeBin;$env:Path"
         $env:FAKE_GH_STATE = $stateFile
+        $env:GH_TOKEN = ('dummy-cred-' + 'val-123')
+        $env:FAKE_GH_REQUIRE_AUTH = '1'
         $env:GITHUB_ACTIONS = 'true'
         $env:GITHUB_REF = 'refs/tags/v0.2.1'
         $env:GITHUB_REF_NAME = 'v0.2.1'
@@ -396,7 +448,7 @@ try {
         Assert-True (@($st1.releases).Count -eq 1 -and $st1.releases[0].draft -eq $false -and @($st1.releases[0].assets).Count -eq 2) 'CLI 首次后恰好 1 个已发布 Release 与 2 个资产'
         Assert-True ($st1.releases[0].body -match 'notes from fake gh') 'CLI 写入自动说明 body'
         $l1 = @($st1.log)
-        $seqIdx = @([Array]::IndexOf($l1, 'preflight-get'), [Array]::IndexOf($l1, 'list-releases'), [Array]::IndexOf($l1, 'gen-notes'), [Array]::IndexOf($l1, 'create-draft'), [Array]::IndexOf($l1, 'upload'), [Array]::IndexOf($l1, 'get-draft'), [Array]::IndexOf($l1, 'publish-patch'), [Array]::LastIndexOf($l1, 'get-final'))
+        $seqIdx = @([Array]::IndexOf($l1, 'preflight-get'), [Array]::IndexOf($l1, 'list-releases'), [Array]::IndexOf($l1, 'gen-notes'), [Array]::IndexOf($l1, 'create-draft'), [Array]::IndexOf($l1, 'upload-absolute'), [Array]::IndexOf($l1, 'get-draft'), [Array]::IndexOf($l1, 'publish-patch'), [Array]::LastIndexOf($l1, 'get-final'))
         for ($j = 0; $j -lt $seqIdx.Count; $j++) { Assert-True ($seqIdx[$j] -ge 0) "CLI 状态日志缺少事件（索引 $j）：$($l1 -join ',')" }
         for ($j = 1; $j -lt $seqIdx.Count; $j++) { Assert-True ($seqIdx[$j] -gt $seqIdx[$j - 1]) "CLI 状态事件顺序错：$($l1 -join ',')" }
 
@@ -405,8 +457,9 @@ try {
         $exit2 = $LASTEXITCODE
         Assert-True ($exit2 -eq 1 -and $cli2 -match '禁止覆盖') "重复发布必须退出 1 并提示禁止覆盖，实际 $exit2：$cli2"
         $st2 = Get-Content -LiteralPath $stateFile -Raw -Encoding utf8 | ConvertFrom-Json
-        $we1 = @($l1 | Where-Object { $_ -in @('create-draft', 'upload', 'publish-patch') }).Count
-        Assert-True (@($st2.releases).Count -eq 1 -and @($st2.log | Where-Object { $_ -in @('create-draft', 'upload', 'publish-patch') }).Count -eq $we1) '禁止覆盖时不得产生新的创建/上传/PATCH 调用'
+        Assert-True (-not ($l1 -contains 'upload')) '不得出现旧的相对路径 upload 事件'
+        $we1 = @($l1 | Where-Object { $_ -in @('create-draft', 'upload-absolute', 'publish-patch') }).Count
+        Assert-True (@($st2.releases).Count -eq 1 -and @($st2.log | Where-Object { $_ -in @('create-draft', 'upload-absolute', 'publish-patch') }).Count -eq $we1) '禁止覆盖时不得产生新的创建/上传/PATCH 调用'
 
         # 版本不符标签：在调用任何 gh API 之前失败退出 1
         $env:GITHUB_REF = 'refs/tags/v0.2.8'; $env:GITHUB_REF_NAME = 'v0.2.8'
@@ -437,6 +490,8 @@ try {
     } finally {
         $env:Path = $savedPathEnv
         if ($null -eq $savedFakeState) { Remove-Item Env:FAKE_GH_STATE -ErrorAction SilentlyContinue } else { $env:FAKE_GH_STATE = $savedFakeState }
+        if ($null -eq $savedGhTok2) { Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue } else { $env:GH_TOKEN = $savedGhTok2 }
+        if ($null -eq $savedReqAuth) { Remove-Item Env:FAKE_GH_REQUIRE_AUTH -ErrorAction SilentlyContinue } else { $env:FAKE_GH_REQUIRE_AUTH = $savedReqAuth }
     }
 
     Write-Host 'PASS publish-release.test.ps1'

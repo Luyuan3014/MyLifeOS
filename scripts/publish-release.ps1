@@ -59,15 +59,39 @@ function Invoke-GhApiJsonBody([string]$Method, [string]$Path, $Payload) {
     }
 }
 
-function Invoke-ReleaseAssetUpload([string]$Repo, [string]$ReleaseId, [string[]]$Files) {
-    if ($ReleaseId -notmatch '^[0-9]+$') { throw "ReleaseId 必须是数字 ID：$ReleaseId" }
+function Assert-ValidUploadUrl([string]$UploadUrl, [string]$Repo, [string]$ReleaseId) {
+    if (-not $Repo -or $Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw "Repo 格式非法：$Repo" }
+    if (-not $ReleaseId -or $ReleaseId -notmatch '^[0-9]+$') { throw "ReleaseId 必须是数字 ID：$ReleaseId" }
+    if (-not $UploadUrl -or $UploadUrl -match '[\s\x00-\x1f]') { throw "upload_url 为空或含空白/控制字符，拒绝上传。" }
+
+    $base = $UploadUrl
+    if ($base.EndsWith('{?name,label}', [StringComparison]::Ordinal)) {
+        $base = $base.Substring(0, $base.Length - '{?name,label}'.Length)
+    } elseif ($base.Contains('{') -or $base.Contains('}')) {
+        throw "upload_url 含非预期 URI 模板，拒绝携带凭据访问：$UploadUrl"
+    }
+    $expectedBase = 'https://uploads.github.com' + '/repos/' + $Repo + '/releases/' + $ReleaseId + '/assets'
+    if (-not ($base -ieq $expectedBase)) {
+        throw "upload_url 与当前仓库 $Repo 及草稿 ID $ReleaseId 的精确上传地址不符（仅允许 https uploads.github.com 标准路径）：$UploadUrl"
+    }
+    $uri = $null
+    if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri)) { throw "upload_url 不是合法绝对 URL，拒绝上传：$UploadUrl" }
+    if ($uri.Scheme -cne 'https' -or -not ($uri.Host -ieq 'uploads.github.com') -or -not $uri.IsDefaultPort -or $uri.Port -ne 443 -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) {
+        throw "upload_url 协议/主机/端口/凭据段复核失败，拒绝访问：$UploadUrl"
+    }
+    return $expectedBase
+}
+
+function Invoke-ReleaseAssetUpload([string]$UploadUrl, [string]$ReleaseId, [string[]]$Files, [string]$Repo) {
+    # 先一次性校验 upload_url 的协议、主机、仓库与草稿 ID，全部通过后才允许调用携带凭据的 gh 客户端。
+    $cleanBase = Assert-ValidUploadUrl -UploadUrl $UploadUrl -Repo $Repo -ReleaseId $ReleaseId
     foreach ($f in $Files) {
         if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "缺少待上传资产：$f" }
         $name = Split-Path -Leaf $f
         $ct = if ($name.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) { 'application/zip' } else { 'application/octet-stream' }
-        $urlPath = "repos/$Repo/releases/$ReleaseId/assets?name=$([Uri]::EscapeDataString($name))"
-        # 按已创建草稿的 ID 走 REST POST 新增资产：不依赖按 tag/GraphQL 查找草稿，同名时服务端返回 422 拒绝，绝不覆盖。
-        $asset = Invoke-GhApiJson -Method POST -Path $urlPath -InputFile $f -ContentType $ct
+        $target = $cleanBase + '?name=' + [Uri]::EscapeDataString($name)
+        # 凭据通过 GH_TOKEN 环境变量交给 gh transport（uploads.github.com 归一化为 github.com 后取 GH_TOKEN，跨主机重定向不附令牌），令牌不进命令行参数；POST 同名冲突由服务端 422 拒绝。
+        $asset = Invoke-GhApiJson -Method POST -Path $target -InputFile $f -ContentType $ct
         if (-not $asset -or -not $asset.id) { throw "上传资产响应缺少 id：$name" }
     }
 }
@@ -141,9 +165,10 @@ function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$Bun
         $draftId = $draft.id
         $visibilityState = if ($draft.draft -eq $true) { 'draft' } else { 'unknown' }
         if ($draft.draft -ne $true) { throw "创建响应 draft 标志异常（draft=$($draft.draft)），拒绝继续上传或发布。" }
-        Write-Host "已创建私有草稿 Release id=$draftId，开始按草稿 ID 上传已验证产物（POST 新增、不覆盖同名资产）。"
+        if (-not $draft.PSObject.Properties['upload_url'] -or -not $draft.upload_url) { throw '创建草稿响应缺少 upload_url，拒绝上传。' }
+        Write-Host "已创建私有草稿 Release id=$draftId，开始按已校验 upload_url 上传已验证产物（二进制 POST，不覆盖同名资产）。"
 
-        Invoke-ReleaseAssetUpload -Repo $Repo -ReleaseId ([string]$draftId) -Files @($zipPath, $sumsPath)
+        Invoke-ReleaseAssetUpload -UploadUrl ([string]$draft.upload_url) -ReleaseId ([string]$draftId) -Repo $Repo -Files @($zipPath, $sumsPath)
 
         $cur = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/$draftId"
         $visibilityState = if ($cur -and $cur.draft -eq $true) { 'draft' } else { 'unknown' }
