@@ -100,6 +100,22 @@ pwsh -File scripts/verify-bridge.ps1
 
 `blood test` 在仓库根目录运行（构建完成后可运行；覆盖档案核心、会话编排、并发发布、junction 与属性测试）。Blood 按并排方式安装且安装器未修改 `PATH`，直接执行 `blood test` 前需在当前 PowerShell 会话中把 Blood 与 LLVM 的 `bin` 目录加入 `PATH`（否则直接执行会找不到 `blood`；上面的 LLVM 路径是默认示例；实际安装位置不同时改成对应目录，或使用绝对路径调用 `& "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin\blood.exe" test --offline`，但链接仍需要会话内可找到 `clang`/`lld-link`）。`scripts/build.ps1` 会自动探测 LLVM 与 Blood，不修改全局设置。`scripts/verify-bridge.ps1` 是基于 PowerShell 7、Node 与 LLVM 的桥回归：以生产 EXE 配合临时模拟核心 DLL 检查 WebView2 桥与恶意消息、验证 `ui/bridge.ts` 的选档不确定态、并用真实核心 DLL 检查回包失败回滚与大快照响应；不修改 `dist`。测试只使用临时目录和虚构材料。
 
+### 本地与云端统一 CI 验收
+
+本地和 GitHub Actions 都直接执行同一个入口（不要把构建或测试拆成别的顺序重跑）：
+
+```powershell
+pwsh -NoProfile -File scripts/ci.ps1
+# 已由外部准备好工具链（例如已单独运行 setup-windows.ps1）时：
+pwsh -NoProfile -File scripts/ci.ps1 -SkipSetup
+```
+
+固定阶段顺序：`environment`（环境准备 + 离线 `verify` 冷启动探测）→ `ui-deps`（`npm ci --ignore-scripts`）→ `typecheck`（独立 `tsc --noEmit`）→ `build`（`scripts/build.ps1 -SkipUiInstall -SkipBloodChecks`：前端构建一次、原生库与 EXE/DLL 发布构建、PE 版本与发布清单校验）→ `core-tests`（`blood check --offline` 与 `blood test --offline` 各一次）→ `bridge-tests`（真实 WebView2 桥回归一次）→ `self-tests`（脚本失败路径自检，不重复构建或核心测试）→ `package`（便携 ZIP 打包与双层哈希/清单校验）。因此 `npm ci`、前端构建、`blood check`/`blood test` 与桥回归在一次完整运行中各执行一次、不重复也不漏跑。
+
+- 报告与日志：默认写入已被 Git 忽略的 `artifacts/`（可用 `-ArtifactDir` 指定），其中 `ci-report.json` 含总体 `passed`、失败阶段名、各阶段 `status`（`passed`/`failed`/`skipped`）/耗时/日志路径/错误摘要，以及 GitHub 运行元数据（不收集令牌或环境变量全量）。任一步失败即停止后续阶段（标为 `skipped`），`ci.ps1` 以退出码 `1` 结束并保证已写出分阶段 JSON 报告；全部通过退出 `0`。
+- 可选参数：`-PkgCacheDir` 指定 Blood 包缓存；`-StageFilter` 仅供本地聚焦排障某阶段，云端验收始终不传。完整运行请保证 `dist` 未被正在运行的实例占用（构建会重建 `dist`）。
+- 便携测试包与第三方许可：`package-release.ps1` 生成 `MyLifeOS-v<版本>-windows-x64.zip` 与 `SHA256SUMS.txt`（`<64位小写SHA-256>  <文件名>`）。解压后程序根目录直接包含完整 `dist`（含 `manifest.json` 与 `档案格式.md`）以及根目录的 `THIRD_PARTY_NOTICES.md` 和 `licenses/`（React/React DOM/scheduler/Tailwind MIT、Lucide ISC、Jura/Geist Mono 字体 OFL、Blood 的 LICENSE/THIRD-PARTY-NOTICES/UNICODE-LICENSE 与 WebView2 SDK 静态库许可）。打包先在临时目录生成并完整验证（ZIP 外层 SHA-256、ZIP 条目安全与精确清单、解压后 `manifest.json` 版本及逐文件大小与 SHA-256），全部通过才复制到目标目录，失败不会留下残缺 ZIP。可用 `pwsh -File scripts/package-release.ps1 -VerifyOnly -ZipPath <zip> -Sha256SumsPath <sums>` 独立复核。
+
 ## 开始使用
 
 1. 启动 `dist\MyLifeOS.exe`。

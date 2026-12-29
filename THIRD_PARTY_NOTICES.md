@@ -2,7 +2,7 @@
 
 ## 构建依赖
 
-Windows 桌面入口由纯 Blood 业务核心、C WebView2 宿主与系统 WebView2 Runtime 组成；构建使用 Blood 0.0.26、LLVM 工具链与 WebView2 SDK。前端使用 React、React DOM、Lucide、Tailwind CSS、esbuild，以及 Fontsource 提供的 Jura 与 Geist Mono 字体。源码仓库不分发这些依赖的安装目录或编译产物。分发构建版本时，还需一并保留所打包依赖的许可文件，包括字体的 OFL 声明。
+Windows 桌面入口由纯 Blood 业务核心、C WebView2 宿主与系统 WebView2 Runtime 组成；构建使用 Blood 0.0.26、LLVM 工具链与 WebView2 SDK。前端使用 React、React DOM、Lucide、Tailwind CSS、esbuild，以及 Fontsource 提供的 Jura 与 Geist Mono 字体。源码仓库不分发这些依赖的安装目录或编译产物。便携分发 ZIP（`MyLifeOS-vX.Y.Z-windows-x64.zip`）在程序根目录保留本文件，并在 `licenses/` 内附带打包所涉及的第三方许可全文：React/React DOM/scheduler/Tailwind（MIT）、Lucide（ISC）、Jura 与 Geist Mono 字体（OFL-1.1）、Blood 运行时（`LICENSE`、`THIRD-PARTY-NOTICES.md`、`UNICODE-LICENSE.txt`）以及 WebView2 静态加载库（`LICENSE.txt`）。
 
 ## LifeOS · Pulse
 
