@@ -1,0 +1,758 @@
+namespace mylifeos.core
+
+pub shareable service PublishNoReplace {
+    fn publish(dir: str, leaf: str, text: str) -> i32;
+}
+
+pub const GUIDE: str = "档案格式.md"
+pub const KINDS: [str; 7] = ["经历", "人物", "项目", "求职", "判断", "目标", "决策"]
+pub const STATES: [str; 3] = ["待确认", "已确认", "已撤回"]
+pub const MAX_RECORDS: u64 = 10000u64
+
+@derive(Eq)
+pub enum ArchiveErrorKind {
+    NotFound,
+    Conflict,
+    Invalid,
+    Io,
+}
+
+@derive(Eq)
+pub struct ArchiveError {
+    pub kind: ArchiveErrorKind,
+    pub message: str,
+}
+
+impl std.Show for ArchiveError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+pub fn ArchiveError.message(e: ArchiveError) -> str {
+    e.message.clone()
+}
+
+priv fn invalid(message: str) -> ArchiveError {
+    ArchiveError { kind: ArchiveErrorKind.Invalid, message: message.clone() }
+}
+
+priv fn ensure_record_capacity(count: u64) fails { ArchiveError } {
+    if count >= MAX_RECORDS {
+        fail invalid("档案记录数量已达上限（10000 条），请先整理或新建档案。")
+    }
+}
+
+pub fn join_path(base: str, child: str) -> str {
+    std.path.join_in(std.path.PathFlavor.Windows, base, child)
+}
+
+priv fn file_name_of(path: str) -> str {
+    std.path.file_name_in(std.path.PathFlavor.Windows, path) ?? path.clone()
+}
+
+@derive(Eq)
+pub struct Record {
+    pub uid: str,
+    pub version: u64,
+    pub kind: str,
+    pub created: str,
+    pub when: str,
+    pub state: str,
+    pub links: Vec<str>,
+    pub body: str,
+}
+
+pub fn Record.key(r: Record) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(r.uid)
+    out.push_byte('.')
+    out.push_u64(r.version)
+    out.to_str() ?? ""
+}
+
+pub fn Record.markdown(r: Record) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# ")
+    out.push_str(r.kind)
+    out.push_str("\n\n- 记录时间：")
+    out.push_str(r.created)
+    out.push_str("\n- 发生时间：")
+    out.push_str(r.when)
+    out.push_str("\n- 判断状态：")
+    out.push_str(r.state)
+    out.push_str("\n- 关联：")
+    let first = true
+    for key in r.links {
+        if !first { out.push_byte(' ') }
+        first = false
+        out.push_byte('[')
+        out.push_str(key)
+        out.push_str("](")
+        out.push_str(key)
+        out.push_str(".md)")
+    }
+    out.push_str("\n\n---\n")
+    out.push_str(r.body)
+    out.to_str() ?? ""
+}
+
+priv enum RecordFilename {
+    NotMatch,
+    Valid { uid: str, version: u64 },
+    Overflow,
+}
+
+priv fn classify_record_filename(name: str) -> RecordFilename {
+    let n = name.len()
+    if n < 21u64 || !name.ends_with(".md") { return RecordFilename.NotMatch }
+    if name.byte(16u64) != '.' || name.byte(n - 3u64) != '.' || name.byte(n - 2u64) != 'm' || name.byte(n - 1u64) != 'd' {
+        return RecordFilename.NotMatch
+    }
+    let i = 0u64
+    while i < 16u64 {
+        let b = name.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return RecordFilename.NotMatch }
+        i += 1u64
+    }
+    let first = name.byte(17u64)
+    if first < '1' || first > '9' { return RecordFilename.NotMatch }
+    let version: u64 = 0u64
+    let overflow = false
+    let j = 17u64
+    while j < n - 3u64 {
+        let b = name.byte(j)
+        if b < '0' || b > '9' { return RecordFilename.NotMatch }
+        let d = (b - '0').to_u64()
+        if !overflow {
+            if version > (std.u64.MAX - d) / 10u64 {
+                overflow = true
+            } else {
+                version = version * 10u64 + d
+            }
+        }
+        j += 1u64
+    }
+    if overflow { return RecordFilename.Overflow }
+    if version == 0u64 { return RecordFilename.NotMatch }
+    RecordFilename.Valid { uid: name[0..16u64].clone(), version }
+}
+
+pub fn parse_record_filename(name: str) -> Option<(str, u64)> {
+    match classify_record_filename(name) {
+        RecordFilename.Valid { uid, version } => .Some((uid, version)),
+        _ => .None,
+    }
+}
+
+pub fn normalize_newlines(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 13u8 {
+            out.push_byte(10u8)
+            if i + 1u64 < s.len() && s.byte(i + 1u64) == 10u8 {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn after_first_colon(line: str) -> str {
+    let at = line.find("：") ?? u64.MAX
+    if at == u64.MAX { return "" }
+    line[at + 3u64..].clone()
+}
+
+priv fn is_python_whitespace(c: std.text.Char) -> bool {
+    std.text.is_whitespace(c) || (c >= 28u32 && c <= 31u32)
+}
+
+priv fn unicode_trim(s: str) -> str {
+    let start = 0u64
+    while start < s.len() {
+        let d = std.text.decode_char(s, start)
+        if !is_python_whitespace(d.c) { break }
+        start += d.len
+    }
+    let end = s.len()
+    while end > start {
+        let prev = std.text.char_start_before(s, end)
+        let d = std.text.decode_char(s, prev)
+        if !is_python_whitespace(d.c) { break }
+        end = prev
+    }
+    s[start..end].clone()
+}
+
+priv fn is_link_key(key: str) -> bool {
+    let n = key.len()
+    if n < 18u64 || key.byte(16u64) != '.' { return false }
+    let i = 0u64
+    while i < 16u64 {
+        let b = key.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+        i += 1u64
+    }
+    let j = 17u64
+    while j < n {
+        let b = key.byte(j)
+        if b < '0' || b > '9' { return false }
+        j += 1u64
+    }
+    true
+}
+
+priv fn parse_link_keys(refs: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = refs.len()
+    let i = 0u64
+    while i < n {
+        if refs.byte(i) == '[' {
+            let start = i + 1u64
+            let j = start
+            while j < n && refs.byte(j) != ']' { j += 1u64 }
+            if j < n {
+                let candidate = refs[start..j]
+                if is_link_key(candidate) { out.push(candidate.clone()) }
+                i = j + 1u64
+            } else {
+                i += 1u64
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    out
+}
+
+pub fn find_record_index(records: Vec<Record>, key: str) -> Option<u64> {
+    for i in 0..records.len() {
+        if records[i].key() == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn kind_valid(kind: str) -> bool {
+    for item in KINDS {
+        if item == kind { return true }
+    }
+    false
+}
+
+priv fn state_valid(state: str) -> bool {
+    for item in STATES {
+        if item == state { return true }
+    }
+    false
+}
+
+pub fn Record.read(path: str, uid: str, version: u64) -> Record needs { std.sys.Fs } fails { ArchiveError } {
+    let text = read_markdown(path)?
+    let sep = "\n\n---\n"
+    let at = text.find(sep) ?? u64.MAX
+    if at == u64.MAX { fail invalid("${file_name_of(path)} 格式有误，请核对原件。") }
+    let header = text[0..at].clone()
+    let body = text[at + sep.len()..].clone()
+    let fields = header.split("\n")
+    if fields.len() != 6u64 { fail invalid("${file_name_of(path)} 格式有误，请核对原件。") }
+    let first = fields[0]
+    if first.len() < 2u64 || !first.starts_with("# ") {
+        fail invalid("${file_name_of(path)} 格式有误，请核对原件。")
+    }
+    let record = Record {
+        uid: uid.clone(),
+        version,
+        kind: first[2..].clone(),
+        created: after_first_colon(fields[2]),
+        when: after_first_colon(fields[3]),
+        state: after_first_colon(fields[4]),
+        links: parse_link_keys(after_first_colon(fields[5])),
+        body,
+    }
+    if record.markdown() != text {
+        fail invalid("${file_name_of(path)} 格式有误，请核对原件。")
+    }
+    record
+}
+
+pub fn Record.validate(r: Record, records: Vec<Record>) fails { ArchiveError } {
+    if !kind_valid(r.kind) || unicode_trim(r.body).len() == 0u64 {
+        fail invalid("请选择有效类型并填写正文。")
+    }
+    if r.when.contains("\n") || r.when.contains("\r") {
+        fail invalid("发生时间只允许一行。")
+    }
+    for key in r.links {
+        let idx = match find_record_index(records, key) {
+            .Some(i) => i,
+            .None => fail invalid("${r.key()} 引用了不存在的记录或自身。"),
+        }
+        if records[idx].uid == r.uid {
+            fail invalid("${r.key()} 引用了不存在的记录或自身。")
+        }
+    }
+    if r.kind == "判断" {
+        let has_experience = false
+        for key in r.links {
+            let idx = find_record_index(records, key) ?? u64.MAX
+            if idx != u64.MAX && records[idx].kind == "经历" {
+                has_experience = true
+            }
+        }
+        if !state_valid(r.state) || !has_experience {
+            fail invalid("判断需要确认状态和至少一条经历作为依据。")
+        }
+    } else if r.state.len() > 0u64 {
+        fail invalid("只有判断需要确认状态。")
+    }
+}
+
+priv fn map_io(kind: std.sys.IoKind, context: str) -> ArchiveError {
+    match kind {
+        std.sys.IoKind.NotFound => ArchiveError { kind: ArchiveErrorKind.NotFound, message: context.clone() },
+        std.sys.IoKind.Exists => ArchiveError { kind: ArchiveErrorKind.Conflict, message: "目标版本已存在，无法覆盖。" },
+        _ => ArchiveError { kind: ArchiveErrorKind.Io, message: "${context}（${kind.message()}）" },
+    }
+}
+
+pub fn read_markdown(path: str) -> str needs { std.sys.Fs } fails { ArchiveError } {
+    let name = file_name_of(path)
+    if path.len() == 0u64 || path.ends_with("/") || path.ends_with("\\") {
+        fail invalid("拒绝读取链接或非普通文件 ${name}")
+    }
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案文件失败。"),
+    }
+    if !(st.kind is std.sys.FileKind.File) || st.nlink != 1u64 {
+        fail invalid("拒绝读取链接或非普通文件 ${name}")
+    }
+    if st.mode != 0u16 {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, 268435456u64) catch {
+            std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案文件失败。"),
+        }
+        return data.to_str() catch {
+            std.Malformed { .. } => fail invalid("${name} 格式有误，请核对原件。"),
+        }
+    }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案文件失败。"),
+        std.Malformed { .. } => fail invalid("${name} 格式有误，请核对原件。"),
+    }
+}
+
+priv fn trim_compare_path(p: str) -> str {
+    let normalized = std.path.normalize_in(std.path.PathFlavor.Windows, p).replace("/", "\\")
+    let out = if normalized.starts_with("\\\\?\\") { normalized[4u64..].clone() } else { normalized }
+    while out.len() > 3u64 && out.ends_with("\\") {
+        out = out[0..out.len() - 1u64].clone()
+    }
+    std.text.lower(out)
+}
+
+priv fn with_trailing_sep(p: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(p)
+    if !p.ends_with("\\") { out.push_byte('\\') }
+    out.to_str() ?? p.clone()
+}
+
+pub fn paths_same(a: str, b: str) -> bool {
+    trim_compare_path(a) == trim_compare_path(b)
+}
+
+pub fn paths_overlap(a: str, b: str) -> bool {
+    let x = trim_compare_path(a)
+    let y = trim_compare_path(b)
+    if x == y { return true }
+    let xp = with_trailing_sep(x)
+    let yp = with_trailing_sep(y)
+    y.starts_with(xp) || x.starts_with(yp)
+}
+
+priv fn has_git_ancestor(dir: str) -> bool needs { std.sys.Fs } fails { ArchiveError } {
+    let start = std.path.normalize_in(std.path.PathFlavor.Windows, dir)
+    loop (cur: str = start) {
+        let git_path = join_path(cur, ".git")
+        let exists = std.sys.Fs.exists(git_path) catch {
+            std.sys.IoError { kind, .. } => fail map_io(kind, "检查档案路径失败。"),
+        }
+        if exists { return true }
+        let parent = std.path.parent_in(std.path.PathFlavor.Windows, cur) ?? ""
+        if parent.len() == 0u64 || parent == cur { break false }
+        continue(parent)
+    }
+}
+
+pub fn check_root(path: str, app_root: str) -> str needs { std.sys.Fs } fails { ArchiveError } {
+    if path.len() == 0u64 {
+        fail invalid("请选择已有的档案文件夹。")
+    }
+    let root = std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "档案路径不存在。"),
+    }
+    let st = std.sys.Fs.stat(root) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "档案路径不存在。"),
+    }
+    if !(st.kind is std.sys.FileKind.Dir) {
+        fail invalid("档案路径必须是文件夹。")
+    }
+    let app = std.sys.Fs.resolve(app_root) catch {
+        std.sys.IoError { .. } => std.path.normalize_in(std.path.PathFlavor.Windows, app_root),
+    }
+    let selected = if std.path.is_abs_in(std.path.PathFlavor.Windows, path) {
+        std.path.normalize_in(std.path.PathFlavor.Windows, path)
+    } else {
+        root.clone()
+    }
+    for candidate in [selected, root.clone()] {
+        if paths_overlap(candidate, app) {
+            fail invalid("档案与软件目录不能相同或互相包含。")
+        }
+        if has_git_ancestor(candidate)? {
+            fail invalid("请选择 Git 仓库之外的档案目录。")
+        }
+    }
+    root
+}
+
+priv fn hex_lower(bytes: [u8]) -> str {
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for b in bytes {
+        out.push_byte(hex.byte((b >> 4u8).to_u64()))
+        out.push_byte(hex.byte((b & 15u8).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+}
+
+priv fn join_mem_path(dir: str, leaf: str) -> str {
+    if dir.ends_with("/") || dir.ends_with("\\") { return "${dir}${leaf}" }
+    if dir.contains("\\") { return "${dir}\\${leaf}" }
+    "${dir}/${leaf}"
+}
+
+pub layer MemPublish: PublishNoReplace needs { std.sys.Fs, std.sys.Random } {
+    fn publish(dir: str, leaf: str, text: str) -> i32 {
+        let target = join_mem_path(dir, leaf)
+        let target_exists = std.sys.Fs.exists(target) catch {
+            std.sys.IoError { .. } => return 5,
+        }
+        if target_exists { return 80 }
+        let rand = std.sys.Random.bytes(8u64) catch {
+            std.os.Errno { .. } => return 5,
+        }
+        let tmp_name = std.bytes.Bytes.new()
+        tmp_name.push_byte('.')
+        tmp_name.push_str(leaf)
+        tmp_name.push_str(".tmp-")
+        tmp_name.push_str(hex_lower(rand))
+        let tmp = join_mem_path(dir, tmp_name.to_str() ?? "")
+        let wrote = try std.sys.Fs.write(tmp, std.bytes.of_str(text))
+        if wrote.is_err() {
+            remove_quiet(tmp)
+            return 5
+        }
+        let already = std.sys.Fs.exists(target) catch {
+            std.sys.IoError { .. } => {
+                remove_quiet(tmp)
+                return 5
+            },
+        }
+        if already {
+            remove_quiet(tmp)
+            return 80
+        }
+        let renamed = try std.sys.Fs.rename(tmp, target)
+        if renamed.is_err() {
+            remove_quiet(tmp)
+            return 5
+        }
+        0
+    }
+}
+
+pub fn publish(path: str, text: str) needs { PublishNoReplace } fails { ArchiveError } {
+    let parent = std.path.parent_in(std.path.PathFlavor.Windows, path) ?? ""
+    let leaf = std.path.file_name_in(std.path.PathFlavor.Windows, path) ?? ""
+    if parent.len() == 0u64 || leaf.len() == 0u64 {
+        fail invalid("目标路径无效。")
+    }
+    let rc = PublishNoReplace.publish(parent, leaf, text)
+    if rc == 0 { return }
+    if rc == 80 || rc == 183 {
+        fail ArchiveError { kind: ArchiveErrorKind.Conflict, message: "目标版本已存在，无法覆盖。" }
+    }
+    fail ArchiveError { kind: ArchiveErrorKind.Io, message: "发布档案失败。（错误码 ${rc}）" }
+}
+
+pub fn now_local_iso() -> str needs { std.sys.Clock } fails { ArchiveError } {
+    let ts = std.sys.Clock.wall()
+    let offset = std.sys.Clock.zone_offset(ts) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "读取本地时间失败。"),
+    }
+    let dt = std.time.at_offset(ts, offset)
+    let out = std.bytes.Bytes.new()
+    out.push_str(std.time.format_date(dt.date))
+    out.push_byte('T')
+    out.push_str(std.time.format_time(dt.time))
+    if offset >= 0i64 { out.push_byte('+') } else { out.push_byte('-') }
+    let abs = if offset >= 0i64 { offset } else { -offset }
+    let hours = abs / 3600i64
+    let minutes = (abs % 3600i64) / 60i64
+    let seconds = abs % 60i64
+    out.push_byte(48u8 + ((hours / 10i64) % 10i64).to_u8())
+    out.push_byte(48u8 + (hours % 10i64).to_u8())
+    out.push_byte(':')
+    out.push_byte(48u8 + ((minutes / 10i64) % 10i64).to_u8())
+    out.push_byte(48u8 + (minutes % 10i64).to_u8())
+    if seconds != 0i64 {
+        out.push_byte(':')
+        out.push_byte(48u8 + ((seconds / 10i64) % 10i64).to_u8())
+        out.push_byte(48u8 + (seconds % 10i64).to_u8())
+    }
+    out.to_str() ?? ""
+}
+
+priv fn clone_strings(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+priv fn record_filename(r: Record) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(r.uid)
+    out.push_byte('.')
+    out.push_u64(r.version)
+    out.push_str(".md")
+    out.to_str() ?? ""
+}
+
+pub fn latest_index(latest: Vec<Record>, uid: str) -> Option<u64> {
+    for i in 0..latest.len() {
+        if latest[i].uid == uid { return .Some(i) }
+    }
+    .None
+}
+
+pub struct Archive {
+    pub root: str,
+    pub app_root: str,
+    pub root_id: Option<std.sys.FileId>,
+    pub records: Vec<Record>,
+    pub latest: Vec<Record>,
+}
+
+priv fn dir_identity(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } fails { ArchiveError } {
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案目录失败。"),
+    }
+    st.file_id()
+}
+
+pub fn Archive.open(
+    path: str,
+    app_root: str,
+    initialize: bool,
+) -> Archive needs { std.sys.Fs, std.sys.Random, PublishNoReplace } fails { ArchiveError } {
+    let root = check_root(path, app_root)?
+    let guide = join_path(root, GUIDE)
+    let entries = std.sys.Fs.list(root) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案目录失败。"),
+    }
+    let empty = entries.len() == 0u64
+    if initialize && empty {
+        let template = std.sys.Fs.read_text(join_path(app_root, GUIDE)) catch {
+            std.sys.IoError { kind, .. } => fail map_io(kind, "未找到档案格式说明。"),
+            std.Malformed { .. } => fail invalid("档案格式说明不是有效 UTF-8。"),
+        }
+        let template = normalize_newlines(template)
+        if !template.starts_with("# MyLifeOS 档案 · 第 1 版\n") {
+            fail invalid("档案格式说明无效，请核对软件目录中的档案格式.md。")
+        }
+        publish(guide, template)?
+    }
+    let root_id = dir_identity(root)?
+    let archive = Archive { root, app_root: app_root.clone(), root_id, records: [], latest: [] }
+    archive.reload()?
+    archive
+}
+
+pub fn Archive.reload(mut a: Archive) needs { std.sys.Fs } fails { ArchiveError } {
+    let resolved = check_root(a.root, a.app_root) catch {
+        ArchiveError { kind: ArchiveErrorKind.NotFound, .. } => fail ArchiveError {
+            kind: ArchiveErrorKind.NotFound,
+            message: "档案目录不存在或已改变，请重新打开。",
+        },
+        e => fail e,
+    }
+    if !paths_same(resolved, a.root) {
+        fail invalid("档案目录已改变，请重新打开。")
+    }
+    let current_id = dir_identity(a.root)?
+    if a.root_id is .Some(expected) {
+        if current_id is .Some(actual) && actual != expected {
+            fail invalid("档案目录已改变，请重新打开。")
+        }
+    }
+    let guide = join_path(a.root, GUIDE)
+    let guide_exists = std.sys.Fs.exists(guide) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案目录失败。"),
+    }
+    if !guide_exists {
+        fail invalid("未找到兼容的档案说明。请选择已有档案或空文件夹。")
+    }
+    let guide_text = read_markdown(guide)?
+    if !guide_text.starts_with("# MyLifeOS 档案 · 第 1 版\n") {
+        fail invalid("未找到兼容的档案说明。请选择已有档案或空文件夹。")
+    }
+    let entries = std.sys.Fs.list(a.root) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案目录失败。"),
+    }
+    let names: Vec<str> = []
+    for entry in entries { names.push(entry.name.clone()) }
+    names.sort()
+    let records: Vec<Record> = []
+    let latest: Vec<Record> = []
+    for name in names {
+        match classify_record_filename(name.clone()) {
+            RecordFilename.Valid { uid, version } => {
+                let record = Record.read(join_path(a.root, name), uid, version)?
+                let normalized_body = normalize_newlines(record.body.clone())
+                record.body = normalized_body
+                records.push(record.clone())
+                let found = false
+                for i in 0..latest.len() {
+                    if latest[i].uid == record.uid {
+                        if record.version > latest[i].version { latest[i] = record.clone() }
+                        found = true
+                        break
+                    }
+                }
+                if !found { latest.push(record.clone()) }
+            },
+            RecordFilename.Overflow => fail invalid("${name} 格式有误，版本号超出支持范围。"),
+            RecordFilename.NotMatch => (),
+        }
+    }
+    for i in 0..records.len() {
+        records[i].validate(records)?
+    }
+    a.records = records
+    a.latest = latest
+}
+
+pub fn Archive.save(
+    mut a: Archive,
+    body: str,
+    kind: str,
+    when: str,
+    state: str,
+    links: Vec<str>,
+    previous: Option<Record>,
+) -> Record needs { std.sys.Fs, std.sys.Clock, std.sys.Random, PublishNoReplace } fails { ArchiveError } {
+    a.reload()?
+    ensure_record_capacity(a.records.len())?
+    let uid: str = ""
+    let version: u64 = 1u64
+    if previous is .Some(prev) {
+        let idx = latest_index(a.latest, prev.uid) ?? u64.MAX
+        if idx == u64.MAX || a.latest[idx] != prev || prev.kind != kind {
+            fail invalid("只能修订同类型的最新版本。请重新打开档案。")
+        }
+        if prev.version == std.u64.MAX {
+            fail invalid("版本号超出范围。")
+        }
+        uid = prev.uid.clone()
+        version = prev.version + 1u64
+    } else {
+        loop (attempt: u64 = 0u64) {
+            if attempt >= 16u64 {
+                fail invalid("无法生成唯一记录编号。")
+            }
+            let rand = std.sys.Random.bytes(8u64) catch {
+                std.os.Errno { .. } => fail ArchiveError { kind: ArchiveErrorKind.Io, message: "无法生成记录编号。" },
+            }
+            let candidate = hex_lower(rand)
+            let file_used = std.sys.Fs.exists(join_path(a.root, "${candidate}.1.md")) catch {
+                std.sys.IoError { kind, .. } => fail map_io(kind, "检查记录编号失败。"),
+            }
+            let used = file_used || latest_index(a.latest, candidate) is .Some(_)
+            if !used {
+                uid = candidate
+                version = 1u64
+                break
+            }
+            continue(attempt + 1u64)
+        }
+    }
+    let created = now_local_iso()?
+    let record = Record {
+        uid: uid.clone(),
+        version,
+        kind: kind.clone(),
+        created,
+        when: when.clone(),
+        state: state.clone(),
+        links: clone_strings(links),
+        body: body.clone(),
+    }
+    record.validate(a.records)?
+    publish(join_path(a.root, record_filename(record)), record.markdown())?
+    a.records.push(record.clone())
+    let found = false
+    for i in 0..a.latest.len() {
+        if a.latest[i].uid == record.uid {
+            a.latest[i] = record.clone()
+            found = true
+            break
+        }
+    }
+    if !found { a.latest.push(record.clone()) }
+    record
+}
+
+pub fn Archive.needs_review(a: Archive, record: Record) -> bool {
+    if record.kind != "判断" || record.state == "已撤回" { return false }
+    for key in record.links {
+        let idx = find_record_index(a.records, key) ?? u64.MAX
+        if idx != u64.MAX {
+            let linked = a.records[idx]
+            let li = latest_index(a.latest, linked.uid) ?? u64.MAX
+            if li != u64.MAX && a.latest[li].key() != key { return true }
+        }
+    }
+    false
+}
+
+pub fn Archive.search(a: Archive, query: str) -> Vec<Record> {
+    let needle = std.text.lower(unicode_trim(query))
+    let out: Vec<Record> = []
+    for r in a.latest {
+        let hay = std.bytes.Bytes.new()
+        hay.push_str(r.key())
+        hay.push_byte(' ')
+        hay.push_str(r.kind)
+        hay.push_byte(' ')
+        hay.push_str(r.when)
+        hay.push_byte(' ')
+        hay.push_str(r.body)
+        if std.text.lower(hay.to_str() ?? "").contains(needle) {
+            out.push(r.clone())
+        }
+    }
+    out.sort_by({ x, y => y.created.cmp(x.created) })
+    out
+}

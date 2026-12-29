@@ -1,0 +1,835 @@
+namespace mylifeos.core
+
+priv fn write_test_guide(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(join_path(dir, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n测试说明\n"))?
+}
+
+priv fn setup_dirs(tmp: std.r#test.TempDir) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let app = tmp.join("软件")?
+    std.sys.Fs.create_dir(app)?
+    write_test_guide(app)?
+    let data = tmp.join("独立档案")?
+    std.sys.Fs.create_dir(data)?
+    (app, data)
+}
+
+priv fn open_fails(path: str, app: str, initialize: bool, needle: str) -> bool needs { std.sys.Fs, std.sys.Random, PublishNoReplace } {
+    let result = try Archive.open(path, app, initialize)
+    match result {
+        .Ok(_) => false,
+        .Err(e) => e.message().contains(needle),
+    }
+}
+
+priv fn has_record(records: Vec<Record>, record: Record) -> bool {
+    for i in 0..records.len() {
+        if records[i].key() == record.key() && records[i] == record { return true }
+    }
+    false
+}
+
+priv fn copy_tree(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(dst)?
+    let entries = std.sys.Fs.list(src)?
+    for entry in entries {
+        let from = join_path(src, entry.name)
+        let to = join_path(dst, entry.name)
+        if entry.kind is std.sys.FileKind.Dir {
+            copy_tree(from, to)?
+        } else if entry.kind is std.sys.FileKind.File {
+            let _ = std.sys.Fs.copy_file(from, to)?
+        }
+    }
+}
+
+priv fn draw_body(mut t: std.Tape) -> str {
+    let n = t.uint_span(0u64, 8u64)
+    let out = std.bytes.Bytes.new()
+    for _i in 0..n {
+        let pick = t.uint_span(0u64, 8u64)
+        if pick == 0u64 { out.push_str("中文") }
+        else if pick == 1u64 { out.push_str("🌏") }
+        else if pick == 2u64 { out.push_str("\n") }
+        else if pick == 3u64 { out.push_str("\r\n") }
+        else if pick == 4u64 { out.push_str("\n\n---\n") }
+        else if pick == 5u64 { out.push_str("　") }
+        else if pick == 6u64 { out.push_str(" ") }
+        else if pick == 7u64 { out.push_str("Straße") }
+        else { out.push_str("虚构") }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn draw_when(mut t: std.Tape) -> str {
+    let n = t.uint_span(0u64, 5u64)
+    let out = std.bytes.Bytes.new()
+    for _i in 0..n {
+        let pick = t.uint_span(0u64, 5u64)
+        if pick == 0u64 { out.push_str("约 2025 年") }
+        else if pick == 1u64 { out.push_str("　") }
+        else if pick == 2u64 { out.push_str(" ") }
+        else if pick == 3u64 { out.push_str("片段") }
+        else if pick == 4u64 { out.push_str("去年") }
+        else { out.push_str("小学时") }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn copy_record(r: Record) -> Record {
+    let links: Vec<str> = []
+    for x in r.links { links.push(x.clone()) }
+    Record {
+        uid: r.uid.clone(),
+        version: r.version,
+        kind: r.kind.clone(),
+        created: r.created.clone(),
+        when: r.when.clone(),
+        state: r.state.clone(),
+        links,
+        body: r.body.clone(),
+    }
+}
+
+priv fn record_valid(r: Record, records: Vec<Record>) -> bool {
+    let result = try r.validate(records)
+    result.is_ok()
+}
+
+priv fn mem_roundtrip(r: Record) -> bool needs { std.sys.Fs } {
+    let path = "/mylifeos-prop.md"
+    let wrote = try std.sys.Fs.write(path, std.bytes.of_str(r.markdown()))
+    if wrote.is_err() { return false }
+    let parsed = try Record.read(path, r.uid.clone(), r.version)
+    match parsed {
+        .Ok(p) => p == r,
+        .Err(_) => false,
+    }
+}
+
+priv fn graph_roundtrip(mut t: std.Tape) -> bool needs { std.sys.Fs } {
+    let created = "2025-01-02T03:04:05+00:00"
+    let r0 = Record {
+        uid: "0000000000000000", version: 1u64, kind: "经历", created: created.clone(),
+        when: draw_when(mut t), state: "", links: [], body: "虚构${draw_body(mut t)}",
+    }
+    let kind1 = KINDS[t.uint_span(0u64, 6u64)].clone()
+    let links1: Vec<str> = []
+    if kind1 == "判断" || t.uint_span(0u64, 1u64) == 1u64 { links1.push(r0.key()) }
+    let state1 = if kind1 == "判断" { STATES[t.uint_span(0u64, 2u64)].clone() } else { "" }
+    let r1 = Record {
+        uid: "0000000000000001", version: 1u64, kind: kind1.clone(), created: created.clone(),
+        when: draw_when(mut t), state: state1, links: links1, body: "虚构${draw_body(mut t)}",
+    }
+    let kind2 = KINDS[t.uint_span(0u64, 6u64)].clone()
+    let links2: Vec<str> = []
+    if kind2 == "判断" {
+        links2.push(r0.key())
+        if t.uint_span(0u64, 1u64) == 1u64 { links2.push(r1.key()) }
+    } else if t.uint_span(0u64, 2u64) == 1u64 {
+        links2.push(r1.key())
+    }
+    let state2 = if kind2 == "判断" { STATES[t.uint_span(0u64, 2u64)].clone() } else { "" }
+    let r2 = Record {
+        uid: "0000000000000002", version: 1u64, kind: kind2.clone(), created: created.clone(),
+        when: draw_when(mut t), state: state2, links: links2, body: "虚构${draw_body(mut t)}",
+    }
+    let kind3 = KINDS[t.uint_span(0u64, 6u64)].clone()
+    let links3: Vec<str> = []
+    if kind3 == "判断" {
+        links3.push(r0.key())
+        if t.uint_span(0u64, 1u64) == 1u64 { links3.push(r2.key()) }
+    } else if t.uint_span(0u64, 2u64) == 1u64 {
+        links3.push(r2.key())
+    }
+    let state3 = if kind3 == "判断" { STATES[t.uint_span(0u64, 2u64)].clone() } else { "" }
+    let r3 = Record {
+        uid: "0000000000000003", version: 1u64, kind: kind3.clone(), created, when: draw_when(mut t),
+        state: state3, links: links3, body: "虚构${draw_body(mut t)}",
+    }
+    let records: Vec<Record> = []
+    records.push(r0.clone())
+    records.push(r1.clone())
+    records.push(r2.clone())
+    records.push(r3.clone())
+    let all = [r0.clone(), r1.clone(), r2.clone(), r3.clone()]
+    for i in 0..all.len() {
+        let rec = all[i].clone()
+        if !record_valid(rec.clone(), records) { return false }
+        if !mem_roundtrip(rec.clone()) { return false }
+        let bad = copy_record(rec.clone())
+        bad.kind = "未知".clone()
+        if record_valid(bad, records) { return false }
+        let blank = copy_record(rec.clone())
+        blank.body = "　".clone()
+        if record_valid(blank, records) { return false }
+        let multiline = copy_record(rec.clone())
+        multiline.when = "第一行\n${draw_when(mut t)}".clone()
+        if record_valid(multiline, records) { return false }
+        let cr = copy_record(rec.clone())
+        cr.when = "第一行\r${draw_when(mut t)}".clone()
+        if record_valid(cr, records) { return false }
+        let bad_link = copy_record(rec.clone())
+        bad_link.links = ["../../outside"].clone()
+        if record_valid(bad_link, records) { return false }
+        if rec.kind == "判断" {
+            let bad_state = copy_record(rec.clone())
+            bad_state.state = "未知".clone()
+            if record_valid(bad_state, records) { return false }
+            let no_evidence = copy_record(rec.clone())
+            no_evidence.links = []
+            if record_valid(no_evidence, records) { return false }
+            let self_link = copy_record(rec.clone())
+            self_link.links = [rec.key()]
+            if record_valid(self_link, records) { return false }
+        } else {
+            let bad_state = copy_record(rec.clone())
+            bad_state.state = "已确认".clone()
+            if record_valid(bad_state, records) { return false }
+        }
+    }
+    true
+}
+
+priv struct PublishJob {
+    dir: str
+    leaf: str
+    text: str
+}
+
+priv fn run_publish_job(job: PublishJob) -> i32 needs { PublishNoReplace } {
+    PublishNoReplace.publish(job.dir, job.leaf, job.text)
+}
+
+priv struct RevisionJob {
+    root: str
+    app_root: str
+    body: str
+    previous: Record
+}
+
+priv fn run_revision_job(job: RevisionJob) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, PublishNoReplace } {
+    let book = Archive.open(job.root, job.app_root, false) catch {
+        ArchiveError { .. } => return 2,
+    }
+    let saved = try book.save(job.body, "经历", "", "", [], .Some(job.previous.clone()))
+    match saved {
+        .Ok(_) => 0,
+        .Err(e) => if e.kind == ArchiveErrorKind.Conflict { 1 } else { 2 },
+    }
+}
+
+test "archive 打开保存并重载" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-archive")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let rec = book.save("虚构正文", "经历", "约 2025 年", "", [], .None)?
+        assert rec.version == 1u64
+        assert rec.uid.len() == 16u64
+        assert rec.created.len() == 25u64
+        let loaded = Archive.open(data, app, false)?
+        assert loaded.records.len() == 1u64
+        assert loaded.latest.len() == 1u64
+        assert loaded.records[0].body == "虚构正文"
+        assert loaded.search("虚构")[0].key() == rec.key()
+    }
+}
+
+test "边界：路径隔离、非空目录与移走档案目录" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-boundaries")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let inside = join_path(app, "子目录")
+        std.sys.Fs.create_dir(inside)?
+        let base = tmp.path()
+        let repo = tmp.join("另一仓库")?
+        std.sys.Fs.create_dir(repo)?
+        std.sys.Fs.create_dir(join_path(repo, ".git"))?
+        let worktree = tmp.join("工作树")?
+        std.sys.Fs.create_dir(worktree)?
+        std.sys.Fs.write(join_path(worktree, ".git"), std.bytes.of_str("gitdir: 虚构"))?
+        let nonexistent = tmp.join("不存在")?
+
+        assert open_fails(app, app, true, "不能相同或互相包含")
+        assert open_fails(inside, app, true, "不能相同或互相包含")
+        assert open_fails(base, app, true, "不能相同或互相包含")
+        assert open_fails(repo, app, true, "Git 仓库之外")
+        assert open_fails(worktree, app, true, "Git 仓库之外")
+        assert open_fails(nonexistent, app, true, "档案路径不存在")
+        assert open_fails("", app, true, "请选择已有的档案文件夹")
+        assert std.sys.Fs.list(inside)?.len() == 0u64
+        assert !std.sys.Fs.exists(join_path(repo, GUIDE))?
+
+        let other = tmp.join("非空")?
+        std.sys.Fs.create_dir(other)?
+        let existing = join_path(other, "已有文档")
+        std.sys.Fs.write(existing, std.bytes.of_str("保持原样"))?
+        assert open_fails(other, app, true, "未找到兼容的档案说明")
+        assert !std.sys.Fs.exists(join_path(other, GUIDE))?
+        assert std.sys.Fs.read_text(existing)? == "保持原样"
+
+        let hidden_other = tmp.join("隐藏非空")?
+        std.sys.Fs.create_dir(hidden_other)?
+        std.sys.Fs.write(join_path(hidden_other, ".隐藏文件"), std.bytes.of_str("隐藏"))?
+        assert open_fails(hidden_other, app, true, "未找到兼容的档案说明")
+        assert !std.sys.Fs.exists(join_path(hidden_other, GUIDE))?
+
+        let book = Archive.open(data, app, true)?
+        let _ = book.save("虚构正文", "经历", "", "", [], .None)?
+        let moved = tmp.join("已移走")?
+        std.sys.Fs.rename(data, moved)?
+        let result = try book.save("不可回退", "经历", "", "", [], .None)
+        assert result.is_err()
+        assert !std.sys.Fs.exists(data)?
+
+        let data2 = tmp.join("重建档案")?
+        std.sys.Fs.create_dir(data2)?
+        let book2 = Archive.open(data2, app, true)?
+        let _ = book2.save("原始记录", "经历", "", "", [], .None)?
+        let moved2 = tmp.join("原档案目录")?
+        std.sys.Fs.rename(data2, moved2)?
+        std.sys.Fs.create_dir(data2)?
+        write_test_guide(data2)?
+        let recreated = try book2.save("不应写入", "经历", "", "", [], .None)
+        assert recreated.is_err()
+        match recreated {
+            .Err(e) => assert e.message().contains("档案目录已改变"),
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Fs.list(data2)?.len() == 1u64
+    }
+}
+
+test "Windows junction 指向软件目录被拒绝" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-junction")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let empty_app = tmp.join("空软件")?
+        std.sys.Fs.create_dir(empty_app)?
+        let alias = tmp.join("aliasDir")?
+        std.r#test.make_dir_link(alias, empty_app)?
+        let result = try Archive.open(alias, empty_app, true)
+        assert result.is_err()
+        match result {
+            .Err(e) => assert e.message().contains("不能相同或互相包含"),
+            .Ok(_) => assert false,
+        }
+        assert !std.sys.Fs.exists(join_path(empty_app, GUIDE))?
+
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let _ = book.save("可重定向档案", "经历", "", "", [], .None)?
+        let moved = tmp.join("档案旧身")?
+        std.sys.Fs.rename(data, moved)?
+        let other = tmp.join("另一档案")?
+        std.sys.Fs.create_dir(other)?
+        write_test_guide(other)?
+        std.r#test.make_dir_link(data, other)?
+        let redirected = try book.save("不应写入", "经历", "", "", [], .None)
+        assert redirected.is_err()
+        match redirected {
+            .Err(e) => assert e.message().contains("档案目录已改变"),
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Fs.list(other)?.len() == 1u64
+    }
+}
+
+test "证据与修订：判断依据、旧窗口、复核与撤回" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-revisions")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let event = book.save("虚构的交付清单被两个组采用", "经历", "约 2025 年", "", [], .None)?
+        let person = book.save("虚构人物", "人物", "", "", [], .None)?
+        let bad_evidence = try book.save("依据不足", "判断", "", "已确认", [person.key()], .None)
+        assert bad_evidence.is_err()
+        match bad_evidence {
+            .Err(e) => assert e.message().contains("判断需要确认状态和至少一条经历作为依据"),
+            .Ok(_) => assert false,
+        }
+        let bad = try book.save("无依据", "判断", "", "已确认", [], .None)
+        assert bad.is_err()
+        match bad {
+            .Err(e) => assert e.message().contains("判断需要确认状态和至少一条经历作为依据"),
+            .Ok(_) => assert false,
+        }
+        let claim = book.save("擅长梳理流程", "判断", "", "已确认", [event.key()], .None)?
+        let second = Archive.open(data, app, false)?
+        let revised = book.save("实际只有一个组采用", "经历", "", "", [], .Some(event.clone()))?
+        let stale = try second.save("来自过期窗口的修改", "经历", "", "", [], .Some(event.clone()))
+        assert stale.is_err()
+        match stale {
+            .Err(e) => assert e.message().contains("只能修订同类型的最新版本"),
+            .Ok(_) => assert false,
+        }
+        let event_file = join_path(data, "${event.key()}.md")
+        let conflict = try publish(event_file, "不可覆盖")
+        assert conflict.is_err()
+        match conflict {
+            .Err(e) => assert e.kind == ArchiveErrorKind.Conflict && e.message().contains("无法覆盖"),
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Fs.read_text(event_file)? == event.markdown()
+        let copy = Archive.open(data, app, false)?
+        assert copy.records.len() == 4u64
+        assert copy.needs_review(claim)
+        let hits = copy.search("采用")
+        assert hits.len() == 1u64 && hits[0] == revised
+        let claim_body = claim.body.clone()
+        let withdrawn = copy.save(claim_body, "判断", "", "已撤回", [revised.key()], .Some(claim.clone()))?
+        assert !copy.needs_review(withdrawn)
+        assert std.sys.Fs.exists(event_file)?
+    }
+}
+
+test "便携复制：异地恢复保留原文附件与历史" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-portable")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let marker = "虚构标记-PORTABLE-7f3a9c"
+        let attachments = join_path(data, "附件")
+        std.sys.Fs.create_dir(attachments)?
+        std.sys.Fs.write(join_path(attachments, "笔记.txt"), std.bytes.of_str(marker))?
+        let person = book.save("代称甲", "人物", "", "", [], .None)?
+        let body = "小时候的片段 ${marker}\n\n---\n[笔记](附件/笔记.txt)\n"
+        let event = book.save(body, "经历", "小学时", "", [person.key()], .None)?
+        let hits = book.search(marker)
+        assert hits.len() == 1u64 && hits[0] == event
+        let app_entries = std.sys.Fs.list(app)?
+        for entry in app_entries {
+            assert !std.sys.Fs.read_text(join_path(app, entry.name))?.contains(marker)
+        }
+        let restored = tmp.join("异地恢复")?
+        copy_tree(data, restored)?
+        let moved_app = tmp.join("旧软件")?
+        let moved_data = tmp.join("旧档案")?
+        std.sys.Fs.rename(app, moved_app)?
+        std.sys.Fs.rename(data, moved_data)?
+        let new_app = tmp.join("新软件")?
+        std.sys.Fs.create_dir(new_app)?
+        let restored_book = Archive.open(restored, new_app, false)?
+        assert restored_book.records.len() == book.records.len()
+        for i in 0..book.records.len() {
+            assert has_record(restored_book.records, book.records[i])
+        }
+        let event_file = join_path(restored, "${event.key()}.md")
+        let raw = std.sys.Fs.read_text(event_file)?
+        assert raw.ends_with(body)
+        assert raw.contains("(${person.key()}.md)")
+        assert std.sys.Fs.read_text(join_path(join_path(restored, "附件"), "笔记.txt"))? == marker
+        assert std.sys.Fs.exists(join_path(restored, "${person.key()}.md"))?
+    }
+}
+
+test "坏输入绝不覆盖已有目标" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-bad-input")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let blank = try book.save("  ", "经历", "", "", [], .None)
+        assert blank.is_err()
+        match blank {
+            .Err(e) => assert e.message().contains("请选择有效类型并填写正文"),
+            .Ok(_) => assert false,
+        }
+        let unicode_blank = try book.save("　", "经历", "", "", [], .None)
+        assert unicode_blank.is_err()
+        let bad_link = try book.save("虚构", "经历", "", "", ["../../outside"], .None)
+        assert bad_link.is_err()
+        match bad_link {
+            .Err(e) => assert e.message().contains("引用了不存在的记录或自身"),
+            .Ok(_) => assert false,
+        }
+        let bad_when = try book.save("换行时间", "经历", "第一行\n第二行", "", [], .None)
+        assert bad_when.is_err()
+        match bad_when {
+            .Err(e) => assert e.message().contains("发生时间只允许一行"),
+            .Ok(_) => assert false,
+        }
+        let bad_cr = try book.save("回车时间", "经历", "第一行\r第二行", "", [], .None)
+        assert bad_cr.is_err()
+        let bad_state = try book.save("非判断状态", "经历", "", "已确认", [], .None)
+        assert bad_state.is_err()
+        match bad_state {
+            .Err(e) => assert e.message().contains("只有判断需要确认状态"),
+            .Ok(_) => assert false,
+        }
+        let record = book.save("旧数据", "经历", "", "", [], .None)?
+        assert book.search("　旧数据　").len() == 1u64
+        let file = join_path(data, "${record.key()}.md")
+        std.sys.Fs.write(file, std.bytes.of_str("损坏的标题"))?
+        let damaged = try book.save("新内容", "经历", "", "", [], .Some(record))
+        assert damaged.is_err()
+        match damaged {
+            .Err(e) => assert e.message().contains("格式有误"),
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Fs.read_text(file)? == "损坏的标题"
+        let entries = std.sys.Fs.list(data)?
+        assert entries.len() == 2u64
+        for entry in entries {
+            assert !entry.name.contains(".tmp-")
+        }
+    }
+}
+
+test "MemFs 发布分支等价无覆盖" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, MemPublish } {
+        let first = PublishNoReplace.publish("/", "target.md", "第一版\n")
+        assert first == 0
+        assert std.sys.Fs.read_text("/target.md")? == "第一版\n"
+        let second = PublishNoReplace.publish("/", "target.md", "第二版\n")
+        assert second == 80
+        assert std.sys.Fs.read_text("/target.md")? == "第一版\n"
+        assert std.sys.Fs.list("/")?.len() == 1u64
+    }
+}
+
+test "32 个并发写者争同一目标仅一个成功" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-race-publish")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let jobs: Vec<PublishJob> = []
+        for i in 0..32u64 {
+            jobs.push(PublishJob { dir: dir.clone(), leaf: "race-target.md", text: "writer-${i}\n" })
+        }
+        let results = std.tasks.par_map(jobs, run_publish_job)
+        let success = 0u64
+        let conflict = 0u64
+        let other = 0u64
+        let winner = u64.MAX
+        for i in 0..results.len() {
+            let rc = results[i]
+            if rc == 0 {
+                success += 1u64
+                winner = i
+            } else if rc == 80 || rc == 183 {
+                conflict += 1u64
+            } else {
+                other += 1u64
+            }
+        }
+        assert success == 1u64
+        assert conflict == 31u64
+        assert other == 0u64
+        assert winner < 32u64
+        let target = tmp.join("race-target.md")?
+        assert std.sys.Fs.read_text(target)? == "writer-${winner}\n"
+        let entries = std.sys.Fs.list(dir)?
+        assert entries.len() == 1u64
+        for entry in entries { assert !entry.name.contains(".tmp-") }
+    }
+}
+
+test "独立 Archive 实例并发修订仅一个成功且旧版不变" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-race-revise")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let event = book.save("原始虚构版本", "经历", "约 2025 年", "", [], .None)?
+        let original_file = join_path(data, "${event.key()}.md")
+        let original_text = std.sys.Fs.read_text(original_file)?
+        let jobs: Vec<RevisionJob> = []
+        for i in 0..8u64 {
+            jobs.push(RevisionJob {
+                root: data.clone(),
+                app_root: app.clone(),
+                body: "并发修订-${i}",
+                previous: event.clone(),
+            })
+        }
+        let results = std.tasks.par_map(jobs, run_revision_job)
+        let success = 0u64
+        let errors = 0u64
+        for rc in results {
+            if rc == 0 { success += 1u64 } else { errors += 1u64 }
+        }
+        assert success == 1u64
+        assert errors == 7u64
+        assert std.sys.Fs.read_text(original_file)? == original_text
+        assert std.sys.Fs.exists(join_path(data, "${event.uid}.2.md"))?
+        let entries = std.sys.Fs.list(data)?
+        assert entries.len() == 3u64
+        for entry in entries { assert !entry.name.contains(".tmp-") }
+    }
+}
+
+test "链接与重解析边界：符号链接、硬链接与尾随斜杠" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-links")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let real = book.save("正常虚构记录", "经历", "", "", [], .None)?
+        let real_file = join_path(data, "${real.key()}.md")
+        let link_file = join_path(data, "abcdef0123456789.1.md")
+        let made = std.r#test.try_make_file_link(link_file, real_file)?
+        assert made
+        let linked = try Archive.open(data, app, false)
+        assert linked.is_err()
+        match linked {
+            .Err(e) => assert e.message().contains("拒绝读取链接或非普通文件"),
+            .Ok(_) => assert false,
+        }
+        std.sys.Fs.remove(link_file)?
+
+        let outside = tmp.join("别处.md")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(real_file), std.path.OsPath.from_str(outside))?
+        let hard = try Archive.open(data, app, false)
+        assert hard.is_err()
+        match hard {
+            .Err(e) => assert e.message().contains("拒绝读取链接或非普通文件"),
+            .Ok(_) => assert false,
+        }
+        std.sys.Fs.remove(outside)?
+        let restored = Archive.open(data, app, false)?
+        assert restored.records.len() == 1u64
+
+        let slash = try read_markdown("${real_file}\\")
+        assert slash.is_err()
+        match slash {
+            .Err(e) => assert e.message().contains("拒绝读取链接或非普通文件"),
+            .Ok(_) => assert false,
+        }
+        let forward = try read_markdown("${real_file}/")
+        assert forward.is_err()
+        match forward {
+            .Err(e) => assert e.message().contains("拒绝读取链接或非普通文件"),
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "路径比较：大小写嵌套拒绝、分段前缀不误判" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-paths")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("CaseApp")?
+        std.sys.Fs.create_dir(app)?
+        let inside = tmp.join("caseapp/Data")?
+        std.sys.Fs.create_dir(inside)?
+        let rejected = try check_root(inside, app)
+        assert rejected.is_err()
+        match rejected {
+            .Err(e) => assert e.message().contains("不能相同或互相包含"),
+            .Ok(_) => assert false,
+        }
+        let app_data = tmp.join("data")?
+        std.sys.Fs.create_dir(app_data)?
+        let sibling = tmp.join("data2")?
+        std.sys.Fs.create_dir(sibling)?
+        let allowed = check_root(sibling, app_data)?
+        assert paths_same(allowed, sibling)
+        assert !paths_overlap(app_data, sibling)
+    }
+}
+
+test "属性：合法记录图 roundtrip 与非法修改拒绝" {
+    provide { std.sys.MemFs } {
+        verify.property(name: "record_graph_roundtrip", seed: 20261229u64, trials: 200u64) { mut t =>
+            graph_roundtrip(mut t)
+        }
+    }
+}
+
+test "记录文件名与本地时间格式严格匹配" {
+    provide { std.sys.Clock.Fixed } {
+        let parsed = parse_record_filename("0123456789abcdef.1.md")
+        match parsed {
+            .Some(pair) => {
+                let (uid, version) = pair
+                assert uid == "0123456789abcdef"
+                assert version == 1u64
+            },
+            .None => assert false,
+        }
+        assert parse_record_filename("0123456789ABCDEF.1.md") is .None
+        assert parse_record_filename("0123456789abcdef.01.md") is .None
+        assert parse_record_filename("0123456789abcdef.0.md") is .None
+        assert parse_record_filename("x0123456789abcdef.1.md") is .None
+        assert parse_record_filename("0123456789abcdef.1.md.bak") is .None
+        assert parse_record_filename("0123456789abcdef.1.MD") is .None
+        assert parse_record_filename("0123456789abcdef.18446744073709551616.md") is .None
+        let ts = now_local_iso()?
+        assert ts == "1970-01-01T00:00:00+00:00"
+    }
+}
+
+test "Record.read 仅接受六行头部且可逐字节回写" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-record-read")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("0123456789abcdef.1.md")?
+        let valid = "# 经历\n\n- 记录时间：2025-01-02T03:04:05+00:00\n- 发生时间：\n- 判断状态：\n- 关联：\n\n---\n虚构正文"
+        std.sys.Fs.write(path, std.bytes.of_str(valid))?
+        let record = Record.read(path, "0123456789abcdef", 1u64)?
+        assert record.markdown() == valid
+        let extra = "# 经历\n\n- 记录时间：2025-01-02T03:04:05+00:00\n- 发生时间：\n- 判断状态：\n- 关联：\n- 额外：x\n\n---\n虚构正文"
+        std.sys.Fs.write(path, std.bytes.of_str(extra))?
+        let bad = try Record.read(path, "0123456789abcdef", 1u64)
+        assert bad.is_err()
+        match bad {
+            .Err(e) => assert e.message().contains("格式有误"),
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "CR/LF 写盘保留原文，重载正文规范化为 LF 且不改旧文件" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-crlf-reload")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let raw_body = "第一行\r\n第二行\r第三行\n结束"
+        let record = book.save(raw_body, "经历", "", "", [], .None)?
+        let file = join_path(data, "${record.key()}.md")
+        let on_disk = std.sys.Fs.read_text(file)?
+        assert on_disk.ends_with(raw_body)
+        assert record.body == raw_body
+        let direct = Record.read(file, record.uid.clone(), record.version)?
+        assert direct.body == raw_body
+
+        let reopened = Archive.open(data, app, false)?
+        let idx = find_record_index(reopened.records, record.key()) ?? u64.MAX
+        assert idx != u64.MAX
+        assert reopened.records[idx].body == "第一行\n第二行\n第三行\n结束"
+        assert std.sys.Fs.read_text(file)? == on_disk
+
+        let previous = reopened.records[idx].clone()
+        let revised = reopened.save("修订正文", "经历", "", "", [], .Some(previous))?
+        assert revised.version == 2u64
+        assert std.sys.Fs.read_text(file)? == on_disk
+
+        let again = Archive.open(data, app, false)?
+        let old_idx = find_record_index(again.records, record.key()) ?? u64.MAX
+        assert old_idx != u64.MAX
+        assert again.records[old_idx].body == "第一行\n第二行\n第三行\n结束"
+        let new_idx = find_record_index(again.records, revised.key()) ?? u64.MAX
+        assert new_idx != u64.MAX
+        assert again.records[new_idx].body == "修订正文"
+    }
+}
+
+test "初始化模板 CRLF 转 LF，错误模板与旧 CRLF 档案不污染/继续严格校验" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-template")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件CRLF")?
+        std.sys.Fs.create_dir(app)?
+        std.sys.Fs.write(join_path(app, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\r\n\r\n说明\r\n"))?
+        let data = tmp.join("空档案")?
+        std.sys.Fs.create_dir(data)?
+        let book = Archive.open(data, app, true)?
+        assert book.latest.len() == 0u64
+        let guide_text = std.sys.Fs.read_text(join_path(data, GUIDE))?
+        assert guide_text == "# MyLifeOS 档案 · 第 1 版\n\n说明\n"
+        assert !guide_text.contains("\r")
+        assert Archive.open(data, app, false)?.latest.len() == 0u64
+
+        let bad_app = tmp.join("坏软件")?
+        std.sys.Fs.create_dir(bad_app)?
+        std.sys.Fs.write(join_path(bad_app, GUIDE), std.bytes.of_str("# 错误模板\r\n说明\r\n"))?
+        let bad_data = tmp.join("坏空档案")?
+        std.sys.Fs.create_dir(bad_data)?
+        let invalid = try Archive.open(bad_data, bad_app, true)
+        assert invalid.is_err()
+        match invalid {
+            .Err(e) => assert e.message().contains("档案格式说明无效"),
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Fs.list(bad_data)?.len() == 0u64
+
+        let old_data = tmp.join("旧CRLF档案")?
+        std.sys.Fs.create_dir(old_data)?
+        std.sys.Fs.write(join_path(old_data, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\r\n\r\n旧说明\r\n"))?
+        let old = try Archive.open(old_data, app, false)
+        assert old.is_err()
+        match old {
+            .Err(e) => assert e.message().contains("未找到兼容的档案说明"),
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "版本号溢出的记录文件阻止打开与写入，非匹配文件仍忽略" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-version-overflow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (app, data) = setup_dirs(tmp)?
+        let book = Archive.open(data, app, true)?
+        let valid = book.save("正常记录", "经历", "", "", [], .None)?
+        let valid_file = join_path(data, "${valid.key()}.md")
+        let valid_raw = std.sys.Fs.read_text(valid_file)?
+
+        std.sys.Fs.write(join_path(data, "说明.txt"), std.bytes.of_str("忽略"))?
+        std.sys.Fs.write(join_path(data, "ABCDEF0123456789.1.md"), std.bytes.of_str("忽略"))?
+        std.sys.Fs.write(join_path(data, "0123456789abcdef.01.md"), std.bytes.of_str("忽略"))?
+        std.sys.Fs.write(join_path(data, "0123456789abcdef.999999999999999999999999x.md"), std.bytes.of_str("忽略"))?
+        let ignored = Archive.open(data, app, false)?
+        assert ignored.records.len() == 1u64
+
+        let overflow_name = "0123456789abcdef.18446744073709551616.md"
+        let overflow_file = join_path(data, overflow_name)
+        std.sys.Fs.write(overflow_file, std.bytes.of_str(valid_raw))?
+        let before_count = std.sys.Fs.list(data)?.len()
+        let opened = try Archive.open(data, app, false)
+        assert opened.is_err()
+        match opened {
+            .Err(e) => assert e.message().contains("版本号超出支持范围"),
+            .Ok(_) => assert false,
+        }
+        let saved = try book.save("不应写入", "经历", "", "", [], .None)
+        assert saved.is_err()
+        match saved {
+            .Err(e) => assert e.message().contains("版本号超出支持范围"),
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Fs.list(data)?.len() == before_count
+        assert std.sys.Fs.read_text(valid_file)? == valid_raw
+        assert std.sys.Fs.read_text(overflow_file)? == valid_raw
+        assert parse_record_filename(overflow_name) is .None
+    }
+}
+
+test "记录数量上限在写盘前拒绝" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, MemPublish } {
+        let app = "/软件"
+        let data = "/档案"
+        std.sys.Fs.create_dir(app)?
+        std.sys.Fs.create_dir(data)?
+        write_test_guide(app)?
+        std.sys.Fs.write(join_path(data, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n测试说明\n"))?
+        for i in 0..MAX_RECORDS {
+            let rec = Record {
+                uid: "0000000000000000",
+                version: i + 1u64,
+                kind: "经历",
+                created: "2026-01-01T00:00:00+00:00",
+                when: "",
+                state: "",
+                links: [],
+                body: "虚构",
+            }
+            std.sys.Fs.write(join_path(data, record_filename(rec)), std.bytes.of_str(rec.markdown()))?
+        }
+        let book = Archive.open(data, app, false)?
+        assert book.records.len() == MAX_RECORDS
+        let before = std.sys.Fs.list(data)?.len()
+        let saved = try book.save("不应写入", "经历", "", "", [], .None)
+        match saved {
+            .Err(e) => assert e.message().contains("上限"),
+            .Ok(_) => assert false,
+        }
+        assert std.sys.Fs.list(data)?.len() == before
+    }
+}
