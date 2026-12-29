@@ -1,0 +1,19 @@
+Package {
+    name: "mylifeos_core_dll"
+    version: "0.1.0"
+    caps: [.Fs, .Clock, .Random]
+    deps: [Dep { name: "mylifeos", source: .Path { path: ".." }, caps: [.Fs, .Clock, .Random], allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "mylifeos_handle_request",
+            "mylifeos_host_respond",
+            "mylifeos_host_choose_folder",
+            "mylifeos_host_confirm_create",
+            "mylifeos_publish_no_replace",
+        ]
+        windows: Link {
+            libs: ["host", "publish"]
+            lib_dirs: ["vendor"]
+        }
+    }
+}

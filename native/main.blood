@@ -1,0 +1,12 @@
+namespace mylifeos_host
+
+extern service Host {
+    fn run() -> i32 = "mylifeos_host_run"
+}
+
+pub fn main() -> u8 {
+    provide { Host } {
+        let rc = Host.run()
+        if rc == 0 { 0u8 } else { rc.to_u8() }
+    }
+}

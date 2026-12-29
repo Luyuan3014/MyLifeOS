@@ -1,0 +1,304 @@
+namespace mylifeos_core_dll
+
+pub extern service Host {
+    fn respond(data: [u8]) -> i32 = "mylifeos_host_respond"
+    fn choose_folder(mut out: [u8]) -> i64 = "mylifeos_host_choose_folder"
+    fn confirm_create(message: [u8]) -> i32 = "mylifeos_host_confirm_create"
+}
+
+pub layer DesktopDialog: mylifeos.app.ArchiveDialog needs { Host } {
+    fn choose_folder() -> Option<str> {
+        let buf: [u8; 32768] = [0u8; 32768]
+        let n = Host.choose_folder(mut buf)
+        if n <= 0i64 { return .None }
+        match try std.text.from_utf8_slice(buf[0..n.to_u64()]) {
+            .Ok(s) => .Some(s),
+            .Err(_) => .None,
+        }
+    }
+
+    fn confirm_create(path: str) -> bool {
+        let message = "在空文件夹中写入档案说明？\n${path}\n\n记录将以本地明文保存。"
+        Host.confirm_create(message) == 1
+    }
+}
+
+priv const MAX_SMALL_STRING: u64 = 64u64
+priv const MAX_WHEN_BYTES: u64 = 4096u64
+priv const MAX_BODY_BYTES: u64 = 8388608u64
+priv const MAX_LINKS: u64 = 256u64
+
+@derive(std.Json)
+priv struct ChooseResponse {
+    id: str
+    ok: bool
+    data: Option<mylifeos.app.Snapshot>
+}
+
+@derive(std.Json)
+priv struct SaveResponse {
+    id: str
+    ok: bool
+    data: mylifeos.app.Snapshot
+}
+
+@derive(std.Json)
+priv struct ErrorResponse {
+    id: str
+    ok: bool
+    error: str
+}
+
+priv enum RequestError {
+    BadJson,
+    BadShape,
+    BadId,
+    UnknownMethod,
+    BadParams,
+}
+
+priv enum ParsedRequest {
+    Choose { id: str },
+    Save { id: str, values: mylifeos.app.SaveValues, previous: Option<str> },
+}
+
+priv fn has_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0u8 { return true }
+    }
+    false
+}
+
+priv fn is_safe_id(s: str) -> bool {
+    if s.len() == 0u64 || s.len() > 64u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_previous_key(s: str) -> bool {
+    let n = s.len()
+    if n < 18u64 || n > 64u64 || s.byte(16u64) != '.' { return false }
+    for i in 0..16u64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    let first = s.byte(17u64)
+    if first < '1' || first > '9' { return false }
+    for i in 18u64..n {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn parse_string_limited(node: std.json.DocNode, max_len: u64) -> Option<str> {
+    match node.as_str() {
+        .Some(s) => if s.len() <= max_len && !has_nul(s) { .Some(s) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn field_string(obj: std.json.DocNode, key: str, max_len: u64) -> Option<str> {
+    match obj.get(key) {
+        .Some(node) => parse_string_limited(node, max_len),
+        .None => .None,
+    }
+}
+
+priv fn safe_id_of(req: [u8]) -> str {
+    let doc = std.json.Doc.parse_bytes(req) catch {
+        std.json.Bad { .. } => return "",
+    }
+    let root = doc.root()
+    if !root.is_object() { return "" }
+    match root.get("id") {
+        .Some(node) => match parse_string_limited(node, MAX_SMALL_STRING) {
+            .Some(id) => if is_safe_id(id) { id } else { "" },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn request_error_message(error: RequestError) -> str {
+    match error {
+        RequestError.BadJson => "请求格式无效。",
+        RequestError.BadShape => "请求格式无效。",
+        RequestError.BadId => "请求编号无效。",
+        RequestError.UnknownMethod => "未知方法。",
+        RequestError.BadParams => "请求参数无效。",
+    }
+}
+
+priv fn parse_request(req: [u8]) -> Result<ParsedRequest, RequestError> {
+    let doc = std.json.Doc.parse_bytes(req) catch {
+        std.json.Bad { .. } => return .Err(RequestError.BadJson),
+    }
+    let root = doc.root()
+    if !root.is_object() || root.len() != 3u64 { return .Err(RequestError.BadShape) }
+    let id = match root.get("id") {
+        .Some(node) => match parse_string_limited(node, MAX_SMALL_STRING) {
+            .Some(s) => s,
+            .None => return .Err(RequestError.BadId),
+        },
+        .None => return .Err(RequestError.BadShape),
+    }
+    if !is_safe_id(id) { return .Err(RequestError.BadId) }
+    let method = match root.get("method") {
+        .Some(node) => match parse_string_limited(node, 16u64) {
+            .Some(s) => s,
+            .None => return .Err(RequestError.UnknownMethod),
+        },
+        .None => return .Err(RequestError.BadShape),
+    }
+    let params = match root.get("params") {
+        .Some(node) => node,
+        .None => return .Err(RequestError.BadShape),
+    }
+    if !params.is_object() { return .Err(RequestError.BadParams) }
+    if method == "choose" {
+        if params.len() != 0u64 { return .Err(RequestError.BadParams) }
+        return .Ok(ParsedRequest.Choose { id })
+    }
+    if method != "save" { return .Err(RequestError.UnknownMethod) }
+    if params.len() != 2u64 { return .Err(RequestError.BadParams) }
+    let values_node = match params.get("values") {
+        .Some(node) => node,
+        .None => return .Err(RequestError.BadParams),
+    }
+    if !values_node.is_object() || values_node.len() != 5u64 { return .Err(RequestError.BadParams) }
+    let kind = match field_string(values_node, "kind", MAX_SMALL_STRING) {
+        .Some(s) => s,
+        .None => return .Err(RequestError.BadParams),
+    }
+    let when = match field_string(values_node, "when", MAX_WHEN_BYTES) {
+        .Some(s) => s,
+        .None => return .Err(RequestError.BadParams),
+    }
+    let state = match field_string(values_node, "state", MAX_SMALL_STRING) {
+        .Some(s) => s,
+        .None => return .Err(RequestError.BadParams),
+    }
+    let body = match field_string(values_node, "body", MAX_BODY_BYTES) {
+        .Some(s) => s,
+        .None => return .Err(RequestError.BadParams),
+    }
+    let links_node = match values_node.get("links") {
+        .Some(node) => node,
+        .None => return .Err(RequestError.BadParams),
+    }
+    if !links_node.is_array() || links_node.len() > MAX_LINKS { return .Err(RequestError.BadParams) }
+    let links: Vec<str> = []
+    for i in 0..links_node.len() {
+        let item = match links_node.at(i) {
+            .Some(node) => node,
+            .None => return .Err(RequestError.BadParams),
+        }
+        let link = match parse_string_limited(item, MAX_SMALL_STRING) {
+            .Some(s) => s,
+            .None => return .Err(RequestError.BadParams),
+        }
+        links.push(link)
+    }
+    let previous: Option<str> = match params.get("previous") {
+        .Some(node) => if node.is_null() {
+            .None
+        } else {
+            match parse_string_limited(node, MAX_SMALL_STRING) {
+                .Some(key) => if is_previous_key(key) { .Some(key) } else { return .Err(RequestError.BadParams) },
+                .None => return .Err(RequestError.BadParams),
+            }
+        },
+        .None => return .Err(RequestError.BadParams),
+    }
+    .Ok(ParsedRequest.Save {
+        id,
+        values: mylifeos.app.SaveValues { body, kind, when, state, links },
+        previous,
+    })
+}
+
+priv fn send_error(id: str, message: str) needs { Host } {
+    let response = ErrorResponse { id: id.clone(), ok: false, error: message.clone() }
+    let _ = Host.respond(std.json.encode(response))
+}
+
+priv fn send_choose(id: str, data: Option<mylifeos.app.Snapshot>) -> bool needs { Host } {
+    let response = ChooseResponse { id: id.clone(), ok: true, data: data.clone() }
+    Host.respond(std.json.encode(response)) == 0
+}
+
+priv fn send_save(id: str, data: mylifeos.app.Snapshot) needs { Host } {
+    let response = SaveResponse { id: id.clone(), ok: true, data: data.clone() }
+    let _ = Host.respond(std.json.encode(response))
+}
+
+priv fn dispatch(
+    request: ParsedRequest,
+    mut session: mylifeos.app.Session,
+) -> bool needs { Host, mylifeos.app.ArchiveDialog, mylifeos.core.PublishNoReplace, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match request {
+        ParsedRequest.Choose { id } => match mylifeos.app.Session.choose_pending(session) {
+            mylifeos.app.ChooseOutcome.Cancelled => {
+                let _ = send_choose(id, .None)
+            },
+            mylifeos.app.ChooseOutcome.Ok { book, snapshot } => {
+                if send_choose(id, .Some(snapshot)) {
+                    mylifeos.app.Session.commit_choose(mut session, move book)
+                }
+            },
+            mylifeos.app.ChooseOutcome.Error { message } => send_error(id, message),
+        },
+        ParsedRequest.Save { id, values, previous } => match mylifeos.app.Session.save(mut session, values, previous) {
+            mylifeos.app.SessionResult.Ok { snapshot } => send_save(id, snapshot),
+            mylifeos.app.SessionResult.Error { message } => send_error(id, message),
+            mylifeos.app.SessionResult.Cancelled => send_error(id, "保存未完成。"),
+        },
+    }
+    true
+}
+
+@export("mylifeos_handle_request")
+pub fn handle_request(req: [u8], app_root: [u8], mut state: u64) -> i32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Host, mylifeos.Win32PublishSys, mylifeos.Win32Publish, DesktopDialog } {
+        let root = match try std.text.from_utf8_slice(app_root) {
+            .Ok(s) => s,
+            .Err(_) => {
+                send_error(safe_id_of(req), "程序目录无效。")
+                return 1
+            },
+        }
+        if state == 0u64 {
+            let session = mylifeos.app.Session.new(root.clone())
+            match std.hot.try_box_new<mylifeos.app.Session>(session) {
+                .Ok(handle) => state = handle,
+                .Err(_) => {
+                    send_error(safe_id_of(req), "无法初始化桌面会话。")
+                    return 1
+                },
+            }
+        }
+        let parsed = parse_request(req)
+        let request = match parsed {
+            .Ok(r) => r,
+            .Err(e) => {
+                send_error(safe_id_of(req), request_error_message(e))
+                return 0
+            },
+        }
+        let result = std.hot.try_with_box_mut<mylifeos.app.Session, bool>(state, |mut session| {
+            dispatch(request, mut session)
+        })
+        match result {
+            .Some(_) => 0,
+            .None => {
+                send_error(safe_id_of(req), "会话状态不可用，请重新启动程序。")
+                1
+            },
+        }
+    }
+}
