@@ -1,5 +1,6 @@
 """打开本地档案，查看并修订记录。"""
 
+import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -191,11 +192,22 @@ class Editor(tk.Toplevel):
 
 if __name__ == "__main__":
     root = tk.Tk()
-    root.withdraw()
+    root.title("MyLifeOS · 打开档案")
+    prompt = ttk.Label(root, text="请在弹出的窗口中选择档案文件夹。", padding=24)
+    prompt.pack()
+    # Windows 的原生选择框需要一个已显示的置顶父窗口。
+    root.attributes("-topmost", True)
+    root.wait_visibility()
+    root.lift()
+    if sys.stdout is not None:
+        print("MyLifeOS 正在等待选择档案文件夹。", flush=True)
     book = choose_archive(root)
     if book:
+        root.attributes("-topmost", False)
+        prompt.destroy()
         Library(root, book)
-        root.deiconify()
+        if sys.stdout is not None:
+            print("MyLifeOS 已打开。关闭主窗口后，终端将返回命令提示符。", flush=True)
         root.mainloop()
     else:
         root.destroy()
