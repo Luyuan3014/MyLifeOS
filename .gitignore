@@ -1,4 +1,6 @@
-__pycache__/
-/.runtime/
 /ui/node_modules/
 /ui/dist/
+/dist/
+/vendor/
+/dll/vendor/
+/native/vendor/

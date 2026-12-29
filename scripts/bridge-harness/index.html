@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Bridge Regression</title></head>
+<body><pre id="status">running</pre>
+<script>
+const all = [];
+const byId = new Map();
+let iframeWebviewAvailable = false;
+window.addEventListener('message', (e) => {
+  if (e.data === 'iframe-webview:true') iframeWebviewAvailable = true;
+  if (e.data === 'iframe-webview:false') iframeWebviewAvailable = false;
+});
+window.chrome.webview.addEventListener('message', (e) => {
+  let m;
+  try { m = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch (_) { return; }
+  all.push(m);
+  if (m && typeof m.id === 'string') {
+    const arr = byId.get(m.id) || [];
+    arr.push(m);
+    byId.set(m.id, arr);
+  }
+});
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function postRaw(s) { window.chrome.webview.postMessage(s); }
+function sendObj(obj, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    const started = performance.now();
+    postRaw(JSON.stringify(obj));
+    function poll() {
+      const arr = byId.get(obj.id) || [];
+      if (arr.length) { resolve({got: true, msg: arr[0], count: arr.length}); return; }
+      if (performance.now() - started > timeoutMs) { resolve({got: false, timeout: true}); return; }
+      setTimeout(poll, 20);
+    }
+    poll();
+  });
+}
+const chooseObj = (id) => ({id, method: 'choose', params: {}});
+const saveObj = (id, body) => ({id, method: 'save', params: {values: {kind: '经历', when: '', state: '', body, links: []}, previous: null}});
+
+async function main() {
+  const out = {};
+  try {
+    const normal = await sendObj(chooseObj('ok-choose-1'));
+    out.normalChooseOk = normal.got && normal.msg.ok === true;
+
+    const unknown = await sendObj({id: 'bad-unknown', method: 'delete', params: {}});
+    out.unknownRejected = unknown.got && unknown.msg.ok === false && (unknown.msg.error || '').includes('未知方法');
+
+    const badBody = await sendObj({id: 'bad-body-type', method: 'save', params: {values: {kind: '经历', when: '', state: '', body: 123, links: []}, previous: null}});
+    out.bodyTypeRejected = badBody.got && badBody.msg.ok === false;
+
+    const badPrev = await sendObj({id: 'bad-prev-type', method: 'save', params: {values: {kind: '经历', when: '', state: '', body: 'x', links: []}, previous: 123}});
+    out.prevTypeRejected = badPrev.got && badPrev.msg.ok === false;
+
+    const badLinks = await sendObj({id: 'bad-link-type', method: 'save', params: {values: {kind: '经历', when: '', state: '', body: 'x', links: ['a', 5]}, previous: null}});
+    out.linkTypeRejected = badLinks.got && badLinks.msg.ok === false;
+
+    const nulRaw = '{"id":"bad-nul","method":"save","params":{"values":{"kind":"经历","when":"","state":"","body":"\\u0000","links":[]},"previous":null}}';
+    const nulResp = await new Promise(resolve => {
+      const start = performance.now();
+      postRaw(nulRaw);
+      function poll() { const a = byId.get('bad-nul') || []; if (a.length) { resolve(a[0]); return; } if (performance.now() - start > 5000) { resolve(null); return; } setTimeout(poll, 20); }
+      poll();
+    });
+    out.nulRejected = !!nulResp && nulResp.ok === false;
+
+    const extra = await sendObj({id: 'bad-extra', method: 'choose', params: {}, extra: true});
+    out.extraRejected = extra.got && extra.msg.ok === false;
+
+    const reordered = await sendObj({method: 'choose', params: {}, id: 'reordered-1'});
+    out.reorderedOk = reordered.got && reordered.msg.ok === true;
+
+    const bigBody = await sendObj(saveObj('big-body', 'A'.repeat(8 * 1024 * 1024 + 1)), 15000);
+    out.bigBodyRejected = bigBody.got && bigBody.msg.ok === false;
+
+    const hugeStart = performance.now();
+    const hugeRaw = '{"id":"huge-id","method":"save","params":{"values":{"kind":"经历","when":"","state":"","body":"' + 'A'.repeat(16 * 1024 * 1024 + 256) + '","links":[]},"previous":null}}';
+    postRaw(hugeRaw);
+    while (performance.now() - hugeStart < 15000) {
+      if (all.some(m => m && m.error === '请求内容过长。')) break;
+      await sleep(50);
+    }
+    out.hugeRejected = all.some(m => m && m.error === '请求内容过长。');
+
+    const big = await sendObj(chooseObj('big-snapshot-1'), 30000);
+    out.bigSnapshotOk = big.got && big.msg.ok === true && big.msg.data && Array.isArray(big.msg.data.records) && big.msg.data.records.length === 1 && big.msg.data.records[0].body.length > 16 * 1024 * 1024;
+    out.bigSnapshotLength = big.got && big.msg.data && big.msg.data.records ? big.msg.data.records[0].body.length : 0;
+
+    const over64 = await sendObj(chooseObj('over64-snapshot-1'), 60000);
+    out.over64SnapshotOk = over64.got && over64.msg.ok === true && over64.msg.data && Array.isArray(over64.msg.data.records) && over64.msg.data.records.length === 1 && over64.msg.data.records[0].body.length > 64 * 1024 * 1024;
+    out.over64SnapshotLength = over64.got && over64.msg.data && over64.msg.data.records ? over64.msg.data.records[0].body.length : 0;
+
+    const afterBig = await sendObj(saveObj('after-big-save', '大快照与回包失败后仍可保存'), 15000);
+    out.afterBigSaveOk = afterBig.got && afterBig.msg.ok === true;
+
+    const tc = await sendObj(chooseObj('trap-choose-1'));
+    out.trapChooseFallback = tc.got && tc.msg.ok === false && tc.msg.error === '桌面操作失败，请重试';
+    const ts = await sendObj(saveObj('trap-save-1', '模拟写盘后 trap 的虚构正文'));
+    out.trapSaveFallback = ts.got && ts.msg.ok === false && ts.msg.error === '无法确认保存结果，请保留正文并检查档案';
+    const after1 = await sendObj(chooseObj('after-trap-1'));
+    const after2 = await sendObj(saveObj('after-trap-2', 'trap 后正常请求'));
+    out.afterTrapWorks = after1.got && after1.msg.ok === true && after2.got && after2.msg.ok === true;
+
+    postRaw(JSON.stringify(chooseObj('double-respond-1')));
+    await sleep(500);
+    out.doubleResponseCount = (byId.get('double-respond-1') || []).length;
+
+    const p1 = sendObj(chooseObj('reenter-first'), 8000);
+    const p2 = sendObj(chooseObj('reenter-second'), 8000);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    out.reenterFirstOk = r1.got && r1.msg.ok === true;
+    out.reenterSecondBusy = r2.got && r2.msg.ok === false && (r2.msg.error || '').includes('正在处理');
+
+    const frame = document.createElement('iframe');
+    frame.style.display = 'none';
+    frame.src = 'data:text/html,' + encodeURIComponent('<script>var ok=false;try{if(window.chrome&&chrome.webview){chrome.webview.postMessage(JSON.stringify({id:"wrong-origin-1",method:"choose",params:{}}));ok=true;}}catch(e){}parent.postMessage("iframe-webview:"+ok,"*");<\/script>');
+    document.body.appendChild(frame);
+    await sleep(700);
+    frame.remove();
+    out.iframeWebviewAvailable = iframeWebviewAvailable;
+
+    try { await fetch('https://example.com/'); out.offlineFetchBlocked = false; } catch (_) { out.offlineFetchBlocked = true; }
+
+    let popup = null;
+    try { popup = window.open('https://example.com/popup', '_blank'); } catch (_) {}
+    out.popupBlocked = popup === null;
+    const a = document.createElement('a');
+    a.href = 'https://example.com/link';
+    a.target = '_blank';
+    a.textContent = 'external';
+    document.body.appendChild(a);
+    try { a.click(); } catch (_) {}
+    setTimeout(() => { try { location.assign('https://example.com/nav'); } catch (_) {} }, 50);
+    await sleep(600);
+    out.locationHref = location.href;
+    out.navStillLocal = location.href.startsWith('https://app.mylifeos.local/');
+
+    const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(out))));
+    document.getElementById('status').textContent = 'done';
+    const rep = await sendObj(saveObj('report-send-1', 'HARNESS_RESULT:' + b64), 15000);
+    document.getElementById('status').textContent = rep.got ? 'reported' : 'report-timeout';
+  } catch (err) {
+    const msg = String(err && err.message || err);
+    const b64 = btoa(unescape(encodeURIComponent(JSON.stringify({scriptError: msg, partial: out}))));
+    postRaw(JSON.stringify(saveObj('report-error-1', 'HARNESS_RESULT:' + b64)));
+  }
+}
+main();
+</script></body></html>
