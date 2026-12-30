@@ -368,14 +368,17 @@ static int parse_ipv4(const char *s, size_t n, int *is_loopback) {
         if (parts >= 4) return 0;
         size_t digits = 0u;
         unsigned v = 0u;
+        char first = '\0';
         while (i < n && s[i] != '.') {
             if (s[i] < '0' || s[i] > '9') return 0;
+            if (digits == 0u) first = s[i];
             v = v * 10u + (unsigned)(s[i] - '0');
             if (v > 255u) return 0;
             digits++;
             i++;
         }
         if (digits == 0u) return 0;
+        if (digits > 1u && first == '0') return 0;
         values[parts++] = v;
         if (i < n && s[i] == '.') {
             i++;
@@ -674,6 +677,7 @@ typedef struct AiJob {
 } AiJob;
 
 typedef struct AiEvent {
+    struct AiEvent *next;
     AiJob *job;
     int kind;
     char *text;
@@ -687,6 +691,8 @@ static UINT g_ai_msg = 0u;
 static mylifeos_ai_emit_fn g_ai_emit = NULL;
 static AiJob *g_ai_active = NULL;
 static AiJob *g_ai_all = NULL;
+static AiEvent *g_ai_events_head = NULL;
+static AiEvent *g_ai_events_tail = NULL;
 static unsigned g_ai_live = 0u;
 static volatile LONG g_ai_stopping = 0;
 static volatile LONG g_ai_stopped = 0;
@@ -853,7 +859,26 @@ static int ai_post_event(AiJob *job, int kind, char *text, size_t len) {
     ev->text = text;
     ev->len = len;
     ai_job_retain(job);
-    if (!g_ai_hwnd || g_ai_msg == 0u || !PostMessageW(g_ai_hwnd, g_ai_msg, 0, (LPARAM)ev)) {
+    int queued = 0;
+    EnterCriticalSection(&g_ai_lock);
+    if (!ai_job_is_cancelled(job) && !ai_is_stopping() && g_ai_hwnd && g_ai_msg != 0u) {
+        int was_empty = (g_ai_events_head == NULL);
+        if (was_empty) {
+            g_ai_events_head = ev;
+            g_ai_events_tail = ev;
+        } else {
+            g_ai_events_tail->next = ev;
+            g_ai_events_tail = ev;
+        }
+        if (!was_empty || PostMessageW(g_ai_hwnd, g_ai_msg, 0, 0)) {
+            queued = 1;
+        } else {
+            g_ai_events_head = NULL;
+            g_ai_events_tail = NULL;
+        }
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    if (!queued) {
         if (text) free(text);
         ai_job_release(job);
         free(ev);
@@ -1154,6 +1179,8 @@ int32_t mylifeos_ai_init(HWND hwnd, UINT event_message, mylifeos_ai_emit_fn emit
     g_ai_emit = emit;
     g_ai_active = NULL;
     g_ai_all = NULL;
+    g_ai_events_head = NULL;
+    g_ai_events_tail = NULL;
     g_ai_live = 0u;
     InterlockedExchange(&g_ai_stopping, 0);
     InterlockedExchange(&g_ai_stopped, 0);
@@ -1183,7 +1210,7 @@ static void ai_cancel_job(AiJob *job) {
     if (removed) ai_job_release(job);
 }
 
-void mylifeos_ai_stop(HWND hwnd) {
+void mylifeos_ai_stop(void) {
     if (!g_ai_lock_ready) return;
     if (InterlockedExchange(&g_ai_stopped, 1) != 0) return;
     InterlockedExchange(&g_ai_stopping, 1);
@@ -1212,18 +1239,21 @@ void mylifeos_ai_stop(HWND hwnd) {
         DWORD wait_ms = now >= deadline ? 0u : (DWORD)(deadline - now);
         (void)WaitForSingleObject(wait_jobs[i]->thread, wait_ms);
     }
-    if (hwnd && g_ai_msg != 0u) {
-        MSG msg;
-        while (PeekMessageW(&msg, hwnd, g_ai_msg, g_ai_msg, PM_REMOVE)) {
-            AiEvent *ev = (AiEvent *)msg.lParam;
-            if (ev) ai_event_free(ev);
-        }
-    }
+    AiEvent *events = NULL;
     EnterCriticalSection(&g_ai_lock);
+    events = g_ai_events_head;
+    g_ai_events_head = NULL;
+    g_ai_events_tail = NULL;
     AiJob *active = g_ai_active;
     g_ai_active = NULL;
     g_ai_emit = NULL;
     LeaveCriticalSection(&g_ai_lock);
+    while (events) {
+        AiEvent *next = events->next;
+        events->next = NULL;
+        ai_event_free(events);
+        events = next;
+    }
     while (active) {
         AiJob *next = active->next;
         active->next = NULL;
@@ -1237,51 +1267,61 @@ void mylifeos_ai_stop(HWND hwnd) {
     }
 }
 
-void mylifeos_ai_dispatch(uintptr_t lparam) {
-    AiEvent *ev = (AiEvent *)(uintptr_t)lparam;
-    if (!ev) return;
-    AiJob *job = ev->job;
-    int cancelled = ai_job_is_cancelled(job) || ai_is_stopping();
-    int emit_failed = 0;
-    if (!cancelled && g_ai_emit) {
-        if (ev->kind == 0) {
-            size_t cap = ev->len + 96u;
-            char *json = (char *)malloc(cap);
-            if (json) {
-                int n = snprintf(json, cap, "{\"id\":\"%s\",\"chunk\":\"%s\"}", job->id, ev->text ? ev->text : "");
-                if (n > 0 && (size_t)n < cap) {
+void mylifeos_ai_dispatch(void) {
+    for (;;) {
+        AiEvent *ev = NULL;
+        EnterCriticalSection(&g_ai_lock);
+        ev = g_ai_events_head;
+        if (ev) {
+            g_ai_events_head = ev->next;
+            if (!g_ai_events_head) g_ai_events_tail = NULL;
+            ev->next = NULL;
+        }
+        LeaveCriticalSection(&g_ai_lock);
+        if (!ev) return;
+        AiJob *job = ev->job;
+        int cancelled = ai_job_is_cancelled(job) || ai_is_stopping();
+        int emit_failed = 0;
+        if (!cancelled && g_ai_emit) {
+            if (ev->kind == 0) {
+                size_t cap = ev->len + 96u;
+                char *json = (char *)malloc(cap);
+                if (json) {
+                    int n = snprintf(json, cap, "{\"id\":\"%s\",\"chunk\":\"%s\"}", job->id, ev->text ? ev->text : "");
+                    if (n > 0 && (size_t)n < cap) {
+                        if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
+                    } else {
+                        emit_failed = 1;
+                    }
+                    free(json);
+                } else {
+                    emit_failed = 1;
+                }
+            } else if (ev->kind == 1) {
+                char json[160];
+                int n = snprintf(json, sizeof(json), "{\"id\":\"%s\",\"ok\":true,\"data\":true}", job->id);
+                if (n > 0 && (size_t)n < sizeof(json)) {
                     if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
                 } else {
                     emit_failed = 1;
                 }
-                free(json);
             } else {
-                emit_failed = 1;
-            }
-        } else if (ev->kind == 1) {
-            char json[160];
-            int n = snprintf(json, sizeof(json), "{\"id\":\"%s\",\"ok\":true,\"data\":true}", job->id);
-            if (n > 0 && (size_t)n < sizeof(json)) {
-                if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
-            } else {
-                emit_failed = 1;
-            }
-        } else {
-            char json[512];
-            int n = snprintf(json, sizeof(json), "{\"id\":\"%s\",\"ok\":false,\"error\":\"%s\"}", job->id, ev->text ? ev->text : AI_ERR_GENERIC);
-            if (n > 0 && (size_t)n < sizeof(json)) {
-                if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
-            } else {
-                emit_failed = 1;
+                char json[512];
+                int n = snprintf(json, sizeof(json), "{\"id\":\"%s\",\"ok\":false,\"error\":\"%s\"}", job->id, ev->text ? ev->text : AI_ERR_GENERIC);
+                if (n > 0 && (size_t)n < sizeof(json)) {
+                    if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
+                } else {
+                    emit_failed = 1;
+                }
             }
         }
+        if (ev->kind != 0) {
+            if (ai_detach_active(job)) ai_job_release(job);
+        } else if (emit_failed && !cancelled) {
+            ai_cancel_job(job);
+        }
+        ai_event_free(ev);
     }
-    if (ev->kind != 0) {
-        if (ai_detach_active(job)) ai_job_release(job);
-    } else if (emit_failed && !cancelled) {
-        ai_cancel_job(job);
-    }
-    ai_event_free(ev);
 }
 
 static int ai_safe_id(const char *id) {
@@ -1407,7 +1447,11 @@ int32_t mylifeos_ai_chat(
     LeaveCriticalSection(&g_ai_lock);
     if (result != 0) {
         SecureZeroMemory(prompt_copy, prompt_len);
-        if (key_copy) SecureZeroMemory(key_copy, key_len);
+        free(prompt_copy);
+        if (key_copy) {
+            SecureZeroMemory(key_copy, key_len);
+            free(key_copy);
+        }
         free(job);
         return -1;
     }
@@ -1439,10 +1483,14 @@ int32_t mylifeos_ai_cancel(const char *requestId) {
     for (AiJob *j = g_ai_active; j; j = j->next) {
         if (strcmp(j->id, requestId) == 0) {
             job = j;
+            ai_job_retain(job);
             break;
         }
     }
     LeaveCriticalSection(&g_ai_lock);
-    if (job) ai_cancel_job(job);
+    if (job) {
+        ai_cancel_job(job);
+        ai_job_release(job);
+    }
     return 0;
 }

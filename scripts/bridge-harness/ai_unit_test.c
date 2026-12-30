@@ -70,7 +70,7 @@ static int expect_get(const char *name, const char *wantUrl, const char *wantMod
 
 static LRESULT CALLBACK test_wndproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == WM_TEST_AI) {
-        mylifeos_ai_dispatch((uintptr_t)lParam);
+        mylifeos_ai_dispatch();
         return 0;
     }
     return DefWindowProcW(hwnd, message, wParam, lParam);
@@ -368,6 +368,14 @@ static void pump_for(DWORD ms) {
     pump_messages();
 }
 
+static void test_ui_notification_isolation(void) {
+    int before = g_message_count;
+    PostMessageW(g_hwnd, WM_TEST_AI, 0, (LPARAM)(uintptr_t)0x1234u);
+    SendMessageW(g_hwnd, WM_TEST_AI, 0, (LPARAM)(uintptr_t)0xDEADBEEFu);
+    pump_for(50u);
+    record("ui ignores notification payload", g_message_count == before);
+}
+
 static void test_cancel_and_limits(int port) {
     const char *key = "sk-test-unit-key-123456";
     char url[512];
@@ -468,7 +476,7 @@ static void test_cancel_and_limits(int port) {
     record("stop first chunk", wait_chunk_count("req-stop-1", 1, 2000u));
     int count_before_stop = count_for_id("req-stop-1");
     ULONGLONG t0 = GetTickCount64();
-    mylifeos_ai_stop(g_hwnd);
+    mylifeos_ai_stop();
     ULONGLONG elapsed = GetTickCount64() - t0;
     pump_for(500u);
     record("stop cancels promptly", elapsed < 2000u);
@@ -516,6 +524,8 @@ static void test_urls(void) {
     expect_config_fail("reject loopback lookalike", "http://127.0.0.1.evil.example/v1", "m1", "", 0);
     expect_config_fail("reject localhost lookalike", "http://localhost.evil.example/v1", "m1", "", 0);
     expect_config_fail("reject 127.0.0.2", "http://127.0.0.2/v1", "m1", "", 0);
+    expect_config_fail("reject leading zero ipv4 loopback", "http://127.000.000.001/v1", "m1", "", 0);
+    expect_config_fail("reject leading zero ipv4 octet", "https://010.0.0.1/v1", "m1", "", 0);
     expect_config_fail("reject userinfo", "https://user:pass@api.example.com/v1", "m1", "", 0);
     expect_config_fail("reject at sign", "https://api.example.com@evil.example/v1", "m1", "", 0);
     expect_config_fail("reject query", "https://api.example.com/v1?x=1", "m1", "", 0);
@@ -656,6 +666,7 @@ int main(int argc, char **argv) {
     g_hwnd = CreateWindowExW(0u, wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL, hinst, NULL);
     if (!g_hwnd) return 2;
     if (mylifeos_ai_init(g_hwnd, WM_TEST_AI, test_emit) != 0) return 2;
+    test_ui_notification_isolation();
     test_chat_streams(port);
     test_chat_json_and_validation(port);
     test_chat_errors(port);

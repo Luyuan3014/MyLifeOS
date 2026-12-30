@@ -32,8 +32,8 @@ int32_t mylifeos_ai_configure(
 );
 
 int32_t mylifeos_ai_init(HWND hwnd, UINT event_message, mylifeos_ai_emit_fn emit);
-void mylifeos_ai_stop(HWND hwnd);
-void mylifeos_ai_dispatch(uintptr_t lparam);
+void mylifeos_ai_stop(void);
+void mylifeos_ai_dispatch(void);
 int32_t mylifeos_ai_chat(
     const char *id,
     const char *baseUrl,

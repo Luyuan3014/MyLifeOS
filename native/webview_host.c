@@ -1848,14 +1848,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
             DestroyWindow(hwnd);
             return 0;
         case WM_APP_AI_EVENT:
-            mylifeos_ai_dispatch((uintptr_t)lParam);
+            mylifeos_ai_dispatch();
             return 0;
         case WM_CLOSE:
-            mylifeos_ai_stop(hwnd);
+            mylifeos_ai_stop();
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
-            mylifeos_ai_stop(hwnd);
+            mylifeos_ai_stop();
             cleanup_webview();
             PostQuitMessage(0);
             return 0;
@@ -1985,7 +1985,7 @@ int32_t mylifeos_host_run(void) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    mylifeos_ai_stop(g_hwnd);
+    mylifeos_ai_stop();
     cleanup_webview();
     CoUninitialize();
     return g_exit_code;
