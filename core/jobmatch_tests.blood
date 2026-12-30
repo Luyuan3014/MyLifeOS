@@ -1,0 +1,194 @@
+namespace mylifeos.core
+
+priv fn jd_test_rec(uid: str, kind: str, links: Vec<str>, body: str) -> Record {
+    Record {
+        uid: uid.clone(),
+        version: 1u64,
+        kind: kind.clone(),
+        created: "2025-01-01T00:00:00+00:00",
+        when: "",
+        state: "",
+        links: links.clone(),
+        body: body.clone(),
+    }
+}
+
+test "岗位 JD 正文格式序列化解析严格往返与非法输入" {
+    let e1 = "1111111111111111.1"
+    let a1 = "2222222222222222.1"
+    let draft = JobJdDraft {
+        title: "  流程改进专员（虚构）  ",
+        requirements: ["梳理跨团队|流程：落地", "用数据定位交付瓶颈"],
+        checks: [
+            JdReqCheck { req_index: 2u64, reviewed: false, keys: [e1.clone()] },
+            JdReqCheck { req_index: 1u64, reviewed: true, keys: [a1.clone(), e1.clone(), a1.clone()] },
+            JdReqCheck { req_index: 3u64, reviewed: false, keys: [] },
+        ],
+    }
+    // req_index 3 越界时拒写
+    let f1 = try format_job_jd_body(draft)
+    assert f1.is_err()
+
+    let good = JobJdDraft {
+        title: "  流程改进专员（虚构）  ",
+        requirements: ["梳理跨团队|流程：落地", "用数据定位交付瓶颈"],
+        checks: [
+            JdReqCheck { req_index: 2u64, reviewed: false, keys: [e1.clone()] },
+            JdReqCheck { req_index: 1u64, reviewed: true, keys: [a1.clone(), e1.clone(), a1.clone()] },
+            JdReqCheck { req_index: 2u64, reviewed: false, keys: [] },
+        ],
+    }
+    let f2 = try format_job_jd_body(good)
+    assert f2.is_err()
+
+    let valid = JobJdDraft {
+        title: "  流程改进专员（虚构）  ",
+        requirements: ["梳理跨团队|流程：落地", "用数据定位交付瓶颈"],
+        checks: [
+            JdReqCheck { req_index: 2u64, reviewed: false, keys: [e1.clone()] },
+            JdReqCheck { req_index: 1u64, reviewed: true, keys: [a1.clone(), e1.clone()] },
+        ],
+    }
+    let body = format_job_jd_body(valid)?
+    let expected = "${JOB_JD_HEADER}\n- 岗位名称：流程改进专员（虚构）\n- 要求：梳理跨团队|流程：落地\n- 要求：用数据定位交付瓶颈\n- 核对：1|已确认|${a1} ${e1}\n- 核对：2|待核实|${e1}"
+    assert body == expected
+    assert is_job_jd_body(body)
+    let parsed = parse_job_jd_body(body)
+    if parsed is .Some(p) {
+        assert p.title == "流程改进专员（虚构）"
+        assert p.requirements.len() == 2u64
+        assert p.checks.len() == 2u64
+        let pfmt = format_job_jd_body(p)?
+        assert pfmt == body
+        let c1 = jd_check_at(p, 1u64)
+        assert c1.reviewed && c1.keys.len() == 2u64
+        let c3 = jd_check_at(p, 3u64)
+        assert !c3.reviewed && c3.keys.len() == 0u64
+    } else { assert false }
+
+    let crlf = "${body}\n\n".replace("\n", "\r\n")
+    let pc = parse_job_jd_body(crlf)
+    if pc is .Some(c) { let cf = format_job_jd_body(c)?
+ assert cf == body } else { assert false }
+
+    for bad in [
+        "普通求职正文",
+        "${JOB_JD_HEADER}",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲",
+        "${JOB_JD_HEADER}\n- 岗位名称：\n- 要求：做事",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 备注：多余行",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 核对：1|已确认|-\n- 要求：做事",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：1|已确认",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：0|已确认|-",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：2|已确认|-",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：01|已确认|-",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：1|已确认|-\n- 核对：1|待核实|-",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：1|已核对|-",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：1|已确认|badkey",
+        "${JOB_JD_HEADER}\n- 岗位名称：甲\n- 要求：做事\n- 核对：1|已确认|",
+        "【MyLifeOS 岗位JD v0】\n- 岗位名称：甲\n- 要求：做事",
+    ] {
+        assert parse_job_jd_body(bad) is .None
+    }
+
+    let nul_b = std.bytes.Bytes.new()
+    nul_b.push_str(JOB_JD_HEADER)
+    nul_b.push_str("\n- 岗位名称：a")
+    nul_b.push_byte(0u8)
+    nul_b.push_str("b\n- 要求：做事")
+    assert parse_job_jd_body(nul_b.to_str() ?? "") is .None
+
+    let many: Vec<str> = []
+    for i in 0..65u64 { many.push("要求 ${i}") }
+    let f3 = try format_job_jd_body(JobJdDraft { title: "甲", requirements: many })
+    assert f3.is_err()
+}
+
+test "岗位 JD 保存重开、版本保留与依据类型校验" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-jd-flow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        std.sys.Fs.write(join_path(app, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n测试说明\n"))?
+        let data = tmp.join("档案")?
+        std.sys.Fs.create_dir(data)?
+        let book = Archive.open(data, app, true)?
+
+        let plain_job = book.save("普通求职进展：投递某虚构公司，两轮面试。", "求职", "上周", "", [], .None)?
+        assert !is_job_jd_record(plain_job)
+
+        let person = book.save("同事甲", "人物", "", "", [], .None)?
+        let exp = book.save("我和同事甲整理了交付问题，写了清单，后来两组采用了我的清单。", "经历", "上月", "", [person.key()], .None)?
+        let abody = format_achievement_body(AchievementDraft { action: "编写交付检查清单", result: "两组采用了清单" })?
+        let ach = book.save(abody, "项目", "上月", "", [exp.key()], .None)?
+
+        let jd1_draft = JobJdDraft {
+            title: "流程改进专员",
+            requirements: ["编写并推动检查清单落地", "跨团队沟通协调"],
+            checks: [
+                JdReqCheck { req_index: 1u64, reviewed: true, keys: [ach.key(), exp.key()] },
+                JdReqCheck { req_index: 2u64, reviewed: false, keys: [] },
+            ],
+        }
+        let jd1_body = format_job_jd_body(jd1_draft)?
+        let jd1 = book.save(jd1_body, "求职", "本月", "", [ach.key(), exp.key()], .None)?
+        assert is_job_jd_record(jd1) && jd1.version == 1u64
+        assert format_job_jd_body(jd1_draft)? == jd1_body
+
+        let files_before = std.sys.Fs.list(data)?.len()
+        let bad1 = try book.save("${JOB_JD_HEADER}\n- 岗位名称：坏格式", "求职", "", "", [], .None)
+        assert bad1.is_err()
+        if bad1 is .Err(e) { assert e.message().contains("岗位 JD 格式无效") }
+
+        let missing_in_links = format_job_jd_body(JobJdDraft {
+            title: "甲", requirements: ["做事"], checks: [JdReqCheck { req_index: 1u64, reviewed: true, keys: [exp.key()] }],
+        })?
+        let e_missing = try book.save(missing_in_links, "求职", "", "", [], .None)
+        assert e_missing.is_err()
+
+        let person_body = format_job_jd_body(JobJdDraft {
+            title: "甲", requirements: ["做事"], checks: [JdReqCheck { req_index: 1u64, reviewed: true, keys: [person.key()] }],
+        })?
+        let bad_person = try book.save(person_body, "求职", "", "", [person.key()], .None)
+        assert bad_person.is_err()
+        if bad_person is .Err(e) { assert e.message().contains("经历原文或成果整理") }
+
+        let ghost_key = "9999999999999999.1"
+        let ghost_body = format_job_jd_body(JobJdDraft {
+            title: "甲", requirements: ["做事"], checks: [JdReqCheck { req_index: 1u64, reviewed: false, keys: [ghost_key.clone()] }],
+        })?
+        let e_ghost = try book.save(ghost_body, "求职", "", "", [ghost_key], .None)
+        assert e_ghost.is_err()
+        assert std.sys.Fs.list(data)?.len() == files_before
+
+        let jd2_body = format_job_jd_body(JobJdDraft {
+            title: "流程改进专员（校正版）",
+            requirements: ["编写并推动检查清单落地（一组试用）"],
+            checks: [JdReqCheck { req_index: 1u64, reviewed: false, keys: [exp.key()] }],
+        })?
+        let jd2 = book.save(jd2_body, "求职", "本月", "", [exp.key()], .Some(jd1.clone()))?
+        assert jd2.version == 2u64 && jd2.uid == jd1.uid
+        let old_read = Record.read(join_path(data, "${jd1.uid}.1.md"), jd1.uid, 1u64)?
+        assert old_read.body == jd1_body
+
+        let reopened = Archive.open(data, app, false)?
+        let idx2 = find_record_index(reopened.records, jd2.key()) ?? u64.MAX
+        assert idx2 != u64.MAX
+        let rp = parse_job_jd_body(reopened.records[idx2].body)
+        if rp is .Some(p) {
+            assert p.title == "流程改进专员（校正版）" && p.requirements.len() == 1u64
+        } else { assert false }
+        assert reopened.needs_review(jd2) == false
+
+        let broken_legacy = jd_test_rec("ccccccccccccccc1", "求职", [], "${JOB_JD_HEADER}\n- 岗位名称：旧库碰巧同首行但只有一行")
+        std.sys.Fs.write(join_path(data, "${broken_legacy.uid}.1.md"), std.bytes.of_str(broken_legacy.markdown()))?
+        let reopened2 = Archive.open(data, app, false)?
+        let bidx = find_record_index(reopened2.records, broken_legacy.key()) ?? u64.MAX
+        assert bidx != u64.MAX
+        assert is_job_jd_record(reopened2.records[bidx])
+        assert parse_job_jd_body(reopened2.records[bidx].body) is .None
+        assert reopened2.records[bidx].body.contains("碰巧同首行")
+    }
+}

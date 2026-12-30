@@ -13,10 +13,10 @@ import { GoalsView } from "./workViewGoals"
 import { DecisionsView } from "./workViewDecisions"
 
 export function WorkViews(props: WorkViewProps) {
-  const { filter, rows, all, book, select, edit, matches } = props
+  const { filter, rows, all, book, select, edit, matches, save, startAchievement } = props
   const idx = useMemo(() => buildIndex(rows, all, book), [rows, all, book])
   const tab: WorkTab = filter === "求职" || filter === "目标" || filter === "决策" || filter === "项目" ? filter : "项目"
-  if (tab === "求职") return <JobsView {...{ matches, rows, all, book, select, edit, idx }} filter={filter} />
+  if (tab === "求职") return <JobsView {...{ matches, rows, all, book, select, edit, idx, save, startAchievement }} filter={filter} />
   if (tab === "目标") return <GoalsView {...{ matches, rows, all, book, select, edit, idx }} filter={filter} />
   if (tab === "决策") return <DecisionsView {...{ matches, rows, all, book, select, edit, idx }} filter={filter} />
   return <ProjectsView {...{ matches, rows, all, book, select, edit, idx }} filter={filter} />

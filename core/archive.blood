@@ -714,6 +714,9 @@ pub fn Archive.save(
         validate_achievement_body(record.body)?
     }
     record.validate(a.records)?
+    if record.kind == "求职" && is_job_jd_body(record.body) {
+        validate_job_jd_body(record.body, record.links, a.records)?
+    }
     publish(join_path(a.root, record_filename(record)), record.markdown())?
     a.records.push(record.clone())
     let found = false

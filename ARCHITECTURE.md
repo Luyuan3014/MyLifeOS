@@ -39,8 +39,10 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── archive.blood           档案核心：记录、版本、关联、复核、检索、无覆盖发布
 │   ├── evidence.blood          精确版本键解析与证据状态判定（缺失/旧版/撤回/待复核/可用性）
 │   ├── achievement.blood       成果正文格式校验、数字与工时核对、缺口追问与成果快照模型
+│   ├── jobmatch.blood          岗位 JD 正文格式、严格解析与写入侧关联校验（复用求职记录与精确版本链接）
 │   ├── archive_tests.blood     档案核心测试（真文件系统 + MemFs + 属性）
-│   └── achievement_tests.blood 证据与成果引擎测试（生命周期、隐私隔离、撤回/缺失、属性往返）
+│   ├── achievement_tests.blood 证据与成果引擎测试（生命周期、隐私隔离、撤回/缺失、属性往返）
+│   └── jobmatch_tests.blood    岗位 JD 格式、保存重开、非法拒写与旧库兼容测试
 ├── app/
 │   ├── session.blood           选档/保存会话编排与快照 JSON
 │   └── session_tests.blood     会话与界面桥接口测试
@@ -59,6 +61,7 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── ThemePicker.tsx         26 套深浅主题色板、预览与 localStorage 选择
 │   ├── today*.tsx / todayModel.ts  今日行动中心（重点与下一步、一句话记经历、近期推进、长期提醒）、24h 版本活动环、周视图、重点与缘由、待处理等及纯模型
 │   ├── achievements.tsx        经历成果仪表盘、证据核对卡片与成果编辑（复用 choose/save）
+│   ├── jobMatchModel.ts / jobMatchViews.tsx  岗位 JD 纯模型（格式/本地拆解/透明命中词匹配与三态派生）与求职页岗位匹配工作台
 │   ├── archiveViews.tsx / archive*.tsx / archiveModel.ts  全部/经历/人物/判断仪表盘带及模糊时间/关系模型
 │   ├── workViews.tsx / workView*.tsx / workViewModel.ts   项目/求职/目标/决策仪表盘带及纯派生模型
 │   ├── bridge.ts               强类型桥协议与选档不确定态保护
@@ -110,6 +113,8 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 **v0.2 今日行动中心的桥边界。** 前端桥仍只调用 `choose` 与 `save`，`SaveValues` 五字段、C 宿主校验、Blood 核心与第 1 版档案格式都不变，不新增后台、依赖或 `localStorage` 私人数据。行动复用 `kind = "项目"` 保存为普通记录：仅当前端严格解析到正文首行完整等于 `【MyLifeOS 今日行动 v1】`、其后恰好 `- 重点：`、`- 下一步：`、`- 状态：`、`- 回看：` 四行且状态为「进行中」或「已完成」时才识别为行动；其他类型、标记不在首行、缺行/多行或状态不明确的原文均按原记录处理。该标记与成果整理首行不同，不触发 `Archive.save` 的成果格式校验，也不进入 `build_achievements` 或今日待处理列表。状态只由本人明确选择、不按日期或正文猜完成；未完成行动由快照最新版中所有有效的「进行中」记录跨日保留。修订以当前精确 key 作为 `save` 的 `previous` 追加新版本并保留原记录已有的 `when`，旧版仍保留在全部记录中；继续下一步创建新记录时不让 `when` 继承旧日期。依据写入原有 `links` 精确版本，依据有新版时不自动替换。首页「一句话记经历」直接以 `kind = "经历"`、仅正文调用同一 `save`。`main.tsx` 的 `saveToday` 维护保存中计数与档案令牌：保存中禁用切换档案、选档中拒绝保存，迟到响应不写回新档案；提交失败保留输入，成功后用返回快照更新界面。近期推进与长期提醒只在 `todayModel.ts` 中按 `created` 的本地保存日期派生并明确标注口径，不把保存时间当业务结论。
 
+**v0.2.3 岗位 JD 匹配边界。** 岗位 JD 复用 `kind = "求职"` 与既有 `choose`/`save` 桥（不新增后台、依赖或 `localStorage` 私人数据，也不迁移第 1 版档案格式）：仅当正文首行完整等于 `【MyLifeOS 岗位JD v1】` 时识别为岗位 JD 候选；`Archive.save` 写入侧调用 `validate_job_jd_body` 校验岗位名称、1–64 条要求与可选「- 核对：序号|已确认或待核实|精确版本编号列表」行，并要求核对编号属于 `links` 且指向经历原文或成果整理记录（非法时返回 `ArchiveError.Invalid` 拒写、不写文件）。`Archive.open`/`reload` 不因旧库中碰巧同首行但格式不符的求职记录阻塞打开。本地拆解（`decomposeJdText`）与候选匹配（`matchJobRequirements`）只在前端纯模型中基于当前快照做确定性规则派生：拆解剥离栏目标题与列表编号、可人工增删改；匹配按中文二元词与英文词重叠给出可解释「命中词」并优先排列当前可用依据，不生成总分或匹配百分比，也不按关键词猜测结果。要求状态由持久化的「核对」行与 `resolveLinkedEvidence` 实时计算：只有本人确认且所有关联依据均为当前有效的经历原文或「已核对」成果时才是「已支持」；有不可用依据或未确认时为「待核实」；无关联依据为「缺少证据」（界面明示不代表不具备能力）。旧链接保留并支持回看新旧原文后手工改引，改引或修改要求后重置本人确认，必须经 `saveToday` 显式保存为新版本才写入档案。
+
 **Pulse 视图与上游 UI 映射。** 下表为当前落地的展示层对应关系（来源相对上游 `Observability/src`）。仪表盘只是同一快照的不同读法，不产生新业务记录或后台状态。
 
 | 本地视图 | 实现文件 | 上游 UI 来源 | 本地数据口径 |
@@ -121,7 +126,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | 人物 | `ArchiveViews`（`ui/archivePeople.tsx` 面板） | `app/memory/graph`、`components/wiki/KnowledgeGraph.tsx` | 只用双向显式 `links` 建图，不从正文猜人物；标签碰撞避让、焦点邻域与共同经历均指向精确版本 |
 | 判断 | `ArchiveViews`（模型在 `ui/archiveModel.ts` 的 `JUDGMENT_LANES`/`judgmentProfile`） | `app/review`（`ReviewViews.tsx` 的 `ageParts` 及复核队列思路） | 已撤回单列；未撤回时 `review` 归「依据有新版」；无新版但含撤回/缺失/无效引用或缺经历依据归「引用需检查」；其余按 `待确认`/`已确认`/其他状态分栏；年龄桶用 `created` |
 | 项目 | `WorkViews`（`ui/workViewProjects.tsx`） | `app/work`（page/WorkBoardView/WeekRing/NowView） | 看板按关联类型（成果/经历/其他/无关联）或版本修订与被引次数分组，不推测项目阶段；活动环按 `created` 本地日分 v1/修订；旧版引用逐条列出 |
-| 求职 | `WorkViews`（`ui/workViewJobs.tsx`） | `app/work`、`app/prioritize`、`app/atlas` 标记 | 版本轨迹按 `created` 排列并原样展示 `when`；覆盖矩阵只看 `links` 指向的经历、已核对且非旧版成果、已确认判断、人物与旧版引用，不用关键词猜投递阶段 |
+| 求职 | `WorkViews`（`ui/workViewJobs.tsx`）与 `ui/jobMatchViews.tsx` 岗位匹配工作台 | `app/work`、`app/prioritize`、`app/atlas` 标记 | 顶部新增岗位 JD 与要求匹配区（JD 格式与持久化见下节）；下方原求职版本轨迹按 `created` 排列并原样展示 `when`；覆盖矩阵只看 `links` 指向的经历、已核对且非旧版成果、已确认判断、人物与旧版引用，不用关键词猜投递阶段 |
 | 目标 | `WorkViews`（`ui/workViewGoals.tsx`） | `app/telos/_v7`（app/sections/charts）、`app/hillclimb` 标记 | 关系边为目标间显式 `links`（A→B 即 A 引用 B），BFS 分层处理循环与孤立目标；行动近况看目标 `links` 引用的项目/求职/决策版本 |
 | 决策 | `WorkViews`（`ui/workViewDecisions.tsx`、`workViewShared.tsx`） | `app/prioritize`、`components/teams/DecisionCard.tsx`、`app/risk`、`app/atlas` 标记 | 依据构成统计所引判断 `state` 与经历有效性；对比台由本人选取决策并排对照，演变比较相邻版本的 `links` 增减，不自动评判选择优劣 |
 

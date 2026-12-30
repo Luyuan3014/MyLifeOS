@@ -165,11 +165,12 @@ function Row({record: r, select, active = false}: {record: SnapshotRecord; selec
   )
 }
 
-function Library({tab, rows, all, book, initial, edit, startAchievement}: {
+function Library({tab, rows, all, book, initial, edit, startAchievement, save}: {
   tab: string; rows: SnapshotRecord[]; all: Record<string, SnapshotRecord>; book: Snapshot
   initial: string | null
   edit: (draft: Draft) => void
-  startAchievement: (key: string) => void
+  startAchievement: (key: string | null) => void
+  save: (values: SaveValues, previous: string | null) => Promise<{ ok: true; key: string | null } | { ok: false; error: string }>
 }) {
   const [q, setQ] = useState("")
   const [picked, pick] = useState<string | null>(initial)
@@ -203,7 +204,7 @@ function Library({tab, rows, all, book, initial, edit, startAchievement}: {
   const typedRows = tab === "全部" ? rows : rows.filter(item => item.kind === tab)
   const defaultKind = isArchiveTab(tab) ? (tab === "全部" ? "经历" : tab) : (isWorkTab(tab) ? tab : "经历")
   const inCurrentFilter = r ? matches.some(m => m.uid === r.uid) : false
-  const dashboardProps = {filter: tab, matches, rows, all, book, select: openExact, edit}
+  const dashboardProps = {filter: tab, matches, rows, all, book, select: openExact, edit, save, startAchievement}
 
   return (
     <>
@@ -479,7 +480,7 @@ function App() {
                 onNew={key => startAchievement(key)} onEdit={a => setAchSeed(seedForEdit(a))} />
             ) : isLibraryTab(tab) ? (
               <Library key={tab + ":" + jumpSeq + ":" + (initial ?? "")} tab={tab} rows={rows} all={all} book={book}
-                initial={initial} edit={edit} startAchievement={key => startAchievement(key)} />
+                initial={initial} edit={edit} startAchievement={key => startAchievement(key)} save={saveToday} />
             ) : null}
           </PageShell>
         </main>
