@@ -150,6 +150,7 @@ cleanup:
 #include <string.h>
 #include <wchar.h>
 #include "WebView2.h"
+#include "ai_bridge.h"
 
 #define WM_APP_REQUEST (WM_APP + 1)
 #define WM_APP_INIT_FAILED (WM_APP + 2)
@@ -479,6 +480,8 @@ typedef struct RequestCheck {
     char id[80];
     char method[16];
     char error[128];
+    const char *params_start;
+    const char *params_end;
 } RequestCheck;
 
 static int validate_choose_params(const char *start, const char *end) {
@@ -743,6 +746,54 @@ static int validate_export_resume_params(const char *start, const char *end) {
     return seen == 7u && j_at_end(&c);
 }
 
+static int parse_null_span(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    j_skip(&c);
+    if (c.end - c.p >= 4 && memcmp(c.p, "null", 4u) == 0) c.p += 4;
+    else return 0;
+    j_skip(&c);
+    return c.p == c.end;
+}
+
+static int validate_ai_config_params(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    if (!j_expect(&c, '}')) return 0;
+    return j_at_end(&c);
+}
+
+static int validate_ai_configure_params(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    unsigned seen = 0u;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') return 0;
+    for (;;) {
+        char key[32];
+        if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+        if (!j_expect(&c, ':')) return 0;
+        const char *vs, *ve;
+        if (!j_capture_value(&c, &vs, &ve)) return 0;
+        if (strcmp(key, "baseUrl") == 0) {
+            if ((seen & 1u) || !parse_string_span(vs, ve, NULL, 0u, MYLIFEOS_AI_MAX_BASE_URL)) return 0;
+            seen |= 1u;
+        } else if (strcmp(key, "model") == 0) {
+            if ((seen & 2u) || !parse_string_span(vs, ve, NULL, 0u, MYLIFEOS_AI_MAX_MODEL)) return 0;
+            seen |= 2u;
+        } else if (strcmp(key, "apiKey") == 0) {
+            if ((seen & 4u) || !(parse_null_span(vs, ve) || parse_string_span(vs, ve, NULL, 0u, MYLIFEOS_AI_MAX_API_KEY))) return 0;
+            seen |= 4u;
+        } else {
+            return 0;
+        }
+        j_skip(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return 0;
+    }
+    return seen == 7u && j_at_end(&c);
+}
+
 static void validate_request(const char *json, size_t len, RequestCheck *out) {
     memset(out, 0, sizeof(*out));
     if (len > MYLIFEOS_MAX_REQUEST_BYTES) {
@@ -819,17 +870,23 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     else if (strcmp(method, "save") == 0) m_kind = 2;
     else if (strcmp(method, "resume_preview") == 0) m_kind = 3;
     else if (strcmp(method, "export_resume") == 0) m_kind = 4;
+    else if (strcmp(method, "ai_config") == 0) m_kind = 5;
+    else if (strcmp(method, "ai_configure") == 0) m_kind = 6;
     if (m_kind == 0) {
         snprintf(out->error, sizeof(out->error), "未知方法。");
         return;
     }
     strncpy(out->method, method, sizeof(out->method) - 1u);
     out->method[sizeof(out->method) - 1u] = '\0';
+    out->params_start = params_start;
+    out->params_end = params_end;
     int params_ok = 0;
     if (m_kind == 1) params_ok = validate_choose_params(params_start, params_end);
     else if (m_kind == 2) params_ok = validate_save_params(params_start, params_end);
     else if (m_kind == 3) params_ok = validate_resume_preview_params(params_start, params_end);
-    else params_ok = validate_export_resume_params(params_start, params_end);
+    else if (m_kind == 4) params_ok = validate_export_resume_params(params_start, params_end);
+    else if (m_kind == 5) params_ok = validate_ai_config_params(params_start, params_end);
+    else params_ok = validate_ai_configure_params(params_start, params_end);
     if (!params_ok) {
         snprintf(out->error, sizeof(out->error), "请求参数无效。");
         return;
@@ -863,6 +920,137 @@ static int post_fallback(const char *id, const char *error_utf8) {
     _snprintf(payload, sizeof(payload), "{\"id\":\"%s\",\"ok\":false,\"error\":\"%s\"}", id ? id : "", error_utf8);
     payload[sizeof(payload) - 1u] = '\0';
     return post_web_message_utf8((const uint8_t *)payload, strlen(payload));
+}
+
+typedef struct JsonField {
+    const char *start;
+    const char *end;
+    int found;
+} JsonField;
+
+static int extract_fields(const char *start, const char *end, const char *const *names, size_t count, JsonField *out) {
+    memset(out, 0, count * sizeof(*out));
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') {
+        c.p++;
+        return j_at_end(&c);
+    }
+    for (;;) {
+        char key[32];
+        if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+        if (!j_expect(&c, ':')) return 0;
+        const char *vs, *ve;
+        if (!j_capture_value(&c, &vs, &ve)) return 0;
+        size_t index = count;
+        for (size_t i = 0u; i < count; i++) {
+            if (strcmp(key, names[i]) == 0) {
+                index = i;
+                break;
+            }
+        }
+        if (index == count || out[index].found) return 0;
+        out[index].start = vs;
+        out[index].end = ve;
+        out[index].found = 1;
+        j_skip(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return 0;
+    }
+    return j_at_end(&c);
+}
+
+static int json_escape_append(char *out, size_t cap, size_t *pos, const char *text) {
+    static const char hex[] = "0123456789abcdef";
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        unsigned char ch = *p;
+        char tmp[8];
+        size_t n = 0u;
+        if (ch == '"' || ch == '\\') { tmp[0] = '\\'; tmp[1] = (char)ch; n = 2u; }
+        else if (ch == '\b') { tmp[0] = '\\'; tmp[1] = 'b'; n = 2u; }
+        else if (ch == '\f') { tmp[0] = '\\'; tmp[1] = 'f'; n = 2u; }
+        else if (ch == '\n') { tmp[0] = '\\'; tmp[1] = 'n'; n = 2u; }
+        else if (ch == '\r') { tmp[0] = '\\'; tmp[1] = 'r'; n = 2u; }
+        else if (ch == '\t') { tmp[0] = '\\'; tmp[1] = 't'; n = 2u; }
+        else if (ch < 0x20u) {
+            tmp[0] = '\\'; tmp[1] = 'u'; tmp[2] = '0'; tmp[3] = '0';
+            tmp[4] = hex[ch >> 4]; tmp[5] = hex[ch & 0x0Fu];
+            n = 6u;
+        } else {
+            tmp[0] = (char)ch;
+            n = 1u;
+        }
+        if (*pos + n >= cap) return 0;
+        memcpy(out + *pos, tmp, n);
+        *pos += n;
+    }
+    out[*pos] = '\0';
+    return 1;
+}
+
+static int post_ai_config(const char *id, const AiConfigView *cfg) {
+    char payload[8192];
+    size_t pos = 0u;
+    int n = snprintf(payload, sizeof(payload), "{\"id\":\"%s\",\"ok\":true,\"data\":{\"baseUrl\":\"", id);
+    if (n < 0 || (size_t)n >= sizeof(payload)) return -1;
+    pos = (size_t)n;
+    if (!json_escape_append(payload, sizeof(payload), &pos, cfg->baseUrl)) return -1;
+    n = snprintf(payload + pos, sizeof(payload) - pos, "\",\"model\":\"");
+    if (n < 0 || (size_t)n >= sizeof(payload) - pos) return -1;
+    pos += (size_t)n;
+    if (!json_escape_append(payload, sizeof(payload), &pos, cfg->model)) return -1;
+    n = snprintf(payload + pos, sizeof(payload) - pos, "\",\"hasKey\":%s}}", cfg->hasKey ? "true" : "false");
+    if (n < 0 || (size_t)n >= sizeof(payload) - pos) return -1;
+    pos += (size_t)n;
+    return post_web_message_utf8((const uint8_t *)payload, pos);
+}
+
+static void handle_ai_request(const RequestCheck *check) {
+    if (strcmp(check->method, "ai_config") == 0) {
+        AiConfigView cfg;
+        char error[256];
+        if (mylifeos_ai_get_config(&cfg, error, sizeof(error)) != 0) {
+            post_fallback(check->id, error);
+            return;
+        }
+        post_ai_config(check->id, &cfg);
+        return;
+    }
+    if (strcmp(check->method, "ai_configure") == 0) {
+        static const char *const names[3] = { "baseUrl", "model", "apiKey" };
+        JsonField fields[3];
+        if (!extract_fields(check->params_start, check->params_end, names, 3u, fields)) {
+            post_fallback(check->id, "请求参数无效。");
+            return;
+        }
+        char baseUrl[MYLIFEOS_AI_MAX_BASE_URL + 1u];
+        char model[MYLIFEOS_AI_MAX_MODEL + 1u];
+        char apiKey[MYLIFEOS_AI_MAX_API_KEY + 1u];
+        if (!parse_string_span(fields[0].start, fields[0].end, baseUrl, sizeof(baseUrl), MYLIFEOS_AI_MAX_BASE_URL) ||
+            !parse_string_span(fields[1].start, fields[1].end, model, sizeof(model), MYLIFEOS_AI_MAX_MODEL)) {
+            post_fallback(check->id, "请求参数无效。");
+            return;
+        }
+        int keyNull = parse_null_span(fields[2].start, fields[2].end);
+        apiKey[0] = '\0';
+        if (!keyNull && !parse_string_span(fields[2].start, fields[2].end, apiKey, sizeof(apiKey), MYLIFEOS_AI_MAX_API_KEY)) {
+            post_fallback(check->id, "请求参数无效。");
+            return;
+        }
+        AiConfigView cfg;
+        char error[256];
+        if (mylifeos_ai_configure(baseUrl, model, apiKey, keyNull, &cfg, error, sizeof(error)) != 0) {
+            SecureZeroMemory(apiKey, sizeof(apiKey));
+            post_fallback(check->id, error);
+            return;
+        }
+        SecureZeroMemory(apiKey, sizeof(apiKey));
+        post_ai_config(check->id, &cfg);
+        return;
+    }
+    post_fallback(check->id, "未知方法。");
 }
 
 __declspec(dllexport) int32_t mylifeos_host_respond(const uint8_t *ptr, size_t len) {
@@ -1467,6 +1655,12 @@ static void handle_posted_message(PostedMessage *item) {
     validate_request(utf8, len, &check);
     if (!check.ok) {
         post_fallback(check.id, check.error);
+        free(utf8);
+        return;
+    }
+    if (strncmp(check.method, "ai_", 3u) == 0) {
+        handle_ai_request(&check);
+        SecureZeroMemory(utf8, len);
         free(utf8);
         return;
     }

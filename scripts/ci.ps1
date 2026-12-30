@@ -135,6 +135,7 @@ function Get-CiStageSet([string]$Root, [string]$PwshExe, [string]$ReportDir, [st
             name = 'bridge-tests'
             run = ({
                 Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot 'scripts\verify-bridge.ps1'), '-ResultPath', (Join-Path $filterReport 'bridge-report.json')) $filterRoot
+                Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot 'scripts\verify-ai-bridge.ps1'), '-ResultPath', (Join-Path $filterReport 'ai-bridge-report.json')) $filterRoot
             }).GetNewClosure()
         },
         [ordered]@{

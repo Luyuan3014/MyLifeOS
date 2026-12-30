@@ -12,7 +12,7 @@ Package {
     ffi: Ffi {
         symbols: ["mylifeos_host_run"]
         windows: Link {
-            c_sources: ["webview_host.c"]
+            c_sources: ["webview_host.c", "ai_bridge.c"]
             include_dirs: ["vendor/webview2/include"]
             c_flags: ["-std=c11", "-DMYLIFEOS_HOST_ONLY", "-DCOBJMACROS", "-DUNICODE", "-D_UNICODE", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-deprecated-declarations"]
             libs: ["WebView2LoaderStatic", "ole32", "oleaut32", "shell32", "user32", "gdi32", "uuid", "advapi32", "shlwapi", "version"]
