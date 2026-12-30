@@ -228,4 +228,86 @@ const afterResyncPreview = bridge.resumePreview(rDraft)
 respond({ id: last().id, ok: true, data: rPreview })
 assert.deepEqual(await afterResyncPreview, rPreview)
 ok("chooseUncertain blocks preview and export until resync")
+
+const pItem = {
+  item_id: "g1", uid: "1111111111111111", kind: "目标", when: "2027 春", state: "",
+  body: "【MyLifeOS 规划目标 v1】\n- 标题：目标甲\n- 状态：进行中\n- 进度：0\n- 说明：\n- 结果：", links: [],
+}
+const batchOkData = {
+  batch_id: "b1", snapshot: snapshot("规"),
+  items: [
+    { item_id: "g1", ok: true, reused: false, key: "1111111111111111.1", error: "" },
+    { item_id: "m1", ok: false, reused: false, key: "", error: "模拟依赖失败" },
+  ],
+}
+
+const beforeUnconfirmed = count()
+const unconfirmed = await bridge.planSave({ batchId: "b1", items: [pItem], confirmed: false })
+assert.ok("error" in unconfirmed)
+assert.equal(count(), beforeUnconfirmed)
+
+const rfr1 = bridge.refresh()
+assert.equal(last().method, "refresh")
+assert.deepEqual(last().params, {})
+respond({ id: last().id, ok: true, data: snapshot("刷") })
+assert.equal((await rfr1).folder, "刷")
+const rfr2 = bridge.refresh()
+respond({ id: last().id, ok: true, data: { tag: "ok" } })
+assert.ok("error" in (await rfr2))
+ok("planSave unconfirmed guard and refresh request/validation")
+
+const ps1 = bridge.planSave({ batchId: "b1", items: [pItem], confirmed: true })
+assert.equal(last().method, "plan_save")
+assert.equal(last().params.batch_id, "b1")
+assert.equal(last().params.confirmed, true)
+assert.deepEqual(last().params.items, [pItem])
+respond({ id: last().id, ok: true, data: batchOkData })
+assert.deepEqual(await ps1, batchOkData)
+
+const psBadShape = bridge.planSave({ batchId: "b1", items: [pItem], confirmed: true })
+respond({ id: last().id, ok: true, data: { batch_id: "b1", snapshot: snapshot("规"), items: [{ item_id: "g1", ok: true, reused: false, key: "", error: "" }] } })
+const badShapeRes = await psBadShape
+assert.ok("error" in badShapeRes && badShapeRes.uncertain === true)
+
+const psTrap = bridge.planSave({ batchId: "b1", items: [pItem], confirmed: true })
+respond({ id: last().id, ok: false, error: "无法确认规划批次保存结果，请保留草稿并用原批次重试核对" })
+const trapRes = await psTrap
+assert.ok("error" in trapRes && trapRes.uncertain === true)
+
+const psPreflightErr = bridge.planSave({ batchId: "b1", items: [pItem], confirmed: true })
+respond({ id: last().id, ok: false, error: "条目 g1 校验失败：模拟预检错误（整批未写入）" })
+const preErr = await psPreflightErr
+assert.ok("error" in preErr && preErr.uncertain === undefined)
+ok("planSave partial outcome, uncertain malformed/trap, clean preflight error")
+
+const beforePsTimeout = new Set(timers.keys())
+const psTimeoutP = bridge.planSave({ batchId: "b1", items: [pItem], confirmed: true })
+const psTimeoutId = [...timers.keys()].find(k => !beforePsTimeout.has(k))
+assert.equal(timerDelays.get(psTimeoutId), 120000)
+timers.get(psTimeoutId)()
+const psTimeoutRes = await psTimeoutP
+assert.ok("error" in psTimeoutRes && psTimeoutRes.uncertain === true && /超时/.test(psTimeoutRes.error))
+const afterPsTimeoutRefresh = bridge.refresh()
+respond({ id: last().id, ok: true, data: snapshot("刷后") })
+assert.equal((await afterPsTimeoutRefresh).folder, "刷后")
+const retryAfterTimeout = bridge.planSave({ batchId: "b1", items: [pItem], confirmed: true })
+assert.equal(last().method, "plan_save")
+respond({ id: last().id, ok: true, data: { batch_id: "b1", snapshot: snapshot("重"), items: [{ item_id: "g1", ok: true, reused: true, key: "1111111111111111.1", error: "" }] } })
+const retryRes = await retryAfterTimeout
+assert.ok(retryRes.items[0].reused === true)
+ok("planSave timeout is uncertain and does not block refresh/retry")
+
+const uncPlanChoose = armChoose()
+timers.get(uncPlanChoose.timerId)()
+await assert.rejects(uncPlanChoose.pending, /请求超时/)
+const beforeBlockedPlanOps = count()
+const blockedPlanSave = await bridge.planSave({ batchId: "b1", items: [pItem], confirmed: true })
+const blockedRefresh = await bridge.refresh()
+assert.ok("error" in blockedPlanSave && blockedPlanSave.uncertain === undefined)
+assert.ok("error" in blockedRefresh)
+assert.equal(count(), beforeBlockedPlanOps)
+const resyncChoose2 = bridge.choose()
+respond({ id: last().id, ok: true, data: snapshot("恢复") })
+await resyncChoose2
+ok("chooseUncertain blocks planSave and refresh until resync")
 console.log(JSON.stringify({passed: true, checks}))

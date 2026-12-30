@@ -139,6 +139,11 @@ __declspec(dllexport) int32_t mylifeos_handle_request(const uint8_t *req, size_t
         g_trap_code = 4;
         return 0;
     }
+    if (strncmp(id, "trap-plan-save", 14) == 0) {
+        append_bytes("trap_plan_writes.bin", "P", 1);
+        g_trap_code = 4;
+        return 0;
+    }
     if (strncmp(id, "double-respond", 14) == 0) {
         respond_ok(id);
         char buf[512];

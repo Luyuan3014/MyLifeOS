@@ -41,6 +41,8 @@ priv const MAX_RESUME_ITEMS: u64 = 128u64
 priv const MAX_WHEN_BYTES: u64 = 4096u64
 priv const MAX_BODY_BYTES: u64 = 8388608u64
 priv const MAX_LINKS: u64 = 256u64
+priv const MAX_PLAN_ITEMS: u64 = 64u64
+priv const MAX_PLAN_BODY_BYTES: u64 = 65536u64
 
 @derive(std.Json)
 priv struct ChooseResponse {
@@ -54,6 +56,13 @@ priv struct SaveResponse {
     id: str
     ok: bool
     data: mylifeos.app.Snapshot
+}
+
+@derive(std.Json)
+priv struct PlanSaveResponse {
+    id: str
+    ok: bool
+    data: mylifeos.app.PlanSaveOutcome
 }
 
 @derive(std.Json)
@@ -88,6 +97,8 @@ priv enum RequestError {
 priv enum ParsedRequest {
     Choose { id: str },
     Save { id: str, values: mylifeos.app.SaveValues, previous: Option<str> },
+    PlanSave { id: str, batch_id: str, confirmed: bool, items: Vec<mylifeos.app.PlanSaveItemInput> },
+    Refresh { id: str },
     ResumePreview { id: str, draft: mylifeos.core.ResumeDraftInput },
     ExportResume { id: str, draft: mylifeos.core.ResumeDraftInput, expected_text: str, confirmed: bool },
 }
@@ -194,6 +205,30 @@ priv fn parse_request(req: [u8]) -> Result<ParsedRequest, RequestError> {
         if params.len() != 0u64 { return .Err(RequestError.BadParams) }
         return .Ok(ParsedRequest.Choose { id })
     }
+    if method == "refresh" {
+        if params.len() != 0u64 { return .Err(RequestError.BadParams) }
+        return .Ok(ParsedRequest.Refresh { id })
+    }
+    if method == "plan_save" {
+        if params.len() != 3u64 { return .Err(RequestError.BadParams) }
+        let batch_id = match field_string(params, "batch_id", MAX_SMALL_STRING) {
+            .Some(s) => if is_safe_id(s) { s } else { return .Err(RequestError.BadParams) },
+            .None => return .Err(RequestError.BadParams),
+        }
+        let confirmed = match field_bool(params, "confirmed") {
+            .Some(b) => b,
+            .None => return .Err(RequestError.BadParams),
+        }
+        let items_node = match params.get("items") {
+            .Some(n) => n,
+            .None => return .Err(RequestError.BadParams),
+        }
+        let items = match parse_plan_items_node(items_node) {
+            .Some(xs) => xs,
+            .None => return .Err(RequestError.BadParams),
+        }
+        return .Ok(ParsedRequest.PlanSave { id, batch_id, confirmed, items })
+    }
     if method == "resume_preview" {
         if params.len() != 1u64 { return .Err(RequestError.BadParams) }
         let draft = match parse_resume_draft_node(params) {
@@ -281,6 +316,68 @@ priv fn field_bool(obj: std.json.DocNode, key: str) -> Option<bool> {
         .Some(node) => node.as_bool(),
         .None => .None,
     }
+}
+
+priv fn parse_plan_item_node(item_node: std.json.DocNode) -> Option<mylifeos.app.PlanSaveItemInput> {
+    if !item_node.is_object() || item_node.len() != 7u64 { return .None }
+    let item_id = match field_string(item_node, "item_id", MAX_SMALL_STRING) {
+        .Some(s) => if is_safe_id(s) { s } else { return .None },
+        .None => return .None,
+    }
+    let uid = match field_string(item_node, "uid", MAX_SMALL_STRING) {
+        .Some(s) => if mylifeos.core.is_plan_uid(s) { s } else { return .None },
+        .None => return .None,
+    }
+    let kind = match field_string(item_node, "kind", MAX_SMALL_STRING) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let when = match field_string(item_node, "when", MAX_WHEN_BYTES) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let state = match field_string(item_node, "state", MAX_SMALL_STRING) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let body = match field_string(item_node, "body", MAX_PLAN_BODY_BYTES) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let links_node = match item_node.get("links") {
+        .Some(n) => n,
+        .None => return .None,
+    }
+    if !links_node.is_array() || links_node.len() > MAX_LINKS { return .None }
+    let links: Vec<str> = []
+    for j in 0..links_node.len() {
+        let ln = match links_node.at(j) {
+            .Some(n) => n,
+            .None => return .None,
+        }
+        let s = match parse_string_limited(ln, MAX_SMALL_STRING) {
+            .Some(s) => s,
+            .None => return .None,
+        }
+        links.push(s)
+    }
+    .Some(mylifeos.app.PlanSaveItemInput { item_id, uid, kind, when, state, body, links })
+}
+
+priv fn parse_plan_items_node(node: std.json.DocNode) -> Option<Vec<mylifeos.app.PlanSaveItemInput>> {
+    if !node.is_array() || node.len() == 0u64 || node.len() > MAX_PLAN_ITEMS { return .None }
+    let items: Vec<mylifeos.app.PlanSaveItemInput> = []
+    for i in 0..node.len() {
+        let n = match node.at(i) {
+            .Some(n) => n,
+            .None => return .None,
+        }
+        match parse_plan_item_node(n) {
+            .Some(it) => items.push(it),
+            .None => return .None,
+        }
+    }
+    .Some(items)
 }
 
 priv fn parse_resume_items_node(node: std.json.DocNode) -> Option<Vec<mylifeos.core.ResumeDraftItem>> {
@@ -385,6 +482,11 @@ priv fn send_save(id: str, data: mylifeos.app.Snapshot) needs { Host } {
     let _ = Host.respond(std.json.encode(response))
 }
 
+priv fn send_plan_save(id: str, data: mylifeos.app.PlanSaveOutcome) -> bool needs { Host } {
+    let response = PlanSaveResponse { id: id.clone(), ok: true, data: data.clone() }
+    Host.respond(std.json.encode(response)) == 0
+}
+
 priv fn dispatch(
     request: ParsedRequest,
     mut session: mylifeos.app.Session,
@@ -405,6 +507,14 @@ priv fn dispatch(
             mylifeos.app.SessionResult.Ok { snapshot } => send_save(id, snapshot),
             mylifeos.app.SessionResult.Error { message } => send_error(id, message),
             mylifeos.app.SessionResult.Cancelled => send_error(id, "保存未完成。"),
+        },
+        ParsedRequest.PlanSave { id, batch_id, confirmed, items } => match mylifeos.app.Session.save_plan(mut session, batch_id, items, confirmed) {
+            .Ok(outcome) => { let _ = send_plan_save(id, outcome) },
+            .Err(message) => send_error(id, message),
+        },
+        ParsedRequest.Refresh { id } => match mylifeos.app.Session.refresh(mut session) {
+            .Ok(snap) => send_save(id, snap),
+            .Err(message) => send_error(id, message),
         },
         ParsedRequest.ResumePreview { id, draft } => match mylifeos.app.Session.resume_preview(session, draft) {
             .Some(pv) => { let _ = send_preview(id, pv) },
