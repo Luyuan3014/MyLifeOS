@@ -154,6 +154,7 @@ cleanup:
 
 #define WM_APP_REQUEST (WM_APP + 1)
 #define WM_APP_INIT_FAILED (WM_APP + 2)
+#define WM_APP_AI_EVENT (WM_APP + 3)
 #define TIMER_INIT 1
 #define MAX_SMALL_STRING 64u
 #define MAX_WHEN_BYTES 4096u
@@ -794,6 +795,59 @@ static int validate_ai_configure_params(const char *start, const char *end) {
     return seen == 7u && j_at_end(&c);
 }
 
+static int validate_ai_chat_params(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    unsigned seen = 0u;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') return 0;
+    for (;;) {
+        char key[32];
+        if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+        if (!j_expect(&c, ':')) return 0;
+        const char *vs, *ve;
+        if (!j_capture_value(&c, &vs, &ve)) return 0;
+        if (strcmp(key, "baseUrl") == 0) {
+            if ((seen & 1u) || !parse_string_span(vs, ve, NULL, 0u, MYLIFEOS_AI_MAX_BASE_URL)) return 0;
+            seen |= 1u;
+        } else if (strcmp(key, "model") == 0) {
+            if ((seen & 2u) || !parse_string_span(vs, ve, NULL, 0u, MYLIFEOS_AI_MAX_MODEL)) return 0;
+            seen |= 2u;
+        } else if (strcmp(key, "prompt") == 0) {
+            if ((seen & 4u) || !parse_string_span(vs, ve, NULL, 0u, MYLIFEOS_AI_MAX_PROMPT_BYTES)) return 0;
+            seen |= 4u;
+        } else if (strcmp(key, "confirmed") == 0) {
+            if ((seen & 8u) || !parse_bool_span(vs, ve)) return 0;
+            seen |= 8u;
+        } else {
+            return 0;
+        }
+        j_skip(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return 0;
+    }
+    return seen == 15u && j_at_end(&c);
+}
+
+static int validate_ai_cancel_params(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') return 0;
+    char key[32];
+    if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+    if (strcmp(key, "requestId") != 0) return 0;
+    if (!j_expect(&c, ':')) return 0;
+    const char *vs, *ve;
+    if (!j_capture_value(&c, &vs, &ve)) return 0;
+    char request_id[80];
+    if (!parse_string_span(vs, ve, request_id, sizeof(request_id), MAX_SMALL_STRING) || !is_safe_id_str(request_id)) return 0;
+    j_skip(&c);
+    if (!j_expect(&c, '}')) return 0;
+    return j_at_end(&c);
+}
+
 static void validate_request(const char *json, size_t len, RequestCheck *out) {
     memset(out, 0, sizeof(*out));
     if (len > MYLIFEOS_MAX_REQUEST_BYTES) {
@@ -872,6 +926,8 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     else if (strcmp(method, "export_resume") == 0) m_kind = 4;
     else if (strcmp(method, "ai_config") == 0) m_kind = 5;
     else if (strcmp(method, "ai_configure") == 0) m_kind = 6;
+    else if (strcmp(method, "ai_chat") == 0) m_kind = 7;
+    else if (strcmp(method, "ai_cancel") == 0) m_kind = 8;
     if (m_kind == 0) {
         snprintf(out->error, sizeof(out->error), "未知方法。");
         return;
@@ -886,7 +942,9 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     else if (m_kind == 3) params_ok = validate_resume_preview_params(params_start, params_end);
     else if (m_kind == 4) params_ok = validate_export_resume_params(params_start, params_end);
     else if (m_kind == 5) params_ok = validate_ai_config_params(params_start, params_end);
-    else params_ok = validate_ai_configure_params(params_start, params_end);
+    else if (m_kind == 6) params_ok = validate_ai_configure_params(params_start, params_end);
+    else if (m_kind == 7) params_ok = validate_ai_chat_params(params_start, params_end);
+    else params_ok = validate_ai_cancel_params(params_start, params_end);
     if (!params_ok) {
         snprintf(out->error, sizeof(out->error), "请求参数无效。");
         return;
@@ -913,6 +971,10 @@ static int post_web_message_utf8(const uint8_t *ptr, size_t len) {
     HRESULT hr = ICoreWebView2_PostWebMessageAsString(g_webview, wide);
     free(wide);
     return SUCCEEDED(hr) ? 0 : -4;
+}
+
+static int ai_emit_web_message(const char *json, size_t len) {
+    return post_web_message_utf8((const uint8_t *)json, len);
 }
 
 static int post_fallback(const char *id, const char *error_utf8) {
@@ -1048,6 +1110,61 @@ static void handle_ai_request(const RequestCheck *check) {
         }
         SecureZeroMemory(apiKey, sizeof(apiKey));
         post_ai_config(check->id, &cfg);
+        return;
+    }
+    if (strcmp(check->method, "ai_chat") == 0) {
+        static const char *const names[4] = { "baseUrl", "model", "prompt", "confirmed" };
+        JsonField fields[4];
+        if (!extract_fields(check->params_start, check->params_end, names, 4u, fields)) {
+            post_fallback(check->id, "请求参数无效。");
+            return;
+        }
+        char baseUrl[MYLIFEOS_AI_MAX_BASE_URL + 1u];
+        char model[MYLIFEOS_AI_MAX_MODEL + 1u];
+        char prompt[MYLIFEOS_AI_MAX_PROMPT_BYTES + 1u];
+        if (!parse_string_span(fields[0].start, fields[0].end, baseUrl, sizeof(baseUrl), MYLIFEOS_AI_MAX_BASE_URL) ||
+            !parse_string_span(fields[1].start, fields[1].end, model, sizeof(model), MYLIFEOS_AI_MAX_MODEL) ||
+            !parse_string_span(fields[2].start, fields[2].end, prompt, sizeof(prompt), MYLIFEOS_AI_MAX_PROMPT_BYTES)) {
+            SecureZeroMemory(prompt, sizeof(prompt));
+            post_fallback(check->id, "请求参数无效。");
+            return;
+        }
+        JsonCursor bc = { fields[3].start, fields[3].end };
+        j_skip(&bc);
+        int confirmed = (bc.end - bc.p >= 4 && memcmp(bc.p, "true", 4u) == 0);
+        if (!confirmed) {
+            SecureZeroMemory(prompt, sizeof(prompt));
+            post_fallback(check->id, "请先确认后再发送。");
+            return;
+        }
+        char error[256];
+        int32_t chat_rc = mylifeos_ai_chat(check->id, baseUrl, model, prompt, error, sizeof(error));
+        SecureZeroMemory(prompt, sizeof(prompt));
+        if (chat_rc != 0) {
+            post_fallback(check->id, error);
+            return;
+        }
+        return;
+    }
+    if (strcmp(check->method, "ai_cancel") == 0) {
+        static const char *const names[1] = { "requestId" };
+        JsonField fields[1];
+        if (!extract_fields(check->params_start, check->params_end, names, 1u, fields)) {
+            post_fallback(check->id, "请求参数无效。");
+            return;
+        }
+        char request_id[80];
+        if (!parse_string_span(fields[0].start, fields[0].end, request_id, sizeof(request_id), MAX_SMALL_STRING) ||
+            !is_safe_id_str(request_id)) {
+            post_fallback(check->id, "请求参数无效。");
+            return;
+        }
+        mylifeos_ai_cancel(request_id);
+        char payload[160];
+        int n = snprintf(payload, sizeof(payload), "{\"id\":\"%s\",\"ok\":true,\"data\":true}", check->id);
+        if (n > 0 && (size_t)n < sizeof(payload)) {
+            post_web_message_utf8((const uint8_t *)payload, (size_t)n);
+        }
         return;
     }
     post_fallback(check->id, "未知方法。");
@@ -1730,10 +1847,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
             g_exit_code = 3;
             DestroyWindow(hwnd);
             return 0;
+        case WM_APP_AI_EVENT:
+            mylifeos_ai_dispatch((uintptr_t)lParam);
+            return 0;
         case WM_CLOSE:
+            mylifeos_ai_stop(hwnd);
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
+            mylifeos_ai_stop(hwnd);
             cleanup_webview();
             PostQuitMessage(0);
             return 0;
@@ -1847,6 +1969,11 @@ int32_t mylifeos_host_run(void) {
         CoUninitialize();
         return 2;
     }
+    if (mylifeos_ai_init(g_hwnd, WM_APP_AI_EVENT, ai_emit_web_message) != 0) {
+        DestroyWindow(g_hwnd);
+        CoUninitialize();
+        return 2;
+    }
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
     UpdateWindow(g_hwnd);
     SetTimer(g_hwnd, TIMER_INIT, 15000u, NULL);
@@ -1858,6 +1985,7 @@ int32_t mylifeos_host_run(void) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    mylifeos_ai_stop(g_hwnd);
     cleanup_webview();
     CoUninitialize();
     return g_exit_code;

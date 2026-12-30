@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>AI Bridge Verification</title></head>
+<body><pre id="status">running</pre>
+<script>
+const MOCK = "http://127.0.0.1:__PORT__";
+const TEST_KEY = "__TEST_KEY__";
+const MODE = "__MODE__";
+let seq = 0;
+const all = [];
+const byId = new Map();
+let nonStringMessages = 0;
+let parseErrors = 0;
+let keyLeakCount = 0;
+
+window.chrome.webview.addEventListener("message", (e) => {
+  if (typeof e.data !== "string") { nonStringMessages++; return; }
+  if (e.data.includes(TEST_KEY)) keyLeakCount++;
+  let msg;
+  try { msg = JSON.parse(e.data); } catch (_) { parseErrors++; return; }
+  all.push({raw: e.data, msg});
+  if (msg && typeof msg.id === "string") {
+    const arr = byId.get(msg.id) || [];
+    arr.push({raw: e.data, msg});
+    byId.set(msg.id, arr);
+  }
+});
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const nextId = () => `req-${++seq}`;
+const postRaw = (id, method, params) => window.chrome.webview.postMessage(JSON.stringify({id, method, params}));
+const hasOk = (msg) => !!msg && Object.prototype.hasOwnProperty.call(msg, "ok");
+
+function waitFor(id, predicate, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    const started = performance.now();
+    (function poll() {
+      const arr = byId.get(id) || [];
+      for (const item of arr) {
+        if (predicate(item.msg)) { resolve(item); return; }
+      }
+      if (performance.now() - started > timeoutMs) { resolve(null); return; }
+      setTimeout(poll, 10);
+    })();
+  });
+}
+
+async function call(method, params, timeoutMs = 10000) {
+  const id = nextId();
+  postRaw(id, method, params);
+  const res = await waitFor(id, hasOk, timeoutMs);
+  return res ? res.msg : {id, timeout: true, ok: false, error: "client-timeout"};
+}
+
+async function chat(params, timeoutMs = 15000) {
+  const id = nextId();
+  postRaw(id, "ai_chat", params);
+  const terminal = await waitFor(id, hasOk, timeoutMs);
+  const items = byId.get(id) || [];
+  const chunks = items.filter((it) => typeof it.msg.chunk === "string");
+  const badNonTerminal = items.filter((it) => !hasOk(it.msg) && typeof it.msg.chunk !== "string").length;
+  return {id, terminal: terminal ? terminal.msg : null, items, chunks, badNonTerminal};
+}
+
+function decodeBase64Bytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function concatChunks(chunks) {
+  const parts = chunks.map((c) => decodeBase64Bytes(c.msg.chunk));
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const bytes = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) { bytes.set(p, pos); pos += p.length; }
+  return {bytes, text: new TextDecoder("utf-8", {fatal: true}).decode(bytes)};
+}
+
+function check(out, name, ok) {
+  out.checks[name] = !!ok;
+  if (!ok) out.failures.push(name);
+}
+
+async function report(out) {
+  out.nonStringMessages = nonStringMessages;
+  out.parseErrors = parseErrors;
+  out.keyLeakCount = keyLeakCount;
+  const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(out))));
+  const id = out.scriptError ? "req-error-report" : "req-report";
+  postRaw(id, "save", {values: {kind: "经历", when: "", state: "", body: "HARNESS_RESULT:" + b64, links: []}, previous: null});
+  await waitFor(id, hasOk, 5000);
+  document.getElementById("status").textContent = "reported";
+}
+
+async function runFull() {
+  const out = {mode: "full", checks: {}, failures: []};
+  const base = MOCK;
+  const mockV1 = base + "/v1";
+  const mockJson = base + "/json";
+  const mockEcho = base + "/echo";
+  const chatParams = (url, model, prompt) => ({baseUrl: url, model, prompt, confirmed: true});
+  let r;
+  let cr;
+
+  r = await call("ai_config", {});
+  check(out, "initial config empty", r.ok === true && r.data && r.data.baseUrl === "" && r.data.model === "" && r.data.hasKey === false);
+  r = await call("ai_config", {extra: 1});
+  check(out, "ai_config rejects extra", r.ok === false);
+  r = await call("ai_configure", {baseUrl: base + "/v1", model: "e2e-model"});
+  check(out, "ai_configure rejects missing apiKey", r.ok === false);
+  r = await call("ai_configure", {baseUrl: base + "/v1", model: "e2e-model", apiKey: TEST_KEY, extra: 1});
+  check(out, "ai_configure rejects extra", r.ok === false);
+  r = await call("ai_configure", {baseUrl: base + "/v1", model: "e2e-model", apiKey: 123});
+  check(out, "ai_configure rejects wrong key type", r.ok === false);
+  r = await call("ai_configure", {baseUrl: "http://api.example.com/v1", model: "m", apiKey: TEST_KEY});
+  check(out, "ai_configure rejects non-loopback http", r.ok === false);
+  r = await call("ai_configure", {baseUrl: "https://user:pass@api.example.com/v1", model: "m", apiKey: TEST_KEY});
+  check(out, "ai_configure rejects credentials", r.ok === false);
+  r = await call("ai_configure", {baseUrl: "https://api.example.com/v1?x=1", model: "m", apiKey: TEST_KEY});
+  check(out, "ai_configure rejects query", r.ok === false);
+  r = await call("ai_configure", {baseUrl: "https://api.example.com/v1#f", model: "m", apiKey: TEST_KEY});
+  check(out, "ai_configure rejects fragment", r.ok === false);
+  r = await call("ai_configure", {baseUrl: "https://api.example.com/v1", model: "m", apiKey: null});
+  check(out, "ai_configure rejects null on unconfigured", r.ok === false);
+
+  r = await call("ai_configure", {baseUrl: "https://api.example.com/v1/", model: "model-a", apiKey: TEST_KEY});
+  check(out, "ai_configure stores canonical config", r.ok === true && r.data.baseUrl === "https://api.example.com/v1" && r.data.model === "model-a" && r.data.hasKey === true);
+  r = await call("ai_config", {});
+  check(out, "ai_config returns saved config", r.ok === true && r.data.baseUrl === "https://api.example.com/v1" && r.data.model === "model-a" && r.data.hasKey === true);
+  r = await call("ai_configure", {baseUrl: "https://api.example.com/v1", model: "model-b", apiKey: null});
+  check(out, "ai_configure null keeps key same address", r.ok === true && r.data.model === "model-b" && r.data.hasKey === true);
+  r = await call("ai_configure", {baseUrl: "https://api2.example.com/v1", model: "model-b", apiKey: null});
+  check(out, "ai_configure null rejected on address change", r.ok === false);
+  r = await call("ai_config", {});
+  check(out, "failed address change keeps old config", r.ok === true && r.data.baseUrl === "https://api.example.com/v1" && r.data.model === "model-b" && r.data.hasKey === true);
+  r = await call("ai_configure", {baseUrl: mockV1, model: "e2e-model", apiKey: TEST_KEY});
+  check(out, "ai_configure mock endpoint with key", r.ok === true && r.data.baseUrl === mockV1 && r.data.hasKey === true);
+  r = await call("ai_configure", {baseUrl: mockV1, model: "e2e-model", apiKey: null});
+  check(out, "ai_configure null same mock keeps key", r.ok === true && r.data.hasKey === true);
+  r = await call("ai_configure", {baseUrl: mockJson, model: "e2e-model", apiKey: ""});
+  check(out, "ai_configure address change empty key clears", r.ok === true && r.data.hasKey === false);
+  r = await call("ai_configure", {baseUrl: mockV1, model: "e2e-model", apiKey: TEST_KEY});
+  check(out, "ai_configure restore mock key", r.ok === true && r.data.hasKey === true);
+
+  r = await call("ai_chat", {baseUrl: mockV1, model: "e2e-model", prompt: "x"});
+  check(out, "ai_chat missing confirmed rejected", r.ok === false);
+  r = await call("ai_chat", {baseUrl: mockV1, model: "e2e-model", prompt: "x", confirmed: false});
+  check(out, "ai_chat false confirmed rejected", r.ok === false && /确认/.test(r.error || ""));
+  r = await call("ai_chat", {baseUrl: mockV1, model: "e2e-model", prompt: "A".repeat(16385), confirmed: true});
+  check(out, "ai_chat over 16KiB rejected", r.ok === false);
+  r = await call("ai_chat", {baseUrl: base + "/other", model: "e2e-model", prompt: "x", confirmed: true});
+  check(out, "ai_chat mismatched baseUrl rejected", r.ok === false);
+  r = await call("ai_chat", {baseUrl: mockV1, model: "wrong-model", prompt: "x", confirmed: true});
+  check(out, "ai_chat mismatched model rejected", r.ok === false);
+  r = await call("ai_chat", {baseUrl: mockV1, model: "e2e-model", prompt: "x", confirmed: true, extra: 1});
+  check(out, "ai_chat extra field rejected", r.ok === false);
+
+  cr = await chat(chatParams(mockV1, "e2e-model", "测试提示词 \"引号\"\n换行"));
+  let decoded = null;
+  try { decoded = concatChunks(cr.chunks); } catch (_) {}
+  const expectedSse = "data: {\"choices\":[{\"delta\":{\"content\":\"你好，\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\ndata: [DONE]\n\n";
+  check(out, "stream terminal ok", cr.terminal && cr.terminal.ok === true && cr.terminal.data === true);
+  check(out, "stream chunks are base64 raw bytes", cr.chunks.length >= 1 && cr.badNonTerminal === 0 && decoded && decoded.text === expectedSse);
+  let sseContent = "";
+  let sseDone = false;
+  if (decoded) {
+    for (const line of decoded.text.split("\n")) {
+      if (!line.startsWith("data: ")) continue;
+      const payload = line.slice(6);
+      if (payload === "[DONE]") { sseDone = true; continue; }
+      try { const j = JSON.parse(payload); sseContent += j.choices[0].delta.content || ""; } catch (_) {}
+    }
+  }
+  check(out, "stream sse reference decoder", sseDone && sseContent === "你好，世界");
+  out.streamChunkCount = cr.chunks.length;
+
+  r = await call("ai_configure", {baseUrl: mockJson, model: "e2e-model", apiKey: TEST_KEY});
+  check(out, "configure json route", r.ok === true && r.data.hasKey === true);
+  cr = await chat(chatParams(mockJson, "e2e-model", "json"));
+  decoded = null;
+  try { decoded = concatChunks(cr.chunks); } catch (_) {}
+  check(out, "json response terminal ok", cr.terminal && cr.terminal.ok === true && cr.terminal.data === true);
+  check(out, "json response raw bytes", decoded && decoded.text === "{\"choices\":[{\"message\":{\"content\":\"普通响应\"}}]}");
+
+  r = await call("ai_configure", {baseUrl: base + "/error", model: "e2e-model", apiKey: TEST_KEY});
+  cr = await chat(chatParams(base + "/error", "e2e-model", "x"));
+  check(out, "http error terminal", cr.terminal && cr.terminal.ok === false && /HTTP 500/.test(cr.terminal.error || "") && !/server-secret/.test(cr.terminal.error || "") && cr.chunks.length === 0);
+
+  r = await call("ai_configure", {baseUrl: base + "/redirect", model: "e2e-model", apiKey: TEST_KEY});
+  cr = await chat(chatParams(base + "/redirect", "e2e-model", "x"));
+  check(out, "redirect rejected", cr.terminal && cr.terminal.ok === false && /重定向/.test(cr.terminal.error || "") && cr.chunks.length === 0);
+
+  r = await call("ai_configure", {baseUrl: base + "/big", model: "e2e-model", apiKey: TEST_KEY});
+  cr = await chat(chatParams(base + "/big", "e2e-model", "x"), 20000);
+  let bigBytes = 0;
+  for (const c of cr.chunks) {
+    try { bigBytes += decodeBase64Bytes(c.msg.chunk).length; } catch (_) { bigBytes = 99999999; }
+  }
+  check(out, "oversize rejected", cr.terminal && cr.terminal.ok === false && /过长/.test(cr.terminal.error || "") && bigBytes <= 1048576);
+
+  r = await call("ai_configure", {baseUrl: base + "/slow", model: "e2e-model", apiKey: TEST_KEY});
+  const cancelId = nextId();
+  postRaw(cancelId, "ai_chat", chatParams(base + "/slow", "e2e-model", "cancel"));
+  const firstChunk = await waitFor(cancelId, (m) => typeof m.chunk === "string", 5000);
+  check(out, "cancel target streaming", !!firstChunk);
+  r = await call("ai_cancel", {requestId: cancelId});
+  check(out, "ai_cancel returns true", r.ok === true && r.data === true);
+  const countAfterCancel = (byId.get(cancelId) || []).length;
+  await sleep(800);
+  const cancelItems = byId.get(cancelId) || [];
+  check(out, "cancel drops late messages", cancelItems.length === countAfterCancel && !cancelItems.some((it) => hasOk(it.msg)));
+  r = await call("ai_cancel", {requestId: "req-nonexistent"});
+  check(out, "cancel unknown id true", r.ok === true && r.data === true);
+  r = await call("ai_cancel", {requestId: 123});
+  check(out, "cancel rejects wrong requestId type", r.ok === false);
+  r = await call("ai_cancel", {requestId: "req-x", extra: 1});
+  check(out, "cancel rejects extra field", r.ok === false);
+
+  r = await call("ai_configure", {baseUrl: base + "/slow", model: "e2e-model", apiKey: TEST_KEY});
+  const concIds = [];
+  for (let i = 0; i < 4; i++) {
+    const id = nextId();
+    concIds.push(id);
+    postRaw(id, "ai_chat", chatParams(base + "/slow", "e2e-model", "conc" + i));
+  }
+  let allFirst = true;
+  for (const id of concIds) {
+    const c = await waitFor(id, (m) => typeof m.chunk === "string", 5000);
+    if (!c) allFirst = false;
+  }
+  check(out, "four concurrent streams started", allFirst);
+  r = await call("ai_chat", chatParams(base + "/slow", "e2e-model", "over"));
+  check(out, "fifth concurrent rejected", r.ok === false && /过多/.test(r.error || ""));
+  for (const id of concIds) { await call("ai_cancel", {requestId: id}); }
+  await sleep(500);
+  check(out, "concurrent cancelled no terminal", concIds.every((id) => !(byId.get(id) || []).some((it) => hasOk(it.msg))));
+
+  r = await call("ai_configure", {baseUrl: mockJson, model: "e2e-model", apiKey: TEST_KEY});
+  cr = await chat(chatParams(mockJson, "e2e-model", "recovery"));
+  check(out, "recovery after cancel", cr.terminal && cr.terminal.ok === true);
+
+  r = await call("ai_configure", {baseUrl: mockEcho, model: "persist-model", apiKey: TEST_KEY});
+  check(out, "leave persisted config", r.ok === true && r.data.baseUrl === mockEcho && r.data.model === "persist-model" && r.data.hasKey === true);
+  return out;
+}
+
+async function runPersist() {
+  const out = {mode: "persist", checks: {}, failures: []};
+  let r = await call("ai_config", {});
+  check(out, "persisted config loaded", r.ok === true && r.data.baseUrl === MOCK + "/echo" && r.data.model === "persist-model" && r.data.hasKey === true);
+  const cr = await chat({baseUrl: MOCK + "/echo", model: "persist-model", prompt: "persist-check", confirmed: true});
+  check(out, "persisted key chat ok", cr.terminal && cr.terminal.ok === true && cr.terminal.data === true);
+  return out;
+}
+
+async function runClose() {
+  await call("ai_configure", {baseUrl: MOCK + "/slow", model: "close-model", apiKey: TEST_KEY});
+  postRaw("req-close-target", "ai_chat", {baseUrl: MOCK + "/slow", model: "close-model", prompt: "close-test", confirmed: true});
+}
+
+(async () => {
+  try {
+    if (MODE === "full") await report(await runFull());
+    else if (MODE === "persist") await report(await runPersist());
+    else if (MODE === "close") await runClose();
+  } catch (err) {
+    await report({mode: MODE, scriptError: String(err && err.message || err), checks: {}, failures: []});
+  }
+})();
+</script></body></html>

@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <wincred.h>
+#include <winhttp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,21 +12,24 @@
 #include "ai_bridge.h"
 
 #define AI_PARSED_HOST_MAX 256u
-#define AI_CONFIG_BLOB_MAX 2048u
 
 typedef struct ParsedBaseUrl {
     int secure;
     int hasPort;
     unsigned port;
     char host[AI_PARSED_HOST_MAX];
+    char path[MYLIFEOS_AI_MAX_BASE_URL + 1u];
     char canonical[MYLIFEOS_AI_MAX_BASE_URL + 1u];
 } ParsedBaseUrl;
 
-typedef struct StoredConfig {
+typedef struct AiSnapshot {
     int present;
+    int hasKey;
     char baseUrl[MYLIFEOS_AI_MAX_BASE_URL + 1u];
     char model[MYLIFEOS_AI_MAX_MODEL + 1u];
-} StoredConfig;
+    char apiKey[MYLIFEOS_AI_MAX_API_KEY + 1u];
+    size_t apiKeyLen;
+} AiSnapshot;
 
 static int valid_api_key(const char *key, size_t len);
 static int parse_base_url(const char *input, ParsedBaseUrl *out, char *error, size_t error_cap);
@@ -69,7 +73,7 @@ static int validate_model(const char *model, char *error, size_t error_cap) {
     return 0;
 }
 
-static int build_target_name(wchar_t *out, size_t cap, const wchar_t *suffix) {
+static int ai_credential_target(wchar_t *out, size_t cap) {
     wchar_t base[128];
     base[0] = L'\0';
     DWORD n = GetEnvironmentVariableW(L"MYLIFEOS_AI_CREDENTIAL_TARGET", base, (DWORD)(sizeof(base) / sizeof(base[0])));
@@ -91,12 +95,8 @@ static int build_target_name(wchar_t *out, size_t cap, const wchar_t *suffix) {
         }
     }
     if (!use) wcscpy(base, L"MyLifeOS.AI");
-    int written = _snwprintf(out, cap, L"%ls.%ls", base, suffix);
-    if (written < 0 || (size_t)written >= cap) {
-        if (cap > 0u) out[0] = L'\0';
-        return 0;
-    }
-    out[cap - 1u] = L'\0';
+    if (wcslen(base) >= cap) return 0;
+    wcscpy(out, base);
     return 1;
 }
 
@@ -149,91 +149,88 @@ static int cred_delete(const wchar_t *target) {
     return err == ERROR_NOT_FOUND ? 0 : -1;
 }
 
-static int load_config(StoredConfig *cfg) {
-    memset(cfg, 0, sizeof(*cfg));
+static void ai_snapshot_clear(AiSnapshot *snap) {
+    SecureZeroMemory(snap, sizeof(*snap));
+}
+
+static int load_snapshot(AiSnapshot *snap) {
+    memset(snap, 0, sizeof(*snap));
     wchar_t target[160];
-    if (!build_target_name(target, sizeof(target) / sizeof(target[0]), L"Config")) return -1;
+    if (!ai_credential_target(target, sizeof(target) / sizeof(target[0]))) return -1;
     uint8_t *blob = NULL;
     size_t len = 0u;
     int found = 0;
     if (cred_read(target, &blob, &len, &found) != 0) return -1;
     if (!found) return 0;
-    if (blob && len > 0u && len <= AI_CONFIG_BLOB_MAX && memchr(blob, 0, len) == NULL) {
-        const char *s = (const char *)blob;
-        const char *nl = (const char *)memchr(s, '\n', len);
-        if (nl && memchr(nl + 1, '\n', len - (size_t)(nl + 1 - s)) == NULL) {
-            size_t blen = (size_t)(nl - s);
-            size_t mlen = len - blen - 1u;
-            if (blen > 0u && blen <= MYLIFEOS_AI_MAX_BASE_URL && mlen > 0u && mlen <= MYLIFEOS_AI_MAX_MODEL) {
-                char tmpBase[MYLIFEOS_AI_MAX_BASE_URL + 1u];
-                char tmpModel[MYLIFEOS_AI_MAX_MODEL + 1u];
-                memcpy(tmpBase, s, blen);
-                tmpBase[blen] = '\0';
-                memcpy(tmpModel, nl + 1, mlen);
-                tmpModel[mlen] = '\0';
-                ParsedBaseUrl parsed;
-                char ignored[8];
-                if (parse_base_url(tmpBase, &parsed, ignored, sizeof(ignored)) == 0 &&
-                    strcmp(parsed.canonical, tmpBase) == 0 &&
-                    validate_model(tmpModel, ignored, sizeof(ignored)) == 0) {
-                    memcpy(cfg->baseUrl, tmpBase, blen + 1u);
-                    memcpy(cfg->model, tmpModel, mlen + 1u);
-                    cfg->present = 1;
+    static const char magic[] = "MLAI1\n";
+    const size_t magic_len = 6u;
+    int ok = 0;
+    if (blob && len > magic_len && len <= CRED_MAX_CREDENTIAL_BLOB_SIZE &&
+        memcmp(blob, magic, magic_len) == 0 && memchr(blob, 0, len) == NULL) {
+        const char *s = (const char *)blob + magic_len;
+        size_t rest = len - magic_len;
+        const char *nl1 = (const char *)memchr(s, '\n', rest);
+        if (nl1) {
+            size_t url_len = (size_t)(nl1 - s);
+            const char *model_s = nl1 + 1;
+            size_t model_rest = rest - url_len - 1u;
+            const char *nl2 = (const char *)memchr(model_s, '\n', model_rest);
+            if (nl2) {
+                size_t model_len = (size_t)(nl2 - model_s);
+                const char *key_s = nl2 + 1;
+                size_t key_len = model_rest - model_len - 1u;
+                if (url_len > 0u && url_len <= MYLIFEOS_AI_MAX_BASE_URL &&
+                    model_len > 0u && model_len <= MYLIFEOS_AI_MAX_MODEL &&
+                    key_len <= MYLIFEOS_AI_MAX_API_KEY) {
+                    char tmp_url[MYLIFEOS_AI_MAX_BASE_URL + 1u];
+                    char tmp_model[MYLIFEOS_AI_MAX_MODEL + 1u];
+                    memcpy(tmp_url, s, url_len);
+                    tmp_url[url_len] = '\0';
+                    memcpy(tmp_model, model_s, model_len);
+                    tmp_model[model_len] = '\0';
+                    ParsedBaseUrl parsed;
+                    char ignored[8];
+                    if (parse_base_url(tmp_url, &parsed, ignored, sizeof(ignored)) == 0 &&
+                        strcmp(parsed.canonical, tmp_url) == 0 &&
+                        validate_model(tmp_model, ignored, sizeof(ignored)) == 0 &&
+                        (key_len == 0u || valid_api_key(key_s, key_len))) {
+                        memcpy(snap->baseUrl, tmp_url, url_len + 1u);
+                        memcpy(snap->model, tmp_model, model_len + 1u);
+                        if (key_len > 0u) {
+                            memcpy(snap->apiKey, key_s, key_len);
+                            snap->apiKey[key_len] = '\0';
+                            snap->apiKeyLen = key_len;
+                            snap->hasKey = 1;
+                        }
+                        snap->present = 1;
+                        ok = 1;
+                    }
                 }
             }
-        }
-    }
-    free(blob);
-    return 0;
-}
-
-static int load_key(char *out, size_t cap, size_t *out_len, int *found) {
-    out[0] = '\0';
-    *out_len = 0u;
-    *found = 0;
-    wchar_t target[160];
-    if (!build_target_name(target, sizeof(target) / sizeof(target[0]), L"Key")) return -1;
-    uint8_t *blob = NULL;
-    size_t len = 0u;
-    int read_found = 0;
-    if (cred_read(target, &blob, &len, &read_found) != 0) return -1;
-    int result = 0;
-    if (read_found && blob && len > 0u && len <= MYLIFEOS_AI_MAX_API_KEY && len < cap) {
-        if (valid_api_key((const char *)blob, len)) {
-            memcpy(out, blob, len);
-            out[len] = '\0';
-            *out_len = len;
-            *found = 1;
         }
     }
     if (blob) {
         SecureZeroMemory(blob, len);
         free(blob);
     }
-    return result;
+    if (!ok) ai_snapshot_clear(snap);
+    return 0;
 }
 
 int32_t mylifeos_ai_get_config(AiConfigView *out, char *error, size_t error_cap) {
     if (!out) return -1;
     memset(out, 0, sizeof(*out));
-    StoredConfig cfg;
-    if (load_config(&cfg) != 0) {
+    AiSnapshot snap;
+    if (load_snapshot(&snap) != 0) {
         set_error(error, error_cap, "无法读取 AI 配置，请重试。");
         return -1;
     }
-    if (!cfg.present) return 0;
-    char key[MYLIFEOS_AI_MAX_API_KEY + 1u];
-    size_t key_len = 0u;
-    int key_found = 0;
-    if (load_key(key, sizeof(key), &key_len, &key_found) != 0) {
-        SecureZeroMemory(key, sizeof(key));
-        set_error(error, error_cap, "无法读取 AI 配置，请重试。");
-        return -1;
+    if (snap.present) {
+        memcpy(out->baseUrl, snap.baseUrl, sizeof(out->baseUrl));
+        memcpy(out->model, snap.model, sizeof(out->model));
+        out->hasKey = snap.hasKey;
     }
-    memcpy(out->baseUrl, cfg.baseUrl, sizeof(out->baseUrl));
-    memcpy(out->model, cfg.model, sizeof(out->model));
-    out->hasKey = key_found ? 1 : 0;
-    SecureZeroMemory(key, sizeof(key));
+    ai_snapshot_clear(&snap);
     return 0;
 }
 
@@ -259,10 +256,8 @@ int32_t mylifeos_ai_configure(
         set_error(error, error_cap, "模型名称过长。");
         return -1;
     }
-    wchar_t config_target[160];
-    wchar_t key_target[160];
-    if (!build_target_name(config_target, sizeof(config_target) / sizeof(config_target[0]), L"Config") ||
-        !build_target_name(key_target, sizeof(key_target) / sizeof(key_target[0]), L"Key")) {
+    wchar_t target[160];
+    if (!ai_credential_target(target, sizeof(target) / sizeof(target[0]))) {
         set_error(error, error_cap, "无法保存 AI 配置，请重试。");
         return -1;
     }
@@ -271,7 +266,7 @@ int32_t mylifeos_ai_configure(
             set_error(error, error_cap, "服务地址不能为空。");
             return -1;
         }
-        if (cred_delete(key_target) != 0 || cred_delete(config_target) != 0) {
+        if (cred_delete(target) != 0) {
             set_error(error, error_cap, "无法清除 AI 配置，请重试。");
             return -1;
         }
@@ -291,74 +286,69 @@ int32_t mylifeos_ai_configure(
             return -1;
         }
     }
-    StoredConfig current;
-    if (load_config(&current) != 0) {
+    AiSnapshot current;
+    if (load_snapshot(&current) != 0) {
         set_error(error, error_cap, "无法读取 AI 配置，请重试。");
         return -1;
     }
-    char oldKey[MYLIFEOS_AI_MAX_API_KEY + 1u];
-    size_t oldKeyLen = 0u;
-    int oldKeyFound = 0;
-    int key_state = load_key(oldKey, sizeof(oldKey), &oldKeyLen, &oldKeyFound);
-    if (key_state != 0) {
-        SecureZeroMemory(oldKey, sizeof(oldKey));
-        set_error(error, error_cap, "无法读取 AI 配置，请重试。");
-        return -1;
-    }
-    const char *newKey = NULL;
+    char newKey[MYLIFEOS_AI_MAX_API_KEY + 1u];
     size_t newKeyLen = 0u;
     if (apiKeyIsNull) {
         if (!current.present || strcmp(parsed.canonical, current.baseUrl) != 0) {
-            SecureZeroMemory(oldKey, sizeof(oldKey));
+            ai_snapshot_clear(&current);
             set_error(error, error_cap, "更换服务地址时请重新填写密钥。");
             return -1;
         }
-        if (oldKeyFound) {
-            newKey = oldKey;
-            newKeyLen = oldKeyLen;
+        if (current.hasKey) {
+            newKeyLen = current.apiKeyLen;
+            memcpy(newKey, current.apiKey, newKeyLen);
+            newKey[newKeyLen] = '\0';
         }
     } else if (apiKey && apiKey[0] != '\0') {
-        newKey = apiKey;
         newKeyLen = strlen(apiKey);
+        memcpy(newKey, apiKey, newKeyLen);
+        newKey[newKeyLen] = '\0';
     }
-    int key_changed = 0;
-    if (newKey == NULL) {
-        if (oldKeyFound) key_changed = 1;
-    } else if (!oldKeyFound || oldKeyLen != newKeyLen || memcmp(oldKey, newKey, newKeyLen) != 0) {
-        key_changed = 1;
+    ai_snapshot_clear(&current);
+    size_t url_len = strlen(parsed.canonical);
+    size_t model_len = strlen(model);
+    size_t blob_len = 6u + url_len + 1u + model_len + 1u + newKeyLen;
+    if (blob_len > CRED_MAX_CREDENTIAL_BLOB_SIZE) {
+        SecureZeroMemory(newKey, sizeof(newKey));
+        set_error(error, error_cap, "配置内容过长，请缩短服务地址、模型名称或密钥。");
+        return -1;
     }
-    int32_t result = -1;
-    if (key_changed) {
-        if (newKey == NULL) {
-            if (cred_delete(key_target) != 0) {
-                set_error(error, error_cap, "无法保存 AI 配置，请重试。");
-                goto cleanup;
-            }
-        } else if (cred_write(key_target, newKey, newKeyLen) != 0) {
-            set_error(error, error_cap, "无法保存 AI 配置，请重试。");
-            goto cleanup;
-        }
+    char *blob = (char *)malloc(blob_len);
+    if (!blob) {
+        SecureZeroMemory(newKey, sizeof(newKey));
+        set_error(error, error_cap, "内存不足，无法完成 AI 请求。");
+        return -1;
     }
-    char blob[AI_CONFIG_BLOB_MAX + 1u];
-    int blob_len = _snprintf(blob, sizeof(blob), "%s\n%s", parsed.canonical, model);
-    if (blob_len <= 0 || (size_t)blob_len >= sizeof(blob) || cred_write(config_target, blob, (size_t)blob_len) != 0) {
-        if (key_changed) {
-            if (oldKeyFound) {
-                (void)cred_write(key_target, oldKey, oldKeyLen);
-            } else {
-                (void)cred_delete(key_target);
-            }
-        }
+    size_t pos = 0u;
+    memcpy(blob + pos, "MLAI1\n", 6u);
+    pos += 6u;
+    memcpy(blob + pos, parsed.canonical, url_len);
+    pos += url_len;
+    blob[pos++] = '\n';
+    memcpy(blob + pos, model, model_len);
+    pos += model_len;
+    blob[pos++] = '\n';
+    if (newKeyLen > 0u) {
+        memcpy(blob + pos, newKey, newKeyLen);
+        pos += newKeyLen;
+    }
+    int write_rc = cred_write(target, blob, pos);
+    SecureZeroMemory(blob, blob_len);
+    free(blob);
+    SecureZeroMemory(newKey, sizeof(newKey));
+    if (write_rc != 0) {
         set_error(error, error_cap, "无法保存 AI 配置，请重试。");
-        goto cleanup;
+        return -1;
     }
     memcpy(out->baseUrl, parsed.canonical, sizeof(out->baseUrl));
     memcpy(out->model, model, strlen(model) + 1u);
-    out->hasKey = newKey != NULL ? 1 : 0;
-    result = 0;
-cleanup:
-    SecureZeroMemory(oldKey, sizeof(oldKey));
-    return result;
+    out->hasKey = newKeyLen > 0u ? 1 : 0;
+    return 0;
 }
 
 static int valid_api_key(const char *key, size_t len) {
@@ -636,6 +626,7 @@ static int parse_base_url(const char *input, ParsedBaseUrl *out, char *error, si
         set_error(error, error_cap, "服务地址格式无效。");
         return -1;
     }
+    memcpy(out->path, path_buf, path_len + 1u);
     out->secure = secure;
     char port_buf[16];
     port_buf[0] = '\0';
@@ -656,5 +647,802 @@ static int parse_base_url(const char *input, ParsedBaseUrl *out, char *error, si
         set_error(error, error_cap, "服务地址过长。");
         return -1;
     }
+    return 0;
+}
+
+#ifndef MYLIFEOS_AI_TIMEOUT_MS
+#define MYLIFEOS_AI_TIMEOUT_MS 120000u
+#endif
+#ifndef MYLIFEOS_AI_IDLE_TIMEOUT_MS
+#define MYLIFEOS_AI_IDLE_TIMEOUT_MS 30000u
+#endif
+
+typedef struct AiJob {
+    struct AiJob *next;
+    struct AiJob *all_next;
+    volatile LONG refs;
+    volatile LONG cancelled;
+    char id[80];
+    char baseUrl[MYLIFEOS_AI_MAX_BASE_URL + 1u];
+    char model[MYLIFEOS_AI_MAX_MODEL + 1u];
+    char *prompt;
+    size_t prompt_len;
+    char *apiKey;
+    size_t apiKey_len;
+    HANDLE thread;
+    HINTERNET hRequest;
+} AiJob;
+
+typedef struct AiEvent {
+    AiJob *job;
+    int kind;
+    char *text;
+    size_t len;
+} AiEvent;
+
+static CRITICAL_SECTION g_ai_lock;
+static int g_ai_lock_ready = 0;
+static HWND g_ai_hwnd = NULL;
+static UINT g_ai_msg = 0u;
+static mylifeos_ai_emit_fn g_ai_emit = NULL;
+static AiJob *g_ai_active = NULL;
+static AiJob *g_ai_all = NULL;
+static unsigned g_ai_live = 0u;
+static volatile LONG g_ai_stopping = 0;
+static volatile LONG g_ai_stopped = 0;
+
+static const char AI_ERR_TIMEOUT[] = "AI 服务响应超时。";
+static const char AI_ERR_NETWORK[] = "无法连接 AI 服务，请检查网络后重试。";
+static const char AI_ERR_TLS[] = "AI 服务证书校验失败。";
+static const char AI_ERR_OVERSIZE[] = "AI 响应内容过长，已停止。";
+static const char AI_ERR_REDIRECT[] = "AI 服务返回了重定向，已拒绝。";
+static const char AI_ERR_GENERIC[] = "AI 请求失败，请重试。";
+static const char AI_ERR_MEMORY[] = "内存不足，无法完成 AI 请求。";
+
+static int ai_is_stopping(void) {
+    return InterlockedCompareExchange(&g_ai_stopping, 0, 0) != 0;
+}
+
+static int ai_job_is_cancelled(AiJob *job) {
+    return InterlockedCompareExchange(&job->cancelled, 0, 0) != 0;
+}
+
+static char *ai_strdup_n(const char *s, size_t n) {
+    char *out = (char *)malloc(n + 1u);
+    if (!out) return NULL;
+    if (n > 0u) memcpy(out, s, n);
+    out[n] = '\0';
+    return out;
+}
+
+static char *ai_base64_encode(const uint8_t *data, size_t len, size_t *out_len) {
+    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t cap = ((len + 2u) / 3u) * 4u;
+    char *out = (char *)malloc(cap + 1u);
+    if (!out) return NULL;
+    size_t i = 0u;
+    size_t j = 0u;
+    while (i + 3u <= len) {
+        unsigned v = ((unsigned)data[i] << 16) | ((unsigned)data[i + 1u] << 8) | (unsigned)data[i + 2u];
+        out[j++] = table[(v >> 18) & 0x3Fu];
+        out[j++] = table[(v >> 12) & 0x3Fu];
+        out[j++] = table[(v >> 6) & 0x3Fu];
+        out[j++] = table[v & 0x3Fu];
+        i += 3u;
+    }
+    if (i < len) {
+        unsigned v = (unsigned)data[i] << 16;
+        if (i + 1u < len) v |= (unsigned)data[i + 1u] << 8;
+        out[j++] = table[(v >> 18) & 0x3Fu];
+        out[j++] = table[(v >> 12) & 0x3Fu];
+        out[j++] = (i + 1u < len) ? table[(v >> 6) & 0x3Fu] : '=';
+        out[j++] = '=';
+    }
+    out[j] = '\0';
+    if (out_len) *out_len = j;
+    return out;
+}
+
+static int ai_append_escaped(char *out, size_t cap, size_t *pos, const char *text) {
+    static const char hex[] = "0123456789abcdef";
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        unsigned char ch = *p;
+        char tmp[8];
+        size_t n = 0u;
+        if (ch == '"' || ch == '\\') { tmp[0] = '\\'; tmp[1] = (char)ch; n = 2u; }
+        else if (ch == '\b') { tmp[0] = '\\'; tmp[1] = 'b'; n = 2u; }
+        else if (ch == '\f') { tmp[0] = '\\'; tmp[1] = 'f'; n = 2u; }
+        else if (ch == '\n') { tmp[0] = '\\'; tmp[1] = 'n'; n = 2u; }
+        else if (ch == '\r') { tmp[0] = '\\'; tmp[1] = 'r'; n = 2u; }
+        else if (ch == '\t') { tmp[0] = '\\'; tmp[1] = 't'; n = 2u; }
+        else if (ch < 0x20u) {
+            tmp[0] = '\\'; tmp[1] = 'u'; tmp[2] = '0'; tmp[3] = '0';
+            tmp[4] = hex[ch >> 4];
+            tmp[5] = hex[ch & 0x0Fu];
+            n = 6u;
+        } else {
+            tmp[0] = (char)ch;
+            n = 1u;
+        }
+        if (*pos + n >= cap) return 0;
+        memcpy(out + *pos, tmp, n);
+        *pos += n;
+    }
+    out[*pos] = '\0';
+    return 1;
+}
+
+static char *ai_build_body(const char *model, const char *prompt, size_t *out_len) {
+    size_t mlen = strlen(model);
+    size_t plen = strlen(prompt);
+    if (mlen > (SIZE_MAX - 256u) / 6u || plen > (SIZE_MAX - 256u) / 6u) return NULL;
+    size_t cap = (mlen + plen) * 6u + 192u;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return NULL;
+    size_t pos = 0u;
+    const char *head = "{\"model\":\"";
+    size_t hn = strlen(head);
+    memcpy(buf, head, hn);
+    pos = hn;
+    if (!ai_append_escaped(buf, cap, &pos, model)) { free(buf); return NULL; }
+    const char *mid = "\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"";
+    size_t mn = strlen(mid);
+    if (pos + mn >= cap) { free(buf); return NULL; }
+    memcpy(buf + pos, mid, mn);
+    pos += mn;
+    if (!ai_append_escaped(buf, cap, &pos, prompt)) { free(buf); return NULL; }
+    const char *tail = "\"}]}";
+    size_t tn = strlen(tail);
+    if (pos + tn >= cap) { free(buf); return NULL; }
+    memcpy(buf + pos, tail, tn);
+    pos += tn;
+    buf[pos] = '\0';
+    *out_len = pos;
+    return buf;
+}
+
+static void ai_winhttp_error(DWORD err, char *out, size_t cap) {
+    const char *message = AI_ERR_GENERIC;
+    if (err == ERROR_WINHTTP_TIMEOUT) message = AI_ERR_TIMEOUT;
+    else if (err == ERROR_WINHTTP_NAME_NOT_RESOLVED || err == ERROR_WINHTTP_CANNOT_CONNECT || err == ERROR_WINHTTP_CONNECTION_ERROR) message = AI_ERR_NETWORK;
+    else if (err == ERROR_WINHTTP_SECURE_FAILURE) message = AI_ERR_TLS;
+    set_error(out, cap, message);
+}
+
+static int ai_timeout_part(unsigned value, unsigned limit) {
+    return (int)(value < limit ? value : limit);
+}
+
+static void ai_job_retain(AiJob *job) {
+    InterlockedIncrement(&job->refs);
+}
+
+static void ai_job_release(AiJob *job) {
+    if (InterlockedDecrement(&job->refs) != 0) return;
+    if (job->thread) CloseHandle(job->thread);
+    if (job->prompt) {
+        SecureZeroMemory(job->prompt, job->prompt_len);
+        free(job->prompt);
+    }
+    if (job->apiKey) {
+        SecureZeroMemory(job->apiKey, job->apiKey_len);
+        free(job->apiKey);
+    }
+    free(job);
+}
+
+static void ai_event_free(AiEvent *ev) {
+    if (!ev) return;
+    if (ev->text) free(ev->text);
+    if (ev->job) ai_job_release(ev->job);
+    free(ev);
+}
+
+static int ai_post_event(AiJob *job, int kind, char *text, size_t len) {
+    if (ai_job_is_cancelled(job) || ai_is_stopping()) {
+        if (text) free(text);
+        return 0;
+    }
+    AiEvent *ev = (AiEvent *)calloc(1u, sizeof(AiEvent));
+    if (!ev) {
+        if (text) free(text);
+        return 0;
+    }
+    ev->job = job;
+    ev->kind = kind;
+    ev->text = text;
+    ev->len = len;
+    ai_job_retain(job);
+    if (!g_ai_hwnd || g_ai_msg == 0u || !PostMessageW(g_ai_hwnd, g_ai_msg, 0, (LPARAM)ev)) {
+        if (text) free(text);
+        ai_job_release(job);
+        free(ev);
+        return 0;
+    }
+    return 1;
+}
+
+static int ai_detach_active(AiJob *job) {
+    int removed = 0;
+    EnterCriticalSection(&g_ai_lock);
+    AiJob **pp = &g_ai_active;
+    while (*pp) {
+        if (*pp == job) {
+            *pp = job->next;
+            job->next = NULL;
+            removed = 1;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    return removed;
+}
+
+static int ai_register_request(AiJob *job, HINTERNET hRequest) {
+    int ok = 0;
+    EnterCriticalSection(&g_ai_lock);
+    if (!ai_job_is_cancelled(job) && !ai_is_stopping()) {
+        job->hRequest = hRequest;
+        ok = 1;
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    return ok;
+}
+
+static HINTERNET ai_take_request(AiJob *job) {
+    HINTERNET h = NULL;
+    EnterCriticalSection(&g_ai_lock);
+    h = job->hRequest;
+    job->hRequest = NULL;
+    LeaveCriticalSection(&g_ai_lock);
+    return h;
+}
+
+static DWORD WINAPI ai_worker_main(LPVOID param) {
+    AiJob *job = (AiJob *)param;
+    ParsedBaseUrl url;
+    char parse_error[128];
+    HINTERNET hSession = NULL;
+    HINTERNET hConnect = NULL;
+    HINTERNET hRequest = NULL;
+    char *body = NULL;
+    size_t body_len = 0u;
+    int result_kind = 2;
+    char result_error[160];
+    result_error[0] = '\0';
+    ULONGLONG start = GetTickCount64();
+
+    if (parse_base_url(job->baseUrl, &url, parse_error, sizeof(parse_error)) != 0) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    DWORD access_type = url.secure ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY : WINHTTP_ACCESS_TYPE_NO_PROXY;
+    hSession = WinHttpOpen(L"MyLifeOS/0.3", access_type, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession && url.secure) {
+        hSession = WinHttpOpen(L"MyLifeOS/0.3", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!hSession && url.secure) {
+        hSession = WinHttpOpen(L"MyLifeOS/0.3", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!hSession) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    int resolve_ms = ai_timeout_part(10000u, MYLIFEOS_AI_TIMEOUT_MS);
+    int connect_ms = ai_timeout_part(15000u, MYLIFEOS_AI_TIMEOUT_MS);
+    int send_ms = ai_timeout_part(30000u, MYLIFEOS_AI_TIMEOUT_MS);
+    int recv_ms = ai_timeout_part(MYLIFEOS_AI_IDLE_TIMEOUT_MS, MYLIFEOS_AI_TIMEOUT_MS);
+    if (!WinHttpSetTimeouts(hSession, resolve_ms, connect_ms, send_ms, recv_ms)) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    wchar_t host_w[AI_PARSED_HOST_MAX];
+    if (strcmp(url.host, "::1") == 0) {
+        wcscpy(host_w, L"[::1]");
+    } else if (MultiByteToWideChar(CP_UTF8, 0, url.host, -1, host_w, (int)(sizeof(host_w) / sizeof(host_w[0]))) <= 0) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+    hConnect = WinHttpConnect(hSession, host_w, (INTERNET_PORT)url.port, 0);
+    if (!hConnect) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    char endpoint[MYLIFEOS_AI_MAX_BASE_URL + 32u];
+    int epn = snprintf(endpoint, sizeof(endpoint), "%s/chat/completions", url.path);
+    if (epn < 0 || (size_t)epn >= sizeof(endpoint)) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    wchar_t path_w[MYLIFEOS_AI_MAX_BASE_URL + 32u];
+    if (MultiByteToWideChar(CP_UTF8, 0, endpoint, -1, path_w, (int)(sizeof(path_w) / sizeof(path_w[0]))) <= 0) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+    DWORD flags = url.secure ? WINHTTP_FLAG_SECURE : 0u;
+    hRequest = WinHttpOpenRequest(hConnect, L"POST", path_w, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy))) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    DWORD disabled = WINHTTP_DISABLE_REDIRECTS;
+    (void)WinHttpSetOption(hRequest, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled));
+    if (!ai_register_request(job, hRequest)) {
+        WinHttpCloseHandle(hRequest);
+        hRequest = NULL;
+        goto finish;
+    }
+    body = ai_build_body(job->model, job->prompt, &body_len);
+    if (!body) {
+        set_error(result_error, sizeof(result_error), AI_ERR_MEMORY);
+        goto finish;
+    }
+    char headers[MYLIFEOS_AI_MAX_API_KEY + 160u];
+    int hn = snprintf(headers, sizeof(headers), "Content-Type: application/json\r\nAccept: text/event-stream, application/json\r\n");
+    if (hn < 0 || (size_t)hn >= sizeof(headers)) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    if (job->apiKey && job->apiKey_len > 0u) {
+        int an = snprintf(headers + hn, sizeof(headers) - (size_t)hn, "Authorization: Bearer %s\r\n", job->apiKey);
+        if (an < 0 || (size_t)an >= sizeof(headers) - (size_t)hn) {
+            set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+            goto finish;
+        }
+        hn += an;
+    }
+    wchar_t headers_w[MYLIFEOS_AI_MAX_API_KEY + 160u];
+    if (MultiByteToWideChar(CP_UTF8, 0, headers, -1, headers_w, (int)(sizeof(headers_w) / sizeof(headers_w[0]))) <= 0) {
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+    if (!WinHttpSendRequest(hRequest, headers_w, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0u, (DWORD)body_len, 0u)) {
+        DWORD err = GetLastError();
+        if (ai_job_is_cancelled(job) || ai_is_stopping() || err == ERROR_WINHTTP_OPERATION_CANCELLED) goto finish;
+        ai_winhttp_error(err, result_error, sizeof(result_error));
+        goto finish;
+    }
+    DWORD sent_total = 0u;
+    while (sent_total < (DWORD)body_len) {
+        if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+        DWORD written = 0u;
+        if (!WinHttpWriteData(hRequest, body + sent_total, (DWORD)body_len - sent_total, &written)) {
+            DWORD err = GetLastError();
+            if (ai_job_is_cancelled(job) || ai_is_stopping() || err == ERROR_WINHTTP_OPERATION_CANCELLED) goto finish;
+            ai_winhttp_error(err, result_error, sizeof(result_error));
+            goto finish;
+        }
+        if (written == 0u) {
+            set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+            goto finish;
+        }
+        sent_total += written;
+    }
+    if (GetTickCount64() - start >= MYLIFEOS_AI_TIMEOUT_MS) {
+        set_error(result_error, sizeof(result_error), AI_ERR_TIMEOUT);
+        goto finish;
+    }
+    if (!WinHttpReceiveResponse(hRequest, NULL)) {
+        DWORD err = GetLastError();
+        if (ai_job_is_cancelled(job) || ai_is_stopping() || err == ERROR_WINHTTP_OPERATION_CANCELLED) goto finish;
+        ai_winhttp_error(err, result_error, sizeof(result_error));
+        goto finish;
+    }
+    DWORD status = 0u;
+    DWORD status_size = sizeof(status);
+    if (!WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX)) {
+        if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+        set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        goto finish;
+    }
+    if (status >= 300u && status < 400u) {
+        set_error(result_error, sizeof(result_error), AI_ERR_REDIRECT);
+        goto finish;
+    }
+    if (status < 200u || status >= 300u) {
+        snprintf(result_error, sizeof(result_error), "AI 服务返回错误（HTTP %lu）。", (unsigned long)status);
+        goto finish;
+    }
+    uint8_t buf[16384];
+    size_t total = 0u;
+    for (;;) {
+        if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+        if (GetTickCount64() - start >= MYLIFEOS_AI_TIMEOUT_MS) {
+            set_error(result_error, sizeof(result_error), AI_ERR_TIMEOUT);
+            goto finish;
+        }
+        DWORD avail = 0u;
+        if (!WinHttpQueryDataAvailable(hRequest, &avail)) {
+            DWORD err = GetLastError();
+            if (ai_job_is_cancelled(job) || ai_is_stopping() || err == ERROR_WINHTTP_OPERATION_CANCELLED) goto finish;
+            ai_winhttp_error(err, result_error, sizeof(result_error));
+            goto finish;
+        }
+        if (avail == 0u) break;
+        while (avail > 0u) {
+            if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+            DWORD want = avail > (DWORD)sizeof(buf) ? (DWORD)sizeof(buf) : avail;
+            DWORD got = 0u;
+            if (!WinHttpReadData(hRequest, buf, want, &got)) {
+                DWORD err = GetLastError();
+                if (ai_job_is_cancelled(job) || ai_is_stopping() || err == ERROR_WINHTTP_OPERATION_CANCELLED) goto finish;
+                ai_winhttp_error(err, result_error, sizeof(result_error));
+                goto finish;
+            }
+            if (got == 0u) {
+                avail = 0u;
+                break;
+            }
+            if (total + (size_t)got > MYLIFEOS_AI_MAX_RESPONSE_BYTES) {
+                set_error(result_error, sizeof(result_error), AI_ERR_OVERSIZE);
+                goto finish;
+            }
+            total += (size_t)got;
+            size_t b64_len = 0u;
+            char *b64 = ai_base64_encode(buf, (size_t)got, &b64_len);
+            if (!b64) {
+                set_error(result_error, sizeof(result_error), AI_ERR_MEMORY);
+                goto finish;
+            }
+            if (!ai_post_event(job, 0, b64, b64_len)) {
+                if (ai_job_is_cancelled(job) || ai_is_stopping()) goto finish;
+                set_error(result_error, sizeof(result_error), AI_ERR_MEMORY);
+                goto finish;
+            }
+            avail -= got;
+            if (GetTickCount64() - start >= MYLIFEOS_AI_TIMEOUT_MS) {
+                set_error(result_error, sizeof(result_error), AI_ERR_TIMEOUT);
+                goto finish;
+            }
+        }
+    }
+    result_kind = 1;
+finish:
+    {
+        HINTERNET req = ai_take_request(job);
+        if (req) WinHttpCloseHandle(req);
+    }
+    if (hConnect) WinHttpCloseHandle(hConnect);
+    if (hSession) WinHttpCloseHandle(hSession);
+    if (body) {
+        SecureZeroMemory(body, body_len);
+        free(body);
+    }
+    if (ai_job_is_cancelled(job) || ai_is_stopping()) {
+        if (ai_detach_active(job)) ai_job_release(job);
+    } else if (result_kind == 1) {
+        int posted = ai_post_event(job, 1, NULL, 0u);
+        if (!posted && ai_detach_active(job)) ai_job_release(job);
+    } else {
+        if (result_error[0] == '\0') set_error(result_error, sizeof(result_error), AI_ERR_GENERIC);
+        char *copy = ai_strdup_n(result_error, strlen(result_error));
+        int posted = 0;
+        if (copy) posted = ai_post_event(job, 2, copy, strlen(copy));
+        if (!posted && ai_detach_active(job)) ai_job_release(job);
+    }
+    EnterCriticalSection(&g_ai_lock);
+    {
+        AiJob **pp = &g_ai_all;
+        while (*pp && *pp != job) pp = &(*pp)->all_next;
+        if (*pp) *pp = job->all_next;
+        if (g_ai_live > 0u) g_ai_live--;
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    ai_job_release(job);
+    ai_job_release(job);
+    return 0;
+}
+
+int32_t mylifeos_ai_init(HWND hwnd, UINT event_message, mylifeos_ai_emit_fn emit) {
+    if (!hwnd || event_message == 0u || !emit) return -1;
+    if (!g_ai_lock_ready) {
+        InitializeCriticalSection(&g_ai_lock);
+        g_ai_lock_ready = 1;
+    }
+    EnterCriticalSection(&g_ai_lock);
+    g_ai_hwnd = hwnd;
+    g_ai_msg = event_message;
+    g_ai_emit = emit;
+    g_ai_active = NULL;
+    g_ai_all = NULL;
+    g_ai_live = 0u;
+    InterlockedExchange(&g_ai_stopping, 0);
+    InterlockedExchange(&g_ai_stopped, 0);
+    LeaveCriticalSection(&g_ai_lock);
+    return 0;
+}
+
+static void ai_cancel_job(AiJob *job) {
+    HINTERNET h = NULL;
+    int removed = 0;
+    EnterCriticalSection(&g_ai_lock);
+    InterlockedExchange(&job->cancelled, 1);
+    h = job->hRequest;
+    job->hRequest = NULL;
+    AiJob **pp = &g_ai_active;
+    while (*pp) {
+        if (*pp == job) {
+            *pp = job->next;
+            job->next = NULL;
+            removed = 1;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    if (h) WinHttpCloseHandle(h);
+    if (removed) ai_job_release(job);
+}
+
+void mylifeos_ai_stop(HWND hwnd) {
+    if (!g_ai_lock_ready) return;
+    if (InterlockedExchange(&g_ai_stopped, 1) != 0) return;
+    InterlockedExchange(&g_ai_stopping, 1);
+    HINTERNET close_handles[MYLIFEOS_AI_MAX_ACTIVE];
+    size_t close_count = 0u;
+    AiJob *wait_jobs[MYLIFEOS_AI_MAX_ACTIVE];
+    size_t wait_count = 0u;
+    EnterCriticalSection(&g_ai_lock);
+    for (AiJob *job = g_ai_all; job; job = job->all_next) {
+        InterlockedExchange(&job->cancelled, 1);
+        if (job->hRequest) {
+            if (close_count < MYLIFEOS_AI_MAX_ACTIVE) close_handles[close_count++] = job->hRequest;
+            job->hRequest = NULL;
+        }
+        if (wait_count < MYLIFEOS_AI_MAX_ACTIVE) {
+            ai_job_retain(job);
+            wait_jobs[wait_count++] = job;
+        }
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    for (size_t i = 0u; i < close_count; i++) WinHttpCloseHandle(close_handles[i]);
+    ULONGLONG deadline = GetTickCount64() + 5000u;
+    for (size_t i = 0u; i < wait_count; i++) {
+        if (!wait_jobs[i]->thread) continue;
+        ULONGLONG now = GetTickCount64();
+        DWORD wait_ms = now >= deadline ? 0u : (DWORD)(deadline - now);
+        (void)WaitForSingleObject(wait_jobs[i]->thread, wait_ms);
+    }
+    if (hwnd && g_ai_msg != 0u) {
+        MSG msg;
+        while (PeekMessageW(&msg, hwnd, g_ai_msg, g_ai_msg, PM_REMOVE)) {
+            AiEvent *ev = (AiEvent *)msg.lParam;
+            if (ev) ai_event_free(ev);
+        }
+    }
+    EnterCriticalSection(&g_ai_lock);
+    AiJob *active = g_ai_active;
+    g_ai_active = NULL;
+    g_ai_emit = NULL;
+    LeaveCriticalSection(&g_ai_lock);
+    while (active) {
+        AiJob *next = active->next;
+        active->next = NULL;
+        ai_job_release(active);
+        active = next;
+    }
+    for (size_t i = 0u; i < wait_count; i++) {
+        if (!wait_jobs[i]->thread || WaitForSingleObject(wait_jobs[i]->thread, 0u) == WAIT_OBJECT_0) {
+            ai_job_release(wait_jobs[i]);
+        }
+    }
+}
+
+void mylifeos_ai_dispatch(uintptr_t lparam) {
+    AiEvent *ev = (AiEvent *)(uintptr_t)lparam;
+    if (!ev) return;
+    AiJob *job = ev->job;
+    int cancelled = ai_job_is_cancelled(job) || ai_is_stopping();
+    int emit_failed = 0;
+    if (!cancelled && g_ai_emit) {
+        if (ev->kind == 0) {
+            size_t cap = ev->len + 96u;
+            char *json = (char *)malloc(cap);
+            if (json) {
+                int n = snprintf(json, cap, "{\"id\":\"%s\",\"chunk\":\"%s\"}", job->id, ev->text ? ev->text : "");
+                if (n > 0 && (size_t)n < cap) {
+                    if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
+                } else {
+                    emit_failed = 1;
+                }
+                free(json);
+            } else {
+                emit_failed = 1;
+            }
+        } else if (ev->kind == 1) {
+            char json[160];
+            int n = snprintf(json, sizeof(json), "{\"id\":\"%s\",\"ok\":true,\"data\":true}", job->id);
+            if (n > 0 && (size_t)n < sizeof(json)) {
+                if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
+            } else {
+                emit_failed = 1;
+            }
+        } else {
+            char json[512];
+            int n = snprintf(json, sizeof(json), "{\"id\":\"%s\",\"ok\":false,\"error\":\"%s\"}", job->id, ev->text ? ev->text : AI_ERR_GENERIC);
+            if (n > 0 && (size_t)n < sizeof(json)) {
+                if (g_ai_emit(json, (size_t)n) != 0) emit_failed = 1;
+            } else {
+                emit_failed = 1;
+            }
+        }
+    }
+    if (ev->kind != 0) {
+        if (ai_detach_active(job)) ai_job_release(job);
+    } else if (emit_failed && !cancelled) {
+        ai_cancel_job(job);
+    }
+    ai_event_free(ev);
+}
+
+static int ai_safe_id(const char *id) {
+    size_t n = strlen(id);
+    if (n == 0u || n >= 80u) return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char ch = (unsigned char)id[i];
+        int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+int32_t mylifeos_ai_chat(
+    const char *id,
+    const char *baseUrl,
+    const char *model,
+    const char *prompt,
+    char *error,
+    size_t error_cap
+) {
+    if (!id || !baseUrl || !model || !prompt) {
+        set_error(error, error_cap, "请求参数无效。");
+        return -1;
+    }
+    if (!ai_safe_id(id)) {
+        set_error(error, error_cap, "请求编号无效。");
+        return -1;
+    }
+    ParsedBaseUrl parsed;
+    if (parse_base_url(baseUrl, &parsed, error, error_cap) != 0) return -1;
+    if (validate_model(model, error, error_cap) != 0) return -1;
+    size_t prompt_len = strlen(prompt);
+    if (prompt_len == 0u) {
+        set_error(error, error_cap, "提示词不能为空。");
+        return -1;
+    }
+    if (prompt_len > MYLIFEOS_AI_MAX_PROMPT_BYTES) {
+        set_error(error, error_cap, "提示词过长。");
+        return -1;
+    }
+    AiSnapshot snap;
+    if (load_snapshot(&snap) != 0) {
+        set_error(error, error_cap, "无法读取 AI 配置，请重试。");
+        return -1;
+    }
+    if (!snap.present) {
+        ai_snapshot_clear(&snap);
+        set_error(error, error_cap, "尚未配置 AI 服务。");
+        return -1;
+    }
+    if (strcmp(parsed.canonical, snap.baseUrl) != 0 || strcmp(model, snap.model) != 0) {
+        ai_snapshot_clear(&snap);
+        set_error(error, error_cap, "当前配置不匹配，请先保存配置。");
+        return -1;
+    }
+    char *prompt_copy = ai_strdup_n(prompt, prompt_len);
+    size_t key_len = snap.apiKeyLen;
+    int key_found = snap.hasKey;
+    char *key_copy = key_found ? ai_strdup_n(snap.apiKey, key_len) : NULL;
+    ai_snapshot_clear(&snap);
+    if (!prompt_copy || (key_found && !key_copy)) {
+        if (prompt_copy) {
+            SecureZeroMemory(prompt_copy, prompt_len);
+            free(prompt_copy);
+        }
+        if (key_copy) {
+            SecureZeroMemory(key_copy, key_len);
+            free(key_copy);
+        }
+        set_error(error, error_cap, AI_ERR_MEMORY);
+        return -1;
+    }
+    AiJob *job = (AiJob *)calloc(1u, sizeof(AiJob));
+    if (!job) {
+        SecureZeroMemory(prompt_copy, prompt_len);
+        free(prompt_copy);
+        if (key_copy) {
+            SecureZeroMemory(key_copy, key_len);
+            free(key_copy);
+        }
+        set_error(error, error_cap, AI_ERR_MEMORY);
+        return -1;
+    }
+    job->refs = 3;
+    job->cancelled = 0;
+    memcpy(job->id, id, strlen(id) + 1u);
+    memcpy(job->baseUrl, parsed.canonical, strlen(parsed.canonical) + 1u);
+    memcpy(job->model, model, strlen(model) + 1u);
+    job->prompt = prompt_copy;
+    job->prompt_len = prompt_len;
+    job->apiKey = key_copy;
+    job->apiKey_len = key_copy ? key_len : 0u;
+
+    int32_t result = 0;
+    EnterCriticalSection(&g_ai_lock);
+    if (ai_is_stopping()) {
+        set_error(error, error_cap, "正在关闭，无法发送 AI 请求。");
+        result = -1;
+    } else if (g_ai_live >= MYLIFEOS_AI_MAX_ACTIVE) {
+        set_error(error, error_cap, "同时进行的 AI 请求过多，请稍候重试。");
+        result = -1;
+    } else {
+        int duplicate = 0;
+        for (AiJob *j = g_ai_active; j; j = j->next) {
+            if (strcmp(j->id, job->id) == 0) {
+                duplicate = 1;
+                break;
+            }
+        }
+        if (duplicate) {
+            set_error(error, error_cap, "请求编号重复。");
+            result = -1;
+        } else {
+            job->next = g_ai_active;
+            g_ai_active = job;
+            job->all_next = g_ai_all;
+            g_ai_all = job;
+            g_ai_live++;
+        }
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    if (result != 0) {
+        SecureZeroMemory(prompt_copy, prompt_len);
+        if (key_copy) SecureZeroMemory(key_copy, key_len);
+        free(job);
+        return -1;
+    }
+    HANDLE thread = CreateThread(NULL, 0u, ai_worker_main, job, 0u, NULL);
+    if (!thread) {
+        EnterCriticalSection(&g_ai_lock);
+        AiJob **pp = &g_ai_active;
+        while (*pp && *pp != job) pp = &(*pp)->next;
+        if (*pp) *pp = job->next;
+        pp = &g_ai_all;
+        while (*pp && *pp != job) pp = &(*pp)->all_next;
+        if (*pp) *pp = job->all_next;
+        if (g_ai_live > 0u) g_ai_live--;
+        LeaveCriticalSection(&g_ai_lock);
+        ai_job_release(job);
+        ai_job_release(job);
+        ai_job_release(job);
+        set_error(error, error_cap, "无法启动 AI 请求，请重试。");
+        return -1;
+    }
+    job->thread = thread;
+    return 0;
+}
+
+int32_t mylifeos_ai_cancel(const char *requestId) {
+    if (!g_ai_lock_ready || !requestId) return 0;
+    AiJob *job = NULL;
+    EnterCriticalSection(&g_ai_lock);
+    for (AiJob *j = g_ai_active; j; j = j->next) {
+        if (strcmp(j->id, requestId) == 0) {
+            job = j;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_ai_lock);
+    if (job) ai_cancel_job(job);
     return 0;
 }
