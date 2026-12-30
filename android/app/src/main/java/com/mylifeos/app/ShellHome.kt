@@ -61,6 +61,10 @@ internal object ShellHome {
             ShellUi.button(context, "规划管理") { showPlans(host) },
             ShellUi.params(0, ViewGroup.LayoutParams.WRAP_CONTENT, end = dp(8)).apply { weight = 1f },
         )
+        toolsButtons.addView(
+            ShellUi.button(context, "求职与简历") { showCareer(host) },
+            ShellUi.params(0, ViewGroup.LayoutParams.WRAP_CONTENT).apply { weight = 1f },
+        )
         todayCard.addView(toolsButtons, ShellUi.params())
         content.addView(todayCard, ShellUi.params(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         content.addView(ShellUi.spacer(context, 12))
