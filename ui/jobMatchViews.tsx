@@ -240,9 +240,10 @@ export type JobMatchSectionProps = {
   save?: SaveFn
   startAchievement?: (key: string | null) => void
   onOpenResume?: (jdKey: string, draft: JobJdDraft, matches: RequirementMatch[]) => void
+  onOpenResumeHome?: () => void
 }
 
-export function JobMatchSection({ book, rows, all, select, edit, save, startAchievement, onOpenResume }: JobMatchSectionProps) {
+export function JobMatchSection({ book, rows, all, select, edit, save, startAchievement, onOpenResume, onOpenResumeHome }: JobMatchSectionProps) {
   const jdRows = useMemo(() => rows.filter(isJobJdRecord), [rows])
   const [pickedUid, setPickedUid] = useState<string | null>(null)
   const [pickedKey, setPickedKey] = useState<string | null>(null)
@@ -344,7 +345,10 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
     <Section name="job-jd-match" accent="var(--series-4)">
       <SectionHead title="岗位 JD 与要求匹配" icon={BriefcaseBusiness} accent="var(--series-4)"
         meta={jdRows.length ? `${jdRows.length} 份岗位 JD` : "本地拆解 · 逐条核对"}
-        actions={<button type="button" className="action primary !py-1.5 !px-3 !text-xs" onClick={() => openEditorFor(null, "新建岗位 JD", "", "", { title: "", requirements: [""], checks: [] })}><Plus size={14} />录入岗位 JD</button>} />
+        actions={<div className="flex flex-wrap items-center gap-2">
+          {onOpenResumeHome && <button type="button" className="action !py-1.5 !px-3 !text-xs" onClick={onOpenResumeHome}>简历工作台</button>}
+          <button type="button" className="action primary !py-1.5 !px-3 !text-xs" onClick={() => openEditorFor(null, "新建岗位 JD", "", "", { title: "", requirements: [""], checks: [] })}><Plus size={14} />录入岗位 JD</button>
+        </div>} />
 
       {jdRows.length === 0 ? (
         <div className="space-y-3 text-[13px] text-ash leading-relaxed">

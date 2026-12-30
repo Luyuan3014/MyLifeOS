@@ -1,0 +1,630 @@
+namespace mylifeos.core
+
+pub const RESUME_HEADER: str = "【MyLifeOS 简历草稿 v1】"
+pub const MAX_RESUME_ITEMS: u64 = 128u64
+pub const MAX_RESUME_TITLE_BYTES: u64 = 512u64
+pub const MAX_RESUME_TARGET_BYTES: u64 = 1024u64
+pub const MAX_RESUME_REQ_BYTES: u64 = 1024u64
+pub const MAX_RESUME_TEXT_BYTES: u64 = 8192u64
+pub const MAX_RESUME_NOTE_BYTES: u64 = 8192u64
+pub const MAX_RESUME_LINKS: u64 = 256u64
+
+priv const R_TITLE_PREFIX: str = "- 简历标题："
+priv const R_TARGET_PREFIX: str = "- 目标岗位："
+priv const R_SOURCE_PREFIX: str = "- 来源岗位："
+priv const R_REQ_PREFIX: str = "- 要求："
+priv const R_TEXT_PREFIX: str = "- 条目："
+priv const R_NOTE_PREFIX: str = "- 备注："
+priv const R_CHECK_PREFIX: str = "- 核对："
+priv const R_LINKS_PREFIX: str = "- 依据："
+
+@derive(std.Json, Eq)
+pub struct ResumeDraftItem {
+    pub requirement: str = "",
+    pub text: str = "",
+    pub note: str = "",
+    pub confirmed: bool = false,
+    pub links: Vec<str> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct ResumeDraftInput {
+    pub title: str = "",
+    pub target_title: str = "",
+    pub source_key: str = "",
+    pub items: Vec<ResumeDraftItem> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct ResumeEvidenceView {
+    pub key: str,
+    pub kind: str = "",
+    pub status: str = "",
+    pub latest_key: str = "",
+    pub usable: bool = false,
+    pub stale: bool = false,
+    pub note: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct ResumeItemPreview {
+    pub index: u64,
+    pub requirement: str = "",
+    pub text: str = "",
+    pub exportable: bool = false,
+    pub reasons: Vec<str> = [],
+    pub unverified_numbers: Vec<str> = [],
+    pub links: Vec<str> = [],
+    pub evidence: Vec<ResumeEvidenceView> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct ResumePreview {
+    pub export_text: str = "",
+    pub exportable_count: u64 = 0,
+    pub excluded_count: u64 = 0,
+    pub item_count: u64 = 0,
+    pub ready: bool = false,
+    pub header_issues: Vec<str> = [],
+    pub items: Vec<ResumeItemPreview> = [],
+}
+
+priv fn resume_invalid(message: str) -> ArchiveError {
+    ArchiveError { kind: ArchiveErrorKind.Invalid, message: message.clone() }
+}
+
+priv fn has_nul_r(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0u8 { return true }
+    }
+    false
+}
+
+pub fn normalize_inline_text(s: str) -> str {
+    let t = normalize_newlines(s).replace("\n", " ")
+    unicode_trim(t)
+}
+
+priv fn clean_r_field(label: str, raw: str, max_bytes: u64, allow_empty: bool, replace_nl: bool) -> str fails { ArchiveError } {
+    if !replace_nl && (raw.contains("\n") || raw.contains("\r")) {
+        fail resume_invalid("${label} 只能填写一行。")
+    }
+    if has_nul_r(raw) {
+        fail resume_invalid("${label} 不能包含 NUL 字符。")
+    }
+    let v = if replace_nl { normalize_inline_text(raw) } else { unicode_trim(raw) }
+    if !allow_empty && v.len() == 0u64 {
+        fail resume_invalid("${label} 不能为空。")
+    }
+    if v.len() > max_bytes {
+        fail resume_invalid("${label} 过长（上限 ${max_bytes} 字节）。")
+    }
+    v
+}
+
+priv fn parse_r_field(label: str, raw: str, max_bytes: u64, allow_empty: bool) -> Option<str> {
+    let r = try clean_r_field(label, raw, max_bytes, allow_empty, false)
+    match r {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn vec_has_r(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle { return true }
+    }
+    false
+}
+
+priv fn push_unique_r(mut list: Vec<str>, s: str) {
+    if !vec_has_r(list, s) { list.push(s.clone()) }
+}
+
+priv fn clean_r_links(keys: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys {
+        if !vec_has_r(out, k) { out.push(k.clone()) }
+    }
+    out
+}
+
+pub fn resume_links(draft: ResumeDraftInput) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in draft.items {
+        for k in item.links {
+            if !vec_has_r(out, k) { out.push(k.clone()) }
+        }
+    }
+    out
+}
+
+pub fn is_resume_body(body: str) -> bool {
+    if !body.starts_with(RESUME_HEADER) { return false }
+    if body.len() == RESUME_HEADER.len() { return true }
+    let b = body.byte(RESUME_HEADER.len())
+    b == 10u8 || b == 13u8
+}
+
+pub fn is_resume_record(r: Record) -> bool {
+    r.kind == "求职" && is_resume_body(r.body)
+}
+
+pub fn format_resume_body(draft: ResumeDraftInput) -> str fails { ArchiveError } {
+    let title = clean_r_field("简历标题", draft.title, MAX_RESUME_TITLE_BYTES, false, true)?
+    let target = clean_r_field("目标岗位", draft.target_title, MAX_RESUME_TARGET_BYTES, true, true)?
+    let source = unicode_trim(draft.source_key)
+    if source.len() > 0u64 && (has_nul_r(source) || parse_exact_key(source) is .None) {
+        fail resume_invalid("来源岗位编号须为空或规范的精确版本编号。")
+    }
+    let count = draft.items.len()
+    if count == 0u64 || count > MAX_RESUME_ITEMS {
+        fail resume_invalid("简历条目数量须为 1 至 128 条。")
+    }
+    let all_keys = resume_links(draft)
+    if all_keys.len() > MAX_RESUME_LINKS {
+        fail resume_invalid("简历关联依据总数不能超过 256 个精确版本。")
+    }
+    for k in all_keys {
+        if parse_exact_key(k) is .None {
+            fail resume_invalid("条目依据编号格式无效（须为精确版本编号）。")
+        }
+    }
+
+    let lines: Vec<str> = [
+        RESUME_HEADER,
+        "${R_TITLE_PREFIX}${title}",
+        "${R_TARGET_PREFIX}${target}",
+        "${R_SOURCE_PREFIX}${source}",
+    ]
+    for item in draft.items {
+        let req = clean_r_field("对应要求", item.requirement, MAX_RESUME_REQ_BYTES, true, true)?
+        let text = clean_r_field("条目正文", item.text, MAX_RESUME_TEXT_BYTES, true, true)?
+        let note = clean_r_field("内部备注", item.note, MAX_RESUME_NOTE_BYTES, true, true)?
+        let check_str = if item.confirmed { "已核对" } else { "未核对" }
+        let keys = clean_r_links(item.links)
+        let ks = if keys.len() == 0u64 { "-" } else { std.text.join(keys, " ") }
+        lines.push("${R_REQ_PREFIX}${req}")
+        lines.push("${R_TEXT_PREFIX}${text}")
+        lines.push("${R_NOTE_PREFIX}${note}")
+        lines.push("${R_CHECK_PREFIX}${check_str}")
+        lines.push("${R_LINKS_PREFIX}${ks}")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn parse_resume_body(body: str) -> Option<ResumeDraftInput> {
+    if !is_resume_body(body) { return .None }
+    let lines = normalize_newlines(body).split("\n")
+    let non_empty: Vec<str> = []
+    for line in lines {
+        if unicode_trim(line).len() > 0u64 { non_empty.push(line.clone()) }
+    }
+    if non_empty.len() < 9u64 { return .None }
+    if non_empty[0] != RESUME_HEADER { return .None }
+    if !non_empty[1].starts_with(R_TITLE_PREFIX) || !non_empty[2].starts_with(R_TARGET_PREFIX) || !non_empty[3].starts_with(R_SOURCE_PREFIX) {
+        return .None
+    }
+    let title = parse_r_field("简历标题", non_empty[1][R_TITLE_PREFIX.len()..], MAX_RESUME_TITLE_BYTES, false) ?? ""
+    if title.len() == 0u64 { return .None }
+    let target = parse_r_field("目标岗位", non_empty[2][R_TARGET_PREFIX.len()..], MAX_RESUME_TARGET_BYTES, true)
+    if target is .None { return .None }
+    let source_opt = parse_r_field("来源岗位", non_empty[3][R_SOURCE_PREFIX.len()..], 64u64, true)
+    if source_opt is .None { return .None }
+    let source = source_opt ?? ""
+    if source.len() > 0u64 && parse_exact_key(source) is .None { return .None }
+
+    let rest = non_empty.len() - 4u64
+    if rest % 5u64 != 0u64 { return .None }
+    let groups = rest / 5u64
+    if groups == 0u64 || groups > MAX_RESUME_ITEMS { return .None }
+    let items: Vec<ResumeDraftItem> = []
+    for g in 0..groups {
+        let base = 4u64 + g * 5u64
+        let l0 = non_empty[base]
+        let l1 = non_empty[base + 1u64]
+        let l2 = non_empty[base + 2u64]
+        let l3 = non_empty[base + 3u64]
+        let l4 = non_empty[base + 4u64]
+        if !l0.starts_with(R_REQ_PREFIX) || !l1.starts_with(R_TEXT_PREFIX) || !l2.starts_with(R_NOTE_PREFIX) ||
+            !l3.starts_with(R_CHECK_PREFIX) || !l4.starts_with(R_LINKS_PREFIX) {
+            return .None
+        }
+        let req_opt = parse_r_field("对应要求", l0[R_REQ_PREFIX.len()..], MAX_RESUME_REQ_BYTES, true)
+        let text_opt = parse_r_field("条目正文", l1[R_TEXT_PREFIX.len()..], MAX_RESUME_TEXT_BYTES, true)
+        let note_opt = parse_r_field("内部备注", l2[R_NOTE_PREFIX.len()..], MAX_RESUME_NOTE_BYTES, true)
+        if req_opt is .None || text_opt is .None || note_opt is .None { return .None }
+        let req = req_opt ?? ""
+        let text = text_opt ?? ""
+        let note = note_opt ?? ""
+        let cv = unicode_trim(l3[R_CHECK_PREFIX.len()..])
+        if cv != "已核对" && cv != "未核对" { return .None }
+        let raw_links = unicode_trim(l4[R_LINKS_PREFIX.len()..])
+        let links: Vec<str> = []
+        if raw_links != "-" {
+            if raw_links.len() == 0u64 { return .None }
+            for tok in raw_links.split(" ") {
+                let t = unicode_trim(tok)
+                if t.len() == 0u64 { continue }
+                if parse_exact_key(t) is .None { return .None }
+                if !vec_has_r(links, t) { links.push(t.clone()) }
+            }
+        }
+        if links.len() > MAX_RESUME_LINKS { return .None }
+        items.push(ResumeDraftItem { requirement: req, text, note, confirmed: cv == "已核对", links })
+    }
+    .Some(ResumeDraftInput { title, target_title: target ?? "", source_key: source, items })
+}
+
+pub fn validate_resume_body(body: str, links: Vec<str>, records: Vec<Record>) fails { ArchiveError } {
+    if links.len() > MAX_RESUME_LINKS {
+        fail resume_invalid("关联记录最多 256 条。")
+    }
+    let parsed = parse_resume_body(body)
+    if parsed is .None {
+        fail resume_invalid("简历草稿格式无效：首行须为「${RESUME_HEADER}」，其后为「- 简历标题：」「- 目标岗位：」「- 来源岗位：」，随后每组五条「- 要求：」「- 条目：」「- 备注：」「- 核对：已核对或未核对」「- 依据：精确版本编号或 -」。")
+    }
+    let .Some(d) = parsed else { return }
+    if d.source_key.len() > 0u64 {
+        let sidx = find_record_index(records, d.source_key) ?? u64.MAX
+        if sidx == u64.MAX || records[sidx].kind != "求职" {
+            fail resume_invalid("来源岗位编号 ${d.source_key} 不存在或不是「求职」记录。")
+        }
+    }
+    for item in d.items {
+        for k in item.links {
+            if !vec_has_r(links, k) {
+                fail resume_invalid("条目依据 ${k} 须同时列入记录的「关联」列表。")
+            }
+            let idx = find_record_index(records, k) ?? u64.MAX
+            if idx == u64.MAX {
+                fail resume_invalid("条目依据 ${k} 在档案中不存在。")
+            }
+            let r = records[idx]
+            if r.kind != "经历" && !(r.kind == "项目" && is_achievement_record(r)) {
+                fail resume_invalid("条目依据 ${k} 须为经历原文或成果整理记录（当前为「${r.kind}」）。")
+            }
+        }
+    }
+}
+priv const PRIVATE_WORDS: [str; 8] = ["私人备注", "内部备注", "内部专用", "请勿外传", "勿外发", "不要写进简历", "（私）", "【私】"]
+
+priv fn person_names(records: Vec<Record>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in records {
+        if r.kind != "人物" { continue }
+        for raw_line in normalize_newlines(r.body).split("\n") {
+            let line = unicode_trim(raw_line)
+            if line.len() == 0u64 { continue }
+            let cut = line.len()
+            for sep in ["（", "(", "：", ":"] {
+                let pos = line.find(sep) ?? u64.MAX
+                if pos < cut { cut = pos }
+            }
+            let name = unicode_trim(line[0..cut].clone())
+            if name.len() >= 4u64 && name.len() <= 60u64 {
+                push_unique_r(mut out, name)
+            }
+            break
+        }
+    }
+    out
+}
+
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+priv fn has_internal_key_pattern(t: str) -> bool {
+    let n = t.len()
+    if n < 18u64 { return false }
+    let i = 0u64
+    while i + 18u64 <= n {
+        if t.byte(i + 16u64) == '.' && t.byte(i + 17u64) >= '1' && t.byte(i + 17u64) <= '9' {
+            let all_hex = true
+            for k in 0..16u64 {
+                if !is_hex_byte(t.byte(i + k)) { all_hex = false }
+            }
+            if all_hex && (i == 0u64 || !is_hex_byte(t.byte(i - 1u64))) { return true }
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn scan_resume_privacy(text: str, names: Vec<str>, extra_paths: Vec<str>, linked_keys: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = unicode_trim(text)
+    if t.len() == 0u64 { return out }
+    for w in PRIVATE_WORDS {
+        if t.contains(w) {
+            push_unique_r(mut out, "正文含私人/内部备注提示字样「${w}」，请清理后导出")
+        }
+    }
+    for name in names {
+        if t.contains(name) {
+            push_unique_r(mut out, "疑似包含第三人身份「${name}」，请改为不含具体个人身份的表述（如「协作方」「跨部门团队」）")
+        }
+    }
+    if t.contains("【MyLifeOS") {
+        push_unique_r(mut out, "正文含内部格式标记「【MyLifeOS…」，请勿混入对外文本")
+    }
+    if has_internal_key_pattern(t) {
+        push_unique_r(mut out, "正文含内部记录版本编号（如 16 位编号.版本），请删除编号后导出")
+    }
+    for k in linked_keys {
+        if t.contains(k) || (k.len() >= 16u64 && t.contains(k[0..16u64])) {
+            push_unique_r(mut out, "正文含内部关联编号，请删除内部编号后导出")
+        }
+    }
+    if t.contains("\\") {
+        push_unique_r(mut out, "正文含反斜杠或本地文件路径分隔符，请移除内部路径")
+    }
+    let n = t.len()
+    let idx = 1u64
+    while idx + 1u64 < n {
+        if t.byte(idx) == ':' && (t.byte(idx + 1u64) == '/' || t.byte(idx + 1u64) == '\\') {
+            let prev = t.byte(idx - 1u64)
+            if (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') {
+                push_unique_r(mut out, "正文含本机磁盘盘符路径，请移除文件路径")
+            }
+        }
+        idx += 1u64
+    }
+    if t.contains("./") || t.contains("../") || t.contains("~/") || t.contains("附件/") || t.contains("file://") {
+        push_unique_r(mut out, "正文含相对路径、附件路径或本地文件链接，请移除后再导出")
+    }
+    for p in extra_paths {
+        if p.len() > 0u64 && t.contains(p) {
+            push_unique_r(mut out, "正文含本机目录路径，请删除路径后再导出")
+        }
+    }
+    out
+}
+
+priv fn latest_key_of(records: Vec<Record>, uid: str, fallback: str) -> str {
+    let best_key = fallback.clone()
+    let best_v: u64 = 0u64
+    for r in records {
+        if r.uid == uid && (best_v == 0u64 || r.version > best_v) {
+            best_key = r.key()
+            best_v = r.version
+        }
+    }
+    best_key
+}
+
+pub fn preview_resume(records: Vec<Record>, draft: ResumeDraftInput, extra_paths: Vec<str>) -> ResumePreview {
+    let names = person_names(records)
+    let header_issues: Vec<str> = []
+    let title = normalize_inline_text(draft.title)
+    if title.len() == 0u64 {
+        push_unique_r(mut header_issues, "简历标题为空，请填写对外简历标题")
+    }
+    if title.len() > MAX_RESUME_TITLE_BYTES {
+        push_unique_r(mut header_issues, "简历标题过长（上限 512 字节）")
+    }
+    for issue in scan_resume_privacy(title, names, extra_paths, []) {
+        push_unique_r(mut header_issues, "标题：${issue}")
+    }
+
+    let items_out: Vec<ResumeItemPreview> = []
+    let bullets: Vec<str> = []
+    let exportable_count: u64 = 0u64
+
+    for i in 0..draft.items.len() {
+        let item = draft.items[i]
+        let text = normalize_inline_text(item.text)
+        let keys = clean_r_links(item.links)
+        let reasons: Vec<str> = []
+        let evidence: Vec<ResumeEvidenceView> = []
+        let source_exp_keys: Vec<str> = []
+
+        if text.len() == 0u64 {
+            push_unique_r(mut reasons, "条目正文为空：请填写对外简历表述后再核对")
+        } else if text.len() > MAX_RESUME_TEXT_BYTES {
+            push_unique_r(mut reasons, "条目正文过长（上限 8192 字节）")
+        }
+        if item.links.len() == 0u64 {
+            push_unique_r(mut reasons, "未关联任何成果或经历精确版本依据")
+        }
+
+        for key in keys {
+            let ev = ResumeEvidenceView { key: key.clone(), latest_key: key.clone() }
+            let idx = find_record_index(records, key) ?? u64.MAX
+            if idx == u64.MAX {
+                ev.status = "依据缺失"
+                ev.note = "未找到所引精确版本 ${key}，缺失依据不能作为可导出结论。"
+                push_unique_r(mut reasons, ev.note)
+                evidence.push(ev)
+                continue
+            }
+            let rec = records[idx]
+            ev.kind = rec.kind.clone()
+            ev.latest_key = latest_key_of(records, rec.uid, key)
+            ev.stale = ev.latest_key != key
+
+            if rec.kind == "经历" {
+                let single: Vec<str> = [key.clone()]
+                let resolved = resolve_evidence(records, single)
+                let item_ev = resolved[0]
+                ev.status = item_ev.status.clone()
+                ev.usable = item_ev.usable
+                ev.note = item_ev.note.clone()
+                if ev.usable {
+                    push_unique_r(mut source_exp_keys, key.clone())
+                } else {
+                    let msg = if ev.note.len() > 0u64 { ev.note.clone() } else { "经历 ${key} 当前不可作为有效原文依据（${ev.status}）" }
+                    push_unique_r(mut reasons, msg)
+                }
+            } else if rec.kind == "项目" && is_achievement_record(rec) {
+                if ev.stale {
+                    ev.status = "待复核"
+                    ev.note = "成果旧版 ${key} 已有新版 ${ev.latest_key}，旧链接保留待复核，不作为可导出结论；请核对后手工改引新版。"
+                    push_unique_r(mut reasons, ev.note)
+                } else {
+                    let av = analyze_achievement(records, rec)
+                    ev.status = av.status.clone()
+                    if av.ready && !av.review && av.status == "已核对" {
+                        ev.usable = true
+                        ev.note = "成果已核对且为当前最新版。"
+                        for src in av.evidence {
+                            if src.usable && src.kind == "经历" {
+                                push_unique_r(mut source_exp_keys, src.key)
+                            }
+                        }
+                    } else {
+                        ev.usable = false
+                        let extra = if av.unverified_numbers.len() > 0u64 { "（无依据数字：${std.text.join(av.unverified_numbers, "、")}）" } else { "" }
+                        ev.note = "成果 ${key} 尚未核对通过（${av.status}）${extra}，不能作为可导出结论；请先在成果页修订核对。"
+                        push_unique_r(mut reasons, ev.note)
+                    }
+                }
+            } else {
+                ev.status = "不支持此类依据"
+                ev.note = "关联记录 ${key} 类型为「${rec.kind}」，简历条目依据仅限经历原文或成果整理记录。"
+                push_unique_r(mut reasons, ev.note)
+            }
+            evidence.push(ev)
+        }
+
+        let unverified_out: Vec<str> = []
+        if text.len() > 0u64 && source_exp_keys.len() > 0u64 {
+            let claims: Vec<str> = [text.clone()]
+            let nc = check_claim_numbers(records, source_exp_keys, claims)
+            for u in nc.unverified_numbers {
+                push_unique_r(mut unverified_out, u)
+            }
+            if nc.unverified_numbers.len() > 0u64 {
+                push_unique_r(mut reasons, "数字或用量「${std.text.join(nc.unverified_numbers, "、")}」未在当前有效原文依据中匹配（数值与单位须一致），请补充出处或删除")
+            }
+            if nc.eff_without_basis {
+                push_unique_r(mut reasons, "效率/节省工时相关表述缺乏当前有效原文依据支持，请补充原文出处或改为有依据的表述")
+            }
+        }
+
+        if !item.confirmed {
+            push_unique_r(mut reasons, "本人尚未核对此条目（新建或编辑后须核对无误并勾选「已核对」）")
+        }
+        for issue in scan_resume_privacy(text, names, extra_paths, item.links) {
+            push_unique_r(mut reasons, issue)
+        }
+
+        let exportable = reasons.len() == 0u64
+        if exportable {
+            exportable_count += 1u64
+            bullets.push("- ${text}")
+        }
+        items_out.push(ResumeItemPreview {
+            index: i,
+            requirement: item.requirement.clone(),
+            text: text.clone(),
+            exportable,
+            reasons,
+            unverified_numbers: unverified_out,
+            links: keys,
+            evidence,
+        })
+    }
+
+    let excluded_count = draft.items.len() - exportable_count
+    let ready_pre = exportable_count > 0u64 && header_issues.len() == 0u64
+    let export_text = ""
+    let ready = ready_pre
+    if ready_pre {
+        let candidate_text = "${title}\n\n${std.text.join(bullets, "\n")}\n"
+        let final_issues = scan_resume_privacy(candidate_text, names, extra_paths, [])
+        if final_issues.len() > 0u64 {
+            for issue in final_issues { push_unique_r(mut header_issues, issue) }
+            ready = false
+        } else {
+            export_text = candidate_text
+        }
+    }
+
+    ResumePreview {
+        export_text,
+        exportable_count,
+        excluded_count,
+        item_count: draft.items.len(),
+        ready,
+        header_issues,
+        items: items_out,
+    }
+}
+
+pub fn default_resume_leaf(target_title: str) -> str {
+    let clean = normalize_inline_text(target_title)
+    let b = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < clean.len() && b.len() < 80u64 {
+        let d = std.text.decode_char(clean, i)
+        if d.len == 0u64 { break }
+        let c = clean[i..i + d.len]
+        let bad_ascii = c == "<" || c == ">" || c == ":" || c == "\"" || c == "/" || c == "\\" || c == "|" || c == "?" || c == "*"
+        if bad_ascii || (d.len == 1u64 && clean.byte(i) < 32u8) {
+            if b.len() > 0u64 { b.push_byte('-') }
+        } else {
+            b.push_str(c)
+        }
+        i += d.len
+    }
+    let safe = unicode_trim(b.to_str() ?? "").replace(" ", "")
+    let stem = if safe.len() == 0u64 { "简历" } else { "简历-${safe}" }
+    "${stem}.md"
+}
+
+pub fn validate_export_target(raw_path: str, app_root: str) -> str needs { std.sys.Fs } fails { ArchiveError } {
+    let path = unicode_trim(raw_path)
+    if path.len() == 0u64 || has_nul_r(path) {
+        fail resume_invalid("导出路径为空或包含无效字符。")
+    }
+    if !std.path.is_abs_in(std.path.PathFlavor.Windows, path) {
+        fail resume_invalid("导出路径必须是绝对路径。")
+    }
+    let leaf = std.path.file_name_in(std.path.PathFlavor.Windows, path) ?? ""
+    if leaf.len() < 5u64 || leaf.ends_with(".") || leaf.ends_with(" ") || leaf == "." || leaf == ".." {
+        fail resume_invalid("导出文件名无效。")
+    }
+    for i in 0..leaf.len() {
+        let ch = leaf.byte(i)
+        if ch < 32u8 || ch == '<' || ch == '>' || ch == ':' || ch == '"' || ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*' {
+            fail resume_invalid("导出文件名包含不允许的字符。")
+        }
+    }
+    let lower_leaf = std.text.lower(leaf)
+    if !lower_leaf.ends_with(".md") && !lower_leaf.ends_with(".txt") {
+        fail resume_invalid("导出文件扩展名须为 .md 或 .txt。")
+    }
+    if lower_leaf == std.text.lower(GUIDE) || parse_record_filename(leaf) is .Some(_) {
+        fail resume_invalid("导出文件名不能使用「档案格式.md」或档案记录编号格式。")
+    }
+    let dot = leaf.find(".") ?? leaf.len()
+    let stem = std.text.lower(leaf[0..dot])
+    let reserved: [str; 22] = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"]
+    for r in reserved {
+        if stem == r { fail resume_invalid("导出文件名不能使用系统保留名称。") }
+    }
+
+    let parent = std.path.parent_in(std.path.PathFlavor.Windows, path) ?? ""
+    if parent.len() == 0u64 {
+        fail resume_invalid("导出路径缺少父目录。")
+    }
+    let canon_parent = std.sys.Fs.resolve(parent) catch {
+        std.sys.IoError { .. } => fail resume_invalid("导出目标所在文件夹不存在或不可访问。"),
+    }
+    let st = std.sys.Fs.stat(canon_parent) catch {
+        std.sys.IoError { .. } => fail resume_invalid("无法访问导出目标所在文件夹。"),
+    }
+    if !(st.kind is std.sys.FileKind.Dir) {
+        fail resume_invalid("导出目标所在位置不是文件夹。")
+    }
+    let app_resolved = std.sys.Fs.resolve(app_root) catch {
+        std.sys.IoError { .. } => std.path.normalize_in(std.path.PathFlavor.Windows, app_root),
+    }
+    let final_path = join_path(canon_parent, leaf)
+    if paths_overlap(final_path, app_resolved) || paths_overlap(parent, app_root) {
+        fail resume_invalid("为保护数据隔离，导出文件不能写入软件目录或其子目录。")
+    }
+    final_path
+}

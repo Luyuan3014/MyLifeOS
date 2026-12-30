@@ -4,6 +4,7 @@ import {BookOpen, BriefcaseBusiness, Compass, Layers, Sparkles, Sun, Target, Use
 import type {SnapshotRecord} from "./bridge"
 import {actionTitle} from "./todayModel"
 import {structuredJobTitle} from "./jobMatchModel"
+import {structuredResumeTitle} from "./resumeModel"
 
 export type KindMeta = {icon: LucideIcon; color: string; description: string; keywords: string[]}
 export const KIND_META: Record<string, KindMeta> = {
@@ -58,7 +59,7 @@ export const isWorkTab = (tab: string) => WORK_FILTERS.includes(tab)
 export const isLibraryTab = (tab: string) => isArchiveTab(tab) || isWorkTab(tab)
 export const tabTitle = (tab: string) => SHELL_ITEMS.find(i => i.id === tab)?.title ?? tab
 
-export const headingOf = (r: Pick<SnapshotRecord, "kind" | "body">) => actionTitle(r) ?? structuredJobTitle(r) ?? (r.body.trim().split(/\r?\n/)[0] || "（正文为空）")
+export const headingOf = (r: Pick<SnapshotRecord, "kind" | "body">) => actionTitle(r) ?? structuredJobTitle(r) ?? structuredResumeTitle(r) ?? (r.body.trim().split(/\r?\n/)[0] || "（正文为空）")
 export const statusOf = (r: Pick<SnapshotRecord, "state" | "review">) => r.review ? "待复核" : r.state
 export const kindColor = (kind: string) => KIND_META[kind]?.color ?? "var(--series-2)"
 export const kindInk = (kind: string) => `color-mix(in srgb, ${kindColor(kind)} 40%, var(--halo))`

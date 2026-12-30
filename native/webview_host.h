@@ -20,5 +20,6 @@ int32_t mylifeos_host_run(void);
 int32_t mylifeos_host_respond(const uint8_t *ptr, size_t len);
 int64_t mylifeos_host_choose_folder(uint8_t *out, size_t out_len);
 int32_t mylifeos_host_confirm_create(const uint8_t *message, size_t len);
+int64_t mylifeos_host_save_file(const uint8_t *suggest, size_t suggest_len, uint8_t *out, size_t out_len);
 
 #endif

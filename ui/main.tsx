@@ -204,7 +204,7 @@ function Library({tab, rows, all, book, initial, edit, startAchievement, save}: 
   const typedRows = tab === "全部" ? rows : rows.filter(item => item.kind === tab)
   const defaultKind = isArchiveTab(tab) ? (tab === "全部" ? "经历" : tab) : (isWorkTab(tab) ? tab : "经历")
   const inCurrentFilter = r ? matches.some(m => m.uid === r.uid) : false
-  const dashboardProps = {filter: tab, matches, rows, all, book, select: openExact, edit, save, startAchievement}
+  const dashboardProps = {filter: tab, matches, rows, all, book, select: openExact, edit, save, startAchievement, resumePreview: bridge.resumePreview, resumeExport: bridge.exportResume}
 
   return (
     <>

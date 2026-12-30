@@ -583,6 +583,166 @@ static int validate_save_params(const char *start, const char *end) {
     return is_previous_key_str(key);
 }
 
+#define MAX_RESUME_ITEMS 128u
+#define MAX_RESUME_ITEM_FIELD_BYTES (16u * 1024u)
+
+static int parse_bool_span(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    j_skip(&c);
+    if (c.end - c.p >= 4 && memcmp(c.p, "true", 4u) == 0) c.p += 4;
+    else if (c.end - c.p >= 5 && memcmp(c.p, "false", 5u) == 0) c.p += 5;
+    else return 0;
+    j_skip(&c);
+    return c.p == c.end;
+}
+
+static int validate_source_key_span(const char *start, const char *end) {
+    char buf[80];
+    if (!parse_string_span(start, end, buf, sizeof(buf), MAX_SMALL_STRING)) return 0;
+    if (buf[0] == '\0') return 1;
+    return is_previous_key_str(buf);
+}
+
+static int validate_resume_item_c(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    unsigned seen = 0u;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') return 0;
+    for (;;) {
+        char key[32];
+        if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+        if (!j_expect(&c, ':')) return 0;
+        const char *vs, *ve;
+        if (!j_capture_value(&c, &vs, &ve)) return 0;
+        if (strcmp(key, "requirement") == 0) {
+            if ((seen & 1u) || !parse_string_span(vs, ve, NULL, 0u, MAX_WHEN_BYTES)) return 0;
+            seen |= 1u;
+        } else if (strcmp(key, "text") == 0) {
+            if ((seen & 2u) || !parse_string_span(vs, ve, NULL, 0u, MAX_RESUME_ITEM_FIELD_BYTES)) return 0;
+            seen |= 2u;
+        } else if (strcmp(key, "note") == 0) {
+            if ((seen & 4u) || !parse_string_span(vs, ve, NULL, 0u, MAX_RESUME_ITEM_FIELD_BYTES)) return 0;
+            seen |= 4u;
+        } else if (strcmp(key, "confirmed") == 0) {
+            if ((seen & 8u) || !parse_bool_span(vs, ve)) return 0;
+            seen |= 8u;
+        } else if (strcmp(key, "links") == 0) {
+            if ((seen & 16u) || !validate_links(vs, ve)) return 0;
+            seen |= 16u;
+        } else {
+            return 0;
+        }
+        j_skip(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return 0;
+    }
+    return seen == 31u && j_at_end(&c);
+}
+
+static int validate_resume_items_c(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '[')) return 0;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == ']') { c.p++; return j_at_end(&c); }
+    size_t count = 0u;
+    for (;;) {
+        if (count >= MAX_RESUME_ITEMS) return 0;
+        const char *vs, *ve;
+        if (!j_capture_value(&c, &vs, &ve)) return 0;
+        if (!validate_resume_item_c(vs, ve)) return 0;
+        count++;
+        j_skip(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == ']') { c.p++; return j_at_end(&c); }
+        return 0;
+    }
+}
+
+static int validate_resume_draft_c(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    unsigned seen = 0u;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') return 0;
+    for (;;) {
+        char key[32];
+        if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+        if (!j_expect(&c, ':')) return 0;
+        const char *vs, *ve;
+        if (!j_capture_value(&c, &vs, &ve)) return 0;
+        if (strcmp(key, "title") == 0) {
+            if ((seen & 1u) || !parse_string_span(vs, ve, NULL, 0u, MAX_WHEN_BYTES)) return 0;
+            seen |= 1u;
+        } else if (strcmp(key, "target_title") == 0) {
+            if ((seen & 2u) || !parse_string_span(vs, ve, NULL, 0u, MAX_WHEN_BYTES)) return 0;
+            seen |= 2u;
+        } else if (strcmp(key, "source_key") == 0) {
+            if ((seen & 4u) || !validate_source_key_span(vs, ve)) return 0;
+            seen |= 4u;
+        } else if (strcmp(key, "items") == 0) {
+            if ((seen & 8u) || !validate_resume_items_c(vs, ve)) return 0;
+            seen |= 8u;
+        } else {
+            return 0;
+        }
+        j_skip(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return 0;
+    }
+    return seen == 15u && j_at_end(&c);
+}
+
+static int validate_resume_preview_params(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') return 0;
+    char key[32];
+    if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+    if (!j_expect(&c, ':')) return 0;
+    const char *vs, *ve;
+    if (!j_capture_value(&c, &vs, &ve)) return 0;
+    if (strcmp(key, "draft") != 0 || !validate_resume_draft_c(vs, ve)) return 0;
+    j_skip(&c);
+    if (!j_expect(&c, '}')) return 0;
+    return j_at_end(&c);
+}
+
+static int validate_export_resume_params(const char *start, const char *end) {
+    JsonCursor c = { start, end };
+    if (!j_expect(&c, '{')) return 0;
+    unsigned seen = 0u;
+    j_skip(&c);
+    if (c.p < c.end && *c.p == '}') return 0;
+    for (;;) {
+        char key[32];
+        if (!j_parse_string(&c, key, sizeof(key), NULL, 31u)) return 0;
+        if (!j_expect(&c, ':')) return 0;
+        const char *vs, *ve;
+        if (!j_capture_value(&c, &vs, &ve)) return 0;
+        if (strcmp(key, "draft") == 0) {
+            if ((seen & 1u) || !validate_resume_draft_c(vs, ve)) return 0;
+            seen |= 1u;
+        } else if (strcmp(key, "expected_text") == 0) {
+            if ((seen & 2u) || !parse_string_span(vs, ve, NULL, 0u, MYLIFEOS_MAX_BODY_BYTES)) return 0;
+            seen |= 2u;
+        } else if (strcmp(key, "confirmed") == 0) {
+            if ((seen & 4u) || !parse_bool_span(vs, ve)) return 0;
+            seen |= 4u;
+        } else {
+            return 0;
+        }
+        j_skip(&c);
+        if (c.p < c.end && *c.p == ',') { c.p++; continue; }
+        if (c.p < c.end && *c.p == '}') { c.p++; break; }
+        return 0;
+    }
+    return seen == 7u && j_at_end(&c);
+}
+
 static void validate_request(const char *json, size_t len, RequestCheck *out) {
     memset(out, 0, sizeof(*out));
     if (len > MYLIFEOS_MAX_REQUEST_BYTES) {
@@ -654,15 +814,22 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     }
     strncpy(out->id, id, sizeof(out->id) - 1u);
     out->id[sizeof(out->id) - 1u] = '\0';
-    if (strcmp(method, "choose") != 0 && strcmp(method, "save") != 0) {
+    int m_kind = 0;
+    if (strcmp(method, "choose") == 0) m_kind = 1;
+    else if (strcmp(method, "save") == 0) m_kind = 2;
+    else if (strcmp(method, "resume_preview") == 0) m_kind = 3;
+    else if (strcmp(method, "export_resume") == 0) m_kind = 4;
+    if (m_kind == 0) {
         snprintf(out->error, sizeof(out->error), "未知方法。");
         return;
     }
     strncpy(out->method, method, sizeof(out->method) - 1u);
     out->method[sizeof(out->method) - 1u] = '\0';
-    int params_ok = (strcmp(method, "choose") == 0)
-        ? validate_choose_params(params_start, params_end)
-        : validate_save_params(params_start, params_end);
+    int params_ok = 0;
+    if (m_kind == 1) params_ok = validate_choose_params(params_start, params_end);
+    else if (m_kind == 2) params_ok = validate_save_params(params_start, params_end);
+    else if (m_kind == 3) params_ok = validate_resume_preview_params(params_start, params_end);
+    else params_ok = validate_export_resume_params(params_start, params_end);
     if (!params_ok) {
         snprintf(out->error, sizeof(out->error), "请求参数无效。");
         return;
@@ -796,6 +963,61 @@ __declspec(dllexport) int64_t mylifeos_host_choose_folder(uint8_t *out, size_t o
     hr = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path);
     IShellItem_Release(item);
     IFileOpenDialog_Release(dialog);
+    if (FAILED(hr) || !path) return -1;
+    size_t utf8_len = 0u;
+    char *utf8 = utf16_to_utf8(path, &utf8_len);
+    CoTaskMemFree(path);
+    if (!utf8 || utf8_len == 0u || utf8_len > out_len) {
+        free(utf8);
+        return -2;
+    }
+    memcpy(out, utf8, utf8_len);
+    free(utf8);
+    return (int64_t)utf8_len;
+}
+
+__declspec(dllexport) int64_t mylifeos_host_save_file(const uint8_t *suggest, size_t suggest_len, uint8_t *out, size_t out_len) {
+    if (!out || out_len == 0u) return -1;
+    if (GetCurrentThreadId() != g_ui_thread_id) return -1;
+    if (!suggest || suggest_len == 0u || suggest_len > 1024u || memchr(suggest, 0, suggest_len) != NULL) return -1;
+    wchar_t *wname = utf8_to_utf16(suggest, suggest_len, NULL);
+    if (!wname) return -1;
+    IFileSaveDialog *dialog = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileSaveDialog, (void **)&dialog);
+    if (FAILED(hr) || !dialog) {
+        free(wname);
+        return -1;
+    }
+    DWORD options = 0u;
+    if (SUCCEEDED(IFileSaveDialog_GetOptions(dialog, &options))) {
+        IFileSaveDialog_SetOptions(dialog, options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_OVERWRITEPROMPT);
+    }
+    IFileSaveDialog_SetTitle(dialog, L"导出简历（本地 UTF-8 文件）");
+    IFileSaveDialog_SetFileName(dialog, wname);
+    IFileSaveDialog_SetDefaultExtension(dialog, L"md");
+    const COMDLG_FILTERSPEC filters[2] = {
+        { L"Markdown / 文本 (*.md)", L"*.md" },
+        { L"纯文本 (*.txt)", L"*.txt" },
+    };
+    IFileSaveDialog_SetFileTypes(dialog, 2u, filters);
+    IFileSaveDialog_SetFileTypeIndex(dialog, 1u);
+    free(wname);
+    hr = IFileSaveDialog_Show(dialog, g_hwnd);
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || hr == E_ABORT) {
+        IFileSaveDialog_Release(dialog);
+        return 0;
+    }
+    if (FAILED(hr)) {
+        IFileSaveDialog_Release(dialog);
+        return -1;
+    }
+    IShellItem *item = NULL;
+    hr = IFileSaveDialog_GetResult(dialog, &item);
+    IFileSaveDialog_Release(dialog);
+    if (FAILED(hr) || !item) return -1;
+    PWSTR path = NULL;
+    hr = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path);
+    IShellItem_Release(item);
     if (FAILED(hr) || !path) return -1;
     size_t utf8_len = 0u;
     char *utf8 = utf16_to_utf8(path, &utf8_len);
@@ -1255,7 +1477,9 @@ static void handle_posted_message(PostedMessage *item) {
     if (!responded) {
         const char *error = strcmp(check.method, "save") == 0
             ? "无法确认保存结果，请保留正文并检查档案"
-            : "桌面操作失败，请重试";
+            : (strcmp(check.method, "export_resume") == 0
+                ? "无法确认导出结果，请检查目标位置是否已生成文件；草稿未受影响"
+                : "桌面操作失败，请重试");
         (void)trap_code;
         (void)rc;
         post_fallback(check.id, error);

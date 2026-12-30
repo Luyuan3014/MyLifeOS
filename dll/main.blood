@@ -4,6 +4,7 @@ pub extern service Host {
     fn respond(data: [u8]) -> i32 = "mylifeos_host_respond"
     fn choose_folder(mut out: [u8]) -> i64 = "mylifeos_host_choose_folder"
     fn confirm_create(message: [u8]) -> i32 = "mylifeos_host_confirm_create"
+    fn save_file(suggest: [u8], mut out: [u8]) -> i64 = "mylifeos_host_save_file"
 }
 
 pub layer DesktopDialog: mylifeos.app.ArchiveDialog needs { Host } {
@@ -23,7 +24,20 @@ pub layer DesktopDialog: mylifeos.app.ArchiveDialog needs { Host } {
     }
 }
 
+pub layer DesktopExportDialog: mylifeos.app.ExportDialog needs { Host } {
+    fn choose_save_path(default_name: str) -> Option<str> {
+        let buf: [u8; 32768] = [0u8; 32768]
+        let n = Host.save_file(default_name, mut buf)
+        if n <= 0i64 { return .None }
+        match try std.text.from_utf8_slice(buf[0..n.to_u64()]) {
+            .Ok(s) => .Some(s),
+            .Err(_) => .None,
+        }
+    }
+}
+
 priv const MAX_SMALL_STRING: u64 = 64u64
+priv const MAX_RESUME_ITEMS: u64 = 128u64
 priv const MAX_WHEN_BYTES: u64 = 4096u64
 priv const MAX_BODY_BYTES: u64 = 8388608u64
 priv const MAX_LINKS: u64 = 256u64
@@ -49,6 +63,20 @@ priv struct ErrorResponse {
     error: str
 }
 
+@derive(std.Json)
+priv struct PreviewResponse {
+    id: str
+    ok: bool
+    data: mylifeos.core.ResumePreview
+}
+
+@derive(std.Json)
+priv struct ExportResponse {
+    id: str
+    ok: bool
+    data: mylifeos.app.ExportOutcome
+}
+
 priv enum RequestError {
     BadJson,
     BadShape,
@@ -60,6 +88,8 @@ priv enum RequestError {
 priv enum ParsedRequest {
     Choose { id: str },
     Save { id: str, values: mylifeos.app.SaveValues, previous: Option<str> },
+    ResumePreview { id: str, draft: mylifeos.core.ResumeDraftInput },
+    ExportResume { id: str, draft: mylifeos.core.ResumeDraftInput, expected_text: str, confirmed: bool },
 }
 
 priv fn has_nul(s: str) -> bool {
@@ -164,6 +194,30 @@ priv fn parse_request(req: [u8]) -> Result<ParsedRequest, RequestError> {
         if params.len() != 0u64 { return .Err(RequestError.BadParams) }
         return .Ok(ParsedRequest.Choose { id })
     }
+    if method == "resume_preview" {
+        if params.len() != 1u64 { return .Err(RequestError.BadParams) }
+        let draft = match parse_resume_draft_node(params) {
+            .Some(d) => d,
+            .None => return .Err(RequestError.BadParams),
+        }
+        return .Ok(ParsedRequest.ResumePreview { id, draft })
+    }
+    if method == "export_resume" {
+        if params.len() != 3u64 { return .Err(RequestError.BadParams) }
+        let draft = match parse_resume_draft_node(params) {
+            .Some(d) => d,
+            .None => return .Err(RequestError.BadParams),
+        }
+        let expected_text = match field_string(params, "expected_text", MAX_BODY_BYTES) {
+            .Some(s) => s,
+            .None => return .Err(RequestError.BadParams),
+        }
+        let confirmed = match field_bool(params, "confirmed") {
+            .Some(b) => b,
+            .None => return .Err(RequestError.BadParams),
+        }
+        return .Ok(ParsedRequest.ExportResume { id, draft, expected_text, confirmed })
+    }
     if method != "save" { return .Err(RequestError.UnknownMethod) }
     if params.len() != 2u64 { return .Err(RequestError.BadParams) }
     let values_node = match params.get("values") {
@@ -222,6 +276,100 @@ priv fn parse_request(req: [u8]) -> Result<ParsedRequest, RequestError> {
     })
 }
 
+priv fn field_bool(obj: std.json.DocNode, key: str) -> Option<bool> {
+    match obj.get(key) {
+        .Some(node) => node.as_bool(),
+        .None => .None,
+    }
+}
+
+priv fn parse_resume_items_node(node: std.json.DocNode) -> Option<Vec<mylifeos.core.ResumeDraftItem>> {
+    if !node.is_array() || node.len() > MAX_RESUME_ITEMS { return .None }
+    let items: Vec<mylifeos.core.ResumeDraftItem> = []
+    for i in 0..node.len() {
+        let item_node = match node.at(i) {
+            .Some(n) => n,
+            .None => return .None,
+        }
+        if !item_node.is_object() || item_node.len() != 5u64 { return .None }
+        let requirement = match field_string(item_node, "requirement", 1024u64) {
+            .Some(s) => s,
+            .None => return .None,
+        }
+        let text = match field_string(item_node, "text", 8192u64) {
+            .Some(s) => s,
+            .None => return .None,
+        }
+        let note = match field_string(item_node, "note", 8192u64) {
+            .Some(s) => s,
+            .None => return .None,
+        }
+        let confirmed = match field_bool(item_node, "confirmed") {
+            .Some(b) => b,
+            .None => return .None,
+        }
+        let links_node = match item_node.get("links") {
+            .Some(n) => n,
+            .None => return .None,
+        }
+        if !links_node.is_array() || links_node.len() > MAX_LINKS { return .None }
+        let links: Vec<str> = []
+        for j in 0..links_node.len() {
+            let ln = match links_node.at(j) {
+                .Some(n) => n,
+                .None => return .None,
+            }
+            let s = match parse_string_limited(ln, MAX_SMALL_STRING) {
+                .Some(s) => s,
+                .None => return .None,
+            }
+            links.push(s)
+        }
+        items.push(mylifeos.core.ResumeDraftItem { requirement, text, note, confirmed, links })
+    }
+    .Some(items)
+}
+
+priv fn parse_resume_draft_node(params: std.json.DocNode) -> Option<mylifeos.core.ResumeDraftInput> {
+    let draft_node = match params.get("draft") {
+        .Some(n) => n,
+        .None => return .None,
+    }
+    if !draft_node.is_object() || draft_node.len() != 4u64 { return .None }
+    let title = match field_string(draft_node, "title", 512u64) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let target_title = match field_string(draft_node, "target_title", 1024u64) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let source_key = match field_string(draft_node, "source_key", MAX_SMALL_STRING) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    if source_key.len() > 0u64 && !is_previous_key(source_key) { return .None }
+    let items_node = match draft_node.get("items") {
+        .Some(n) => n,
+        .None => return .None,
+    }
+    let items = match parse_resume_items_node(items_node) {
+        .Some(xs) => xs,
+        .None => return .None,
+    }
+    .Some(mylifeos.core.ResumeDraftInput { title, target_title, source_key, items })
+}
+
+priv fn send_preview(id: str, data: mylifeos.core.ResumePreview) -> bool needs { Host } {
+    let response = PreviewResponse { id: id.clone(), ok: true, data: data.clone() }
+    Host.respond(std.json.encode(response)) == 0
+}
+
+priv fn send_export(id: str, data: mylifeos.app.ExportOutcome) -> bool needs { Host } {
+    let response = ExportResponse { id: id.clone(), ok: true, data: data.clone() }
+    Host.respond(std.json.encode(response)) == 0
+}
+
 priv fn send_error(id: str, message: str) needs { Host } {
     let response = ErrorResponse { id: id.clone(), ok: false, error: message.clone() }
     let _ = Host.respond(std.json.encode(response))
@@ -240,7 +388,7 @@ priv fn send_save(id: str, data: mylifeos.app.Snapshot) needs { Host } {
 priv fn dispatch(
     request: ParsedRequest,
     mut session: mylifeos.app.Session,
-) -> bool needs { Host, mylifeos.app.ArchiveDialog, mylifeos.core.PublishNoReplace, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+) -> bool needs { Host, mylifeos.app.ArchiveDialog, mylifeos.app.ExportDialog, mylifeos.core.PublishNoReplace, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     match request {
         ParsedRequest.Choose { id } => match mylifeos.app.Session.choose_pending(session) {
             mylifeos.app.ChooseOutcome.Cancelled => {
@@ -258,13 +406,21 @@ priv fn dispatch(
             mylifeos.app.SessionResult.Error { message } => send_error(id, message),
             mylifeos.app.SessionResult.Cancelled => send_error(id, "保存未完成。"),
         },
+        ParsedRequest.ResumePreview { id, draft } => match mylifeos.app.Session.resume_preview(session, draft) {
+            .Some(pv) => { let _ = send_preview(id, pv) },
+            .None => send_error(id, "请先打开档案。"),
+        },
+        ParsedRequest.ExportResume { id, draft, expected_text, confirmed } => match mylifeos.app.Session.export_resume(session, draft, expected_text, confirmed) {
+            .Ok(outcome) => { let _ = send_export(id, outcome) },
+            .Err(message) => send_error(id, message),
+        },
     }
     true
 }
 
 @export("mylifeos_handle_request")
 pub fn handle_request(req: [u8], app_root: [u8], mut state: u64) -> i32 {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Host, mylifeos.Win32PublishSys, mylifeos.Win32Publish, DesktopDialog } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Host, mylifeos.Win32PublishSys, mylifeos.Win32Publish, DesktopDialog, DesktopExportDialog } {
         let root = match try std.text.from_utf8_slice(app_root) {
             .Ok(s) => s,
             .Err(_) => {

@@ -205,6 +205,7 @@ EXPORTS
     mylifeos_host_respond
     mylifeos_host_choose_folder
     mylifeos_host_confirm_create
+    mylifeos_host_save_file
 "@
 $hostDefPath = Join-Path $dllVendor 'host.def'
 [System.IO.File]::WriteAllText($hostDefPath, $hostDef + "`n", [System.Text.UTF8Encoding]::new($false))
