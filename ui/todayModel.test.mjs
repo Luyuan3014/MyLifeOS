@@ -10,7 +10,7 @@ import {
   ACTION_HEADER, ACTION_STATUSES, localDayDiff, validateActionValues, formatActionBody, parseActionBody,
   isActionRecord, actionTitle, latestKeyMap, buildActionItems, buildRecentProgress, buildStaleReminders,
   RECENT_PROGRESS_DAYS, STALE_GOAL_DAYS, STALE_ACTION_DAYS,
-  buildRecentRecords, resolveHomeStage, HOME_HEADINGS,
+  buildRecentRecords, resolveHomeStage, HOME_HEADINGS, isStructuredContinuationRecord,
 } from "./todayModel.ts"
 
 const localIso = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min, 0, 0).toISOString()
@@ -447,8 +447,9 @@ test("首页阶段：空库、少量记录、进行中与已完成状态自然�
   assert.equal(resolveHomeStage([], 0, 1), "done")
   assert.equal(HOME_HEADINGS.empty.title, "今天想推进什么？")
   assert.equal(HOME_HEADINGS.active.title, "今天先推进这一件")
-  assert.equal(HOME_HEADINGS.done.title, "今天的行动已完成")
-  assert.ok(HOME_HEADINGS.ready.subtitle.includes("最近"))
+  assert.equal(HOME_HEADINGS.done.title, "没有进行中的行动")
+  assert.ok(HOME_HEADINGS.done.subtitle.includes("已完成"))
+  assert.ok(!HOME_HEADINGS.done.title.includes("今天") && !HOME_HEADINGS.done.subtitle.includes("今天"), "历史已完成不冒充今天已完成")
 })
 
 test("最近记录续做：按最新版排序、排除行动记录并保留精确 key 与完整正文", () => {
@@ -470,4 +471,35 @@ test("最近记录续做：按最新版排序、排除行动记录并保留精�
   assert.ok(!items.some(i => i.key === "act.1"))
   assert.deepEqual(buildRecentRecords([], 4), [])
   assert.equal(buildRecentRecords(rows, 0).length, 0)
+})
+
+test("最近记录续做：排除简历草稿、岗位 JD 与成果结构化条目，防止内部备注和关联编号泄露", () => {
+  const resume = rec({
+    uid: "resume", key: "resume.1", kind: "求职", body: [
+      "【MyLifeOS 简历草稿 v1】", "- 简历标题：产品简历", "- 目标岗位：产品经理", "- 来源岗位：0123456789abcdef.1",
+      "- 要求：推动落地", "- 条目：完成流程梳理", "- 备注：内部私人备注不可发送", "- 核对：已核对", "- 依据：0123456789abcdef.1",
+    ].join("\n"),
+  })
+  const jd = rec({
+    uid: "jd", key: "jd.1", kind: "求职", body: [
+      "【MyLifeOS 岗位JD v1】", "- 岗位名称：产品经理", "- 要求：推动落地", "- 核对：1|已确认|0123456789abcdef.1",
+    ].join("\n"),
+  })
+  const achievement = rec({
+    uid: "ach", key: "ach.1", kind: "项目", body: "【MyLifeOS 成果整理 v1】\n- 个人行动：完成流程梳理\n- 结果：两组采用\n- 量化依据：两组\n- 能力判断：流程改进",
+  })
+  const plainJob = rec({ uid: "job", key: "job.1", kind: "求职", created: localIso(2026, 12, 29, 9, 0), body: "投递产品经理岗位" })
+  const plainExperience = rec({ uid: "exp", key: "exp.1", created: localIso(2026, 12, 30, 9, 0), body: "整理首页评审节奏" })
+  const rows = [resume, jd, achievement, plainJob, plainExperience]
+  assert.equal(isStructuredContinuationRecord(resume), true)
+  assert.equal(isStructuredContinuationRecord(jd), true)
+  assert.equal(isStructuredContinuationRecord(achievement), true)
+  assert.equal(isStructuredContinuationRecord(plainJob), false)
+  assert.equal(isStructuredContinuationRecord(plainExperience), false)
+  const items = buildRecentRecords(rows, 10)
+  assert.deepEqual(items.map(i => i.key), ["exp.1", "job.1"])
+  const serialized = JSON.stringify(items)
+  for (const forbidden of ["内部私人备注", "0123456789abcdef.1", "岗位JD", "成果整理"]) {
+    assert.ok(!serialized.includes(forbidden), `续做条目不应包含 ${forbidden}`)
+  }
 })

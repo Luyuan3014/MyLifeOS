@@ -22,11 +22,14 @@ export type ActionSeed = {
   status: ActionStatus
   review: string
   links: string[]
+  fromComposer?: boolean
 }
 
 export const newActionSeed = (overrides: Partial<ActionSeed> = {}): ActionSeed => ({
-  previousKey: null, when: "", focus: "", next: "", status: "进行中", review: "", links: [], ...overrides,
+  previousKey: null, when: "", focus: "", next: "", status: "进行中", review: "", links: [], fromComposer: false, ...overrides,
 })
+
+export const actionSeedClearsComposer = (seed: ActionSeed | null): boolean => !!seed?.fromComposer
 
 export const seedFromItem = (item: ActionItem): ActionSeed => ({
   previousKey: item.key,
