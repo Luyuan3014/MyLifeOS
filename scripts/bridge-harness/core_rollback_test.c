@@ -38,17 +38,22 @@ __declspec(dllexport) int32_t mylifeos_host_confirm_create(const uint8_t *messag
 }
 
 static char g_save_path[2048] = "";
+static char g_last_suggest[512] = "";
 static int g_save_mode = 0;
 
 int64_t mylifeos_host_save_file(const uint8_t *suggest, size_t suggest_len, uint8_t *out, size_t out_len) {
-    (void)suggest; (void)suggest_len;
+    if (suggest && suggest_len > 0u && suggest_len < sizeof(g_last_suggest)) {
+        memcpy(g_last_suggest, suggest, suggest_len);
+        g_last_suggest[suggest_len] = 0;
+    } else {
+        g_last_suggest[0] = 0;
+    }
     if (g_save_mode <= 0) return (int64_t)g_save_mode;
     size_t n = strlen(g_save_path);
     if (n == 0u || n > out_len) return -2;
     memcpy(out, g_save_path, n);
     return (int64_t)n;
 }
-
 static int wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
     return n > 0 ? n - 1 : 0;
@@ -368,7 +373,7 @@ static int resume_bridge_flow(handle_request_fn fn, const wchar_t *base, const w
         return 0;
     }
     snprintf(draft_obj, 32768,
-        "{\"title\":\"个人简历\",\"target_title\":\"流程专员\",\"source_key\":\"%s\",\"items\":["
+        "{\"title\":\"个人简历\",\"target_title\":\"林晓华内部目标岗\",\"source_key\":\"%s\",\"items\":["
         "{\"requirement\":\"推动清单落地\",\"text\":\"编写交付清单，两组采用\",\"note\":\"NOTE_C_私人备注\",\"confirmed\":true,\"links\":[\"%s\",\"%s\"]},"
         "{\"requirement\":\"提效\",\"text\":\"效率提升99%%\",\"note\":\"BAD_ITEM_NOTE\",\"confirmed\":false,\"links\":[\"%s\"]}"
         "]}", jd_key, ach_key, exp_key, exp_key);
@@ -384,6 +389,7 @@ static int resume_bridge_flow(handle_request_fn fn, const wchar_t *base, const w
         !strstr(export_text, "SECRET_RAW_C_原文隐私") &&
         !strstr(export_text, "效率提升99%") &&
         !strstr(export_text, "BAD_ITEM_NOTE") &&
+        !strstr(export_text, "林晓华") &&
         !strstr(export_text, ach_key) &&
         !strstr(export_text, exp_key)) ? 1 : 0;
 
@@ -418,7 +424,8 @@ static int resume_bridge_flow(handle_request_fn fn, const wchar_t *base, const w
     long n1 = read_file_bytes(target_w, disk, sizeof(disk));
     sub[8] = (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"exported\":true") &&
         n1 == (long)strlen(export_text) && n1 > 0 && memcmp(disk, export_text, (size_t)n1) == 0 &&
-        !((unsigned char)disk[0] == 0xEFu && (unsigned char)disk[1] == 0xBBu && (unsigned char)disk[2] == 0xBFu)) ? 1 : 0;
+        !((unsigned char)disk[0] == 0xEFu && (unsigned char)disk[1] == 0xBBu && (unsigned char)disk[2] == 0xBFu) &&
+        strcmp(g_last_suggest, "简历.md") == 0) ? 1 : 0;
 
     // 9: 同名再导出拒绝覆盖且原文件字节不变；软件目录内目标同样拒绝
     call_method_json(fn, "rs-ex-dup", "export_resume", eparams, app_utf8, state);

@@ -1,7 +1,13 @@
 namespace mylifeos.app
 
-pub layer FakeExportDialog: ExportDialog needs { std.sys.Env } {
-    fn choose_save_path(_default_name: str) -> Option<str> {
+pub layer FakeExportDialog: ExportDialog needs { std.sys.Env, std.sys.Fs } {
+    fn choose_save_path(default_name: str) -> Option<str> {
+        match std.sys.Env.var("MYLIFEOS_TEST_SAVE_LOG") {
+            .Some(log_p) => {
+                let _ = try std.sys.Fs.write(log_p, std.bytes.of_str(default_name))
+            },
+            .None => (),
+        }
         match std.sys.Env.var("MYLIFEOS_TEST_SAVE_EXPORT") {
             .Some(v) => if v == "__CANCEL__" || v.len() == 0u64 { .None } else { .Some(v) },
             .None => .None,
@@ -39,6 +45,7 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
         write_exp_guide(app)?
         let data = tmp.join("虚构档案")?
         std.sys.Fs.create_dir(data)?
+        let saveLog = tmp.join("save-log.txt")?
         let out = tmp.join("导出")?
         std.sys.Fs.create_dir(out)?
 
@@ -65,7 +72,7 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
 
             let draft_in = mylifeos.core.ResumeDraftInput {
                 title: "个人简历（流程改进专员）",
-                target_title: "流程改进专员",
+                target_title: "林晓华内部机密目标岗",
                 source_key: jd_key.clone(),
                 items: [
                     mylifeos.core.ResumeDraftItem {
@@ -121,8 +128,9 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
             let p = match prev_opt { .Some(pv) => pv, .None => { assert false; mylifeos.core.ResumePreview {} } }
             assert p.ready && p.exportable_count == 1u64 && p.excluded_count == 1u64
             assert p.export_text.contains("编写检查清单，两组采用")
-            assert !p.export_text.contains("99%") && !p.export_text.contains("SECRET_NOTE_会话") && !p.export_text.contains("NO_EXPORT_BAD_NOTE") && !p.export_text.contains("SECRET_RAW_私人片段") && !p.export_text.contains("林晓华")
+            assert !p.export_text.contains("99%") && !p.export_text.contains("林晓华内部机密目标岗") && !p.export_text.contains("SECRET_NOTE_会话") && !p.export_text.contains("NO_EXPORT_BAD_NOTE") && !p.export_text.contains("SECRET_RAW_私人片段") && !p.export_text.contains("林晓华")
 
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_LOG", saveLog.clone())
             let target1 = mylifeos.core.join_path(out, "简历成品.md")
             std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", target1.clone())
             let no_confirm = Session.export_resume(session2, draft_in, p.export_text, false)
@@ -140,6 +148,9 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
                 .Err(_) => assert false,
             }
             assert std.sys.Fs.list(out)?.len() == 0u64
+            let cancel_default_name = std.sys.Fs.read_text(saveLog)?
+            assert cancel_default_name == "简历.md"
+            assert !cancel_default_name.contains("林晓华") && !cancel_default_name.contains("机密")
 
             std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", target1.clone())
             let ok_exp = Session.export_resume(session2, draft_in, p.export_text, true)
@@ -154,6 +165,8 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
                 .Err(_) => assert false,
             }
             assert std.sys.Fs.list(out)?.len() == 1u64
+            let export_default_name = std.sys.Fs.read_text(saveLog)?
+            assert export_default_name == "简历.md" && !export_default_name.contains("林晓华")
 
             // 静默覆盖拒绝：已有文件内容与目录结构完全不变
             let conflict = Session.export_resume(session2, draft_in, p.export_text, true)

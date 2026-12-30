@@ -216,8 +216,6 @@ test "内外文本分离：默认剥离原文/备注/人物/编号/路径，泄�
     }, extra)
     assert !bad_title.ready && bad_title.export_text.len() == 0u64 && bad_title.header_issues.len() > 0u64
 
-    let leaf = default_resume_leaf("流程/专员: 甲")
-    assert leaf.ends_with(".md") && !leaf.contains("/") && !leaf.contains(":") && !leaf.contains(" ")
 }
 
 test "导出目标路径安全边界：扩展名、记录名冲突与软件目录隔离" {

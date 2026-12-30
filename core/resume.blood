@@ -553,26 +553,6 @@ pub fn preview_resume(records: Vec<Record>, draft: ResumeDraftInput, extra_paths
     }
 }
 
-pub fn default_resume_leaf(target_title: str) -> str {
-    let clean = normalize_inline_text(target_title)
-    let b = std.bytes.Bytes.new()
-    let i = 0u64
-    while i < clean.len() && b.len() < 80u64 {
-        let d = std.text.decode_char(clean, i)
-        if d.len == 0u64 { break }
-        let c = clean[i..i + d.len]
-        let bad_ascii = c == "<" || c == ">" || c == ":" || c == "\"" || c == "/" || c == "\\" || c == "|" || c == "?" || c == "*"
-        if bad_ascii || (d.len == 1u64 && clean.byte(i) < 32u8) {
-            if b.len() > 0u64 { b.push_byte('-') }
-        } else {
-            b.push_str(c)
-        }
-        i += d.len
-    }
-    let safe = unicode_trim(b.to_str() ?? "").replace(" ", "")
-    let stem = if safe.len() == 0u64 { "简历" } else { "简历-${safe}" }
-    "${stem}.md"
-}
 
 pub fn validate_export_target(raw_path: str, app_root: str) -> str needs { std.sys.Fs } fails { ArchiveError } {
     let path = unicode_trim(raw_path)
