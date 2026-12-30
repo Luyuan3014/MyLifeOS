@@ -1,5 +1,5 @@
 // Adapted from Daniel Miessler’s LifeOS Pulse (MIT, commit b0f3e245). See THIRD_PARTY_NOTICES.md.
-// 纯数据口径与聚合：Today 的今日行动/版本活动/周视图/重点与缘由/待处理事项，
+// 纯数据口径与聚合：Today 的今日行动/版本活动/周视图/重点与缘由/待处理事项/近期推进/长期提醒，
 // 以及经历成果页的能力分布、证据完整度与缺口、成果矩阵。所有函数只读真实字段，不推测自由文本结构。
 // 行动与成果仅按固定首行标记严格解析（见 parseActionBody），不从普通正文猜状态。
 // 参考上游时间聚合与统计口径：app/today/sections.tsx (ago, workParts, blockersAccent)、
@@ -547,7 +547,7 @@ export function buildFocusItems(
   }
 }
 
-// ── 今日行动：只读显式标记、状态与本地保存日期 ──
+// ── 今日行动 / 近期推进 / 长期未更新提醒：只读显式标记、状态与本地保存日期 ──
 
 export interface ActionBasisLink {
   key: string
@@ -634,6 +634,121 @@ export function buildActionItems(
     active: items.filter(i => i.status === "进行中").sort(sortDesc),
     done: items.filter(i => i.status === "已完成").sort(sortDesc),
   }
+}
+
+export const RECENT_PROGRESS_DAYS = 14
+
+export interface ProgressItem {
+  key: string
+  kind: string
+  title: string
+  version: number
+  created: string
+  createdMs: number
+  dayKey: string
+  days: number
+  record: SnapshotRecord
+}
+
+/** 近 N 天内保存过新版本的项目与求职记录；排除行动记录，按保存日期（本地日）筛选。 */
+export function buildRecentProgress(
+  rows: SnapshotRecord[],
+  now: Date,
+  days = RECENT_PROGRESS_DAYS,
+): ProgressItem[] {
+  const todayKey = localDayKey(now)
+  const out: ProgressItem[] = []
+  for (const r of rows || []) {
+    if (!r || (r.kind !== "项目" && r.kind !== "求职") || isActionRecord(r)) continue
+    const ms = Date.parse(r.created)
+    if (!Number.isFinite(ms)) continue
+    const dayKey = localDayKey(new Date(ms))
+    const age = localDayDiff(dayKey, todayKey)
+    if (!Number.isFinite(age) || age < 0 || age >= days) continue
+    out.push({
+      key: r.key,
+      kind: r.kind,
+      title: recordTitle(r),
+      version: r.version,
+      created: r.created,
+      createdMs: ms,
+      dayKey,
+      days: age,
+      record: r,
+    })
+  }
+  out.sort((a, b) => b.createdMs - a.createdMs || b.version - a.version || a.key.localeCompare(b.key))
+  return out
+}
+
+export const STALE_GOAL_DAYS = 14
+export const STALE_ACTION_DAYS = 7
+
+export interface StaleReminder {
+  id: string
+  source: "goal" | "action"
+  sourceLabel: string
+  key: string
+  kind: string
+  title: string
+  savedDay: string
+  days: number
+  thresholdDays: number
+  message: string
+  record: SnapshotRecord
+}
+
+/** 按本地保存日期提示长期未更新的目标与进行中行动；只给可解释提醒，不把保存时间当业务结论。 */
+export function buildStaleReminders(
+  rows: SnapshotRecord[],
+  now: Date,
+  goalDays = STALE_GOAL_DAYS,
+  actionDays = STALE_ACTION_DAYS,
+): StaleReminder[] {
+  const todayKey = localDayKey(now)
+  const out: StaleReminder[] = []
+  for (const r of latestRowsByUid(rows).values()) {
+    const ms = Date.parse(r.created)
+    if (!Number.isFinite(ms)) continue
+    const savedDay = localDayKey(new Date(ms))
+    const age = localDayDiff(savedDay, todayKey)
+    if (!Number.isFinite(age)) continue
+    if (r.kind === "目标") {
+      if (age < goalDays) continue
+      out.push({
+        id: `goal-${r.key}`,
+        source: "goal",
+        sourceLabel: "目标",
+        key: r.key,
+        kind: r.kind,
+        title: recordTitle(r),
+        savedDay,
+        days: age,
+        thresholdDays: goalDays,
+        message: `保存日 ${savedDay} · 阈值 ${goalDays} 天，仅提示补记进展。`,
+        record: r,
+      })
+      continue
+    }
+    if (r.kind !== "项目" || isAchievementRecord(r)) continue
+    const action = parseActionBody(r.body)
+    if (!action || action.status !== "进行中" || age < actionDays) continue
+    out.push({
+      id: `action-${r.key}`,
+      source: "action",
+      sourceLabel: "行动 / 承诺",
+      key: r.key,
+      kind: r.kind,
+      title: action.focus,
+      savedDay,
+      days: age,
+      thresholdDays: actionDays,
+      message: `保存日 ${savedDay} · 阈值 ${actionDays} 天，仅提示补记进展。`,
+      record: r,
+    })
+  }
+  out.sort((a, b) => b.days - a.days || a.id.localeCompare(b.id))
+  return out
 }
 
 // ── 档案分布与近期动态 ──

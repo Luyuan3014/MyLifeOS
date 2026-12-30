@@ -1,10 +1,12 @@
+// Today page action center widgets: one-line experience capture, user-designated focus and next action,
+// recent project/job progress, and explainable stale reminders. Uses only existing bridge save + snapshot.
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
-import { ArrowRight, BookOpen, Crosshair, Plus, X } from "lucide-react"
+import { ArrowRight, Bell, BookOpen, Crosshair, Plus, TrendingUp, X } from "lucide-react"
 import { Capsule, Dot, Section, SectionHead, tint } from "./pulse/marks"
 import type { AchievementView, SaveValues, SnapshotRecord } from "./bridge"
 import { Expander } from "./todayCharts"
 import {
-  ACTION_STATUSES,
+  ACTION_STATUSES, RECENT_PROGRESS_DAYS, STALE_ACTION_DAYS, STALE_GOAL_DAYS, buildRecentProgress, buildStaleReminders,
   formatActionBody, kindColor, latestKeyMap, localDayDiff, recordTitle, validateActionValues,
   type ActionItem, type ActionStatus,
 } from "./todayModel"
@@ -373,5 +375,89 @@ export function ActionCenter({ rows, all, achievements, active, done, save, sele
           onCancel={() => setSeed(null)} onSaved={() => setSeed(null)} />
       )}
     </>
+  )
+}
+
+export function RecentProgressSection({ rows, now, select }: {
+  rows: SnapshotRecord[]
+  now: Date
+  select: (key: string) => void
+}) {
+  const items = useMemo(() => buildRecentProgress(rows, now), [rows, now])
+  const [allOpen, setAllOpen] = useState(false)
+  const shown = allOpen ? items : items.slice(0, 4)
+  return (
+    <Section name="progress" accent="var(--series-2)">
+      <SectionHead title="近期推进" icon={TrendingUp} accent="var(--series-2)" meta={`近 ${RECENT_PROGRESS_DAYS} 天 · 项目/求职`} />
+      {items.length === 0 ? (
+        <p className="m-0 text-xs text-ash leading-relaxed">
+          暂无近期项目或求职更新。
+        </p>
+      ) : (
+        <>
+          <ul className="flex flex-col gap-1 m-0 p-0 list-none min-w-0 -mx-1">
+            {shown.map(item => (
+              <li key={item.key} className="min-w-0">
+                <button type="button" onClick={() => select(item.key)} title={`打开精确版本 ${item.key}`}
+                  className="w-full text-left rounded px-1.5 py-1.5 hover:bg-[var(--surface-1)] cursor-pointer min-w-0">
+                  <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-pewter">
+                    <Dot color={kindColor(item.kind)} size={6} />
+                    <span style={{ color: kindColor(item.kind) }} className="font-semibold">{item.kind}</span>
+                    <span className="font-mono">v{item.version}</span>
+                    <span>保存于 {item.dayKey}</span>
+                    <span className="ml-auto">{item.days === 0 ? "今天" : `${item.days} 天前保存`}</span>
+                  </span>
+                  <span className="block text-[13px] leading-snug text-bone line-clamp-2 break-words mt-0.5">{item.title}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {items.length > 4 && (
+            <Expander open={allOpen} onToggle={() => setAllOpen(v => !v)}
+              more={`展开其余 ${items.length - 4} 条`} less="只显示最近 4 条" name="today-progress" />
+          )}
+        </>
+      )}
+      <p className="m-0 text-[11px] text-pewter leading-snug">
+        口径：按最近保存的本地日期；仅说明档案有更新，不代表实际进度或结果。
+      </p>
+    </Section>
+  )
+}
+
+export function StaleRemindersSection({ rows, now, select }: {
+  rows: SnapshotRecord[]
+  now: Date
+  select: (key: string) => void
+}) {
+  const items = useMemo(() => buildStaleReminders(rows, now), [rows, now])
+  return (
+    <Section name="stale" accent="var(--series-4)">
+      <SectionHead title="长期未更新提醒" icon={Bell} accent="var(--series-4)" meta={items.length ? `${items.length} 项` : "暂无"} />
+      {items.length === 0 ? (
+        <p className="m-0 text-xs text-ash leading-relaxed">
+          暂无需要提醒的条目。
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-1.5 m-0 p-0 list-none min-w-0">
+          {items.map(item => (
+            <li key={item.id} className="rounded-md px-2.5 py-2 min-w-0"
+              style={{ background: tint("var(--series-4)", 8), boxShadow: `inset 0 0 0 1px ${tint("var(--series-4)", 18)}` }}>
+              <button type="button" onClick={() => select(item.key)} title={`打开 ${item.key}`} className="w-full text-left cursor-pointer min-w-0">
+                <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-ash">
+                  <Capsule color="var(--series-4)">{item.sourceLabel}</Capsule>
+                  <span className="ml-auto font-mono">{item.days} 天未保存</span>
+                </span>
+                <span className="block text-[13px] text-bone font-semibold leading-snug break-words mt-1">{item.title}</span>
+                <span className="block text-[11px] text-ash leading-snug break-words mt-0.5">{item.message}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="m-0 text-[11px] text-pewter leading-snug">
+        口径：按最近保存的本地日期，目标满 {STALE_GOAL_DAYS} 天、进行中行动/承诺满 {STALE_ACTION_DAYS} 天未保存新版本时提醒；仅提示补记进展，不代表实际进度、完成或停滞。
+      </p>
+    </Section>
   )
 }

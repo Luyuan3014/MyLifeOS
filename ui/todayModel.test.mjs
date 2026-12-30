@@ -8,7 +8,8 @@ import {
   evidenceBreakdown, gapGroups, achievementMatrix, achievementStatuses,
   initialDayClock, resolveSelectedDay, applyDayPick, reconcileDayClock, applyHourSelect, applyHourHover,
   ACTION_HEADER, ACTION_STATUSES, localDayDiff, validateActionValues, formatActionBody, parseActionBody,
-  isActionRecord, actionTitle, latestKeyMap, buildActionItems,
+  isActionRecord, actionTitle, latestKeyMap, buildActionItems, buildRecentProgress, buildStaleReminders,
+  RECENT_PROGRESS_DAYS, STALE_GOAL_DAYS, STALE_ACTION_DAYS,
 } from "./todayModel.ts"
 
 const localIso = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min, 0, 0).toISOString()
@@ -376,4 +377,63 @@ test("今日行动：空库、无行动档案、无效记录与需处理/成果�
   // 无效 created 不进入提醒或近期推进
   const invalidTime = actionRec({ uid: "x", version: 1, key: "x.1", created: "不是时间" })
   assert.equal(buildActionItems([invalidTime], { "x.1": invalidTime }).active[0].dayKey, "")
+  assert.deepEqual(buildStaleReminders([invalidTime], new Date(2026, 11, 29, 10, 0)), [])
+})
+
+test("近期推进：按本地区间筛选项目/求职，排除行动与旧记录", () => {
+  const now = new Date(2026, 11, 29, 10, 0)
+  const rows = [
+    rec({ uid: "p1", key: "p1.1", kind: "项目", created: localIso(2026, 12, 29, 9, 0), body: "项目 A" }),
+    rec({ uid: "j1", key: "j1.1", kind: "求职", version: 2, created: localIso(2026, 12, 24, 9, 0), body: "岗位 B" }),
+    rec({ uid: "p13", key: "p13.1", kind: "项目", created: localIso(2026, 12, 16, 23, 59), body: "第 13 天项目" }),
+    rec({ uid: "p14", key: "p14.1", kind: "项目", created: localIso(2026, 12, 15, 0, 1), body: "第 14 天项目" }),
+    rec({ uid: "p2", key: "p2.1", kind: "项目", created: localIso(2026, 12, 10, 9, 0), body: "项目 C（过旧）" }),
+    rec({ uid: "e1", key: "e1.1", kind: "经历", created: localIso(2026, 12, 29, 8, 0), body: "经历" }),
+    actionRec({ uid: "act", key: "act.1", created: localIso(2026, 12, 29, 8, 30) }),
+    rec({ uid: "bad", key: "bad.1", kind: "项目", created: "坏时间", body: "坏" }),
+  ]
+  const items = buildRecentProgress(rows, now)
+  assert.deepEqual(items.map(i => i.key), ["p1.1", "j1.1", "p13.1"])
+  assert.equal(items[0].days, 0)
+  assert.equal(items[1].days, 5)
+  assert.equal(items[2].days, 13, "含今天的 14 个自然日包含第 13 天")
+  assert.equal(items.some(i => i.key === "p14.1"), false, "第 14 天（age=14）已在 14 天窗口外")
+  assert.equal(items[1].title, "岗位 B")
+  assert.equal(items.some(i => i.key === "act.1"), false)
+  assert.deepEqual(buildRecentProgress([], now), [])
+  assert.equal(RECENT_PROGRESS_DAYS, 14)
+})
+
+test("长期未更新提醒：目标与进行中行动按本地保存日期给可解释口径", () => {
+  const now = new Date(2026, 11, 29, 10, 0)
+  const rows = [
+    rec({ uid: "g1", key: "g1.1", kind: "目标", created: localIso(2026, 12, 14, 9, 0), body: "三个月内换到产品岗" }),
+    rec({ uid: "g2", key: "g2.1", kind: "目标", created: localIso(2026, 12, 20, 9, 0), body: "保持运动" }),
+    rec({ uid: "g3", version: 1, key: "g3.1", kind: "目标", created: localIso(2026, 11, 20, 9, 0), body: "旧版目标" }),
+    rec({ uid: "g3", version: 2, key: "g3.2", kind: "目标", created: localIso(2026, 12, 28, 9, 0), body: "刚更新的目标" }),
+    actionRec({ uid: "a1", key: "a1.1", created: localIso(2026, 12, 21, 9, 0), focus: "整理作品集", next: "补两张图", status: "进行中" }),
+    actionRec({ uid: "a2", key: "a2.1", created: localIso(2026, 12, 28, 9, 0), focus: "近期行动", next: "做", status: "进行中" }),
+    actionRec({ uid: "a3", key: "a3.1", created: localIso(2026, 11, 1, 9, 0), focus: "早已完成", next: "做", status: "已完成", review: "完成" }),
+  ]
+  const items = buildStaleReminders(rows, now)
+  assert.deepEqual(items.map(i => i.key).sort(), ["a1.1", "g1.1"])
+  const goal = items.find(i => i.key === "g1.1")
+  assert.equal(goal.sourceLabel, "目标")
+  assert.equal(goal.days, 15)
+  assert.ok(goal.message.includes("保存日 2026-12-14"))
+  assert.ok(goal.message.includes("阈值 14 天"))
+  assert.ok(goal.message.includes("仅提示补记进展"))
+  const action = items.find(i => i.key === "a1.1")
+  assert.equal(action.sourceLabel, "行动 / 承诺")
+  assert.equal(action.days, 8)
+  assert.ok(action.message.includes("保存日 2026-12-21"))
+  assert.ok(action.message.includes("阈值 7 天"))
+  assert.ok(!items.some(i => i.key === "g3.1" || i.key === "g3.2"), "同一目标只按最新版计算")
+  assert.deepEqual(buildStaleReminders([], now), [])
+  assert.equal(STALE_GOAL_DAYS, 14)
+  assert.equal(STALE_ACTION_DAYS, 7)
+  // 未完成跨日保留但日期按本地日历日计算
+  assert.equal(localDayDiff("2026-12-29", "2026-12-29"), 0)
+  assert.equal(localDayDiff("2026-12-28", "2026-12-29"), 1)
+  assert.ok(Number.isNaN(localDayDiff("bad", "2026-12-29")))
 })
