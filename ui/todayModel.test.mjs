@@ -1,0 +1,270 @@
+// 自测只用虚构数据，不读取任何私人档案。运行：node --test ui/todayModel.test.mjs
+import test from "node:test"
+import assert from "node:assert/strict"
+import {
+  localDayKey, parseDayKey, addLocalDays, hourAngle, nowAngle, agoLabel, recordTitle,
+  collectVersionEvents, hourBucketsForDay, buildWeekDays, buildReviewItems, buildFocusItems,
+  buildArchiveParts, isAchievementRecord, capabilityGroups, capabilityBucket, completenessStats,
+  evidenceBreakdown, gapGroups, achievementMatrix, achievementStatuses,
+  initialDayClock, resolveSelectedDay, applyDayPick, reconcileDayClock, applyHourSelect, applyHourHover,
+} from "./todayModel.ts"
+
+const localIso = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min, 0, 0).toISOString()
+
+function rec(o = {}) {
+  const uid = o.uid || "u1"
+  const version = o.version ?? 1
+  return {
+    uid, version, kind: o.kind || "经历",
+    created: o.created || localIso(2026, 12, 29, 9, 0),
+    when: o.when || "", state: o.state || "", links: o.links || [],
+    body: o.body || "示例正文", key: o.key || `${uid}.${version}`, review: o.review || false,
+  }
+}
+
+function ach(o = {}) {
+  return {
+    key: o.key || "a.1", uid: o.uid || "a", version: o.version || 1,
+    created: o.created || localIso(2026, 12, 29, 10, 0), when: o.when || "",
+    action: o.action ?? "编写检查清单", result: o.result ?? "按时交付", quant: o.quant ?? "",
+    capability: o.capability ?? "", draft: o.draft ?? (o.action || ""), draft_source: "本人填写",
+    links: o.links || [], evidence: o.evidence || [],
+    review: o.review || false, stale: o.stale || false, withdrawn: o.withdrawn || false,
+    ready: o.ready ?? true, status: o.status || "已核对",
+    quant_origin: o.quant_origin || "未填写", capability_status: o.capability_status || "未填写",
+    unverified_numbers: o.unverified_numbers || [], questions: o.questions || [],
+    question_count: (o.questions || []).length, blocking_count: o.blocking_count || 0,
+  }
+}
+
+function evItem(o = {}) {
+  return {
+    key: o.key || "e.1", code: o.code || "", uid: o.uid || "e", version: o.version || 1,
+    kind: o.kind || "经历", state: o.state || "", when: "", origin: "原文证据",
+    status: o.status || "原文当前版", latest_key: o.latest_key || o.key || "e.1",
+    exists: o.exists ?? true, record_valid: o.record_valid ?? true, is_latest: o.is_latest ?? true,
+    stale: o.stale || false, withdrawn: o.withdrawn || false, review: o.review || false,
+    usable: o.usable ?? false, confirmed: o.confirmed || false, blocking: o.blocking ?? false, note: o.note || "",
+  }
+}
+
+test("本地日历日切分与 24 小时角度按本地时刻计算", () => {
+  const d = new Date(2026, 11, 29, 0, 15)
+  assert.equal(localDayKey(d), "2026-12-29")
+  assert.equal(localDayKey(new Date(d.getTime() - 20 * 60000)), "2026-12-28")
+  assert.equal(localDayKey(addLocalDays(parseDayKey("2026-12-29"), -1)), "2026-12-28")
+  assert.equal(hourAngle(0), 0)
+  assert.equal(hourAngle(6), 90)
+  assert.equal(hourAngle(12), 180)
+  assert.equal(hourAngle(18), 270)
+  assert.equal(hourAngle(3, 30), 52.5)
+  assert.equal(nowAngle(new Date(2026, 11, 29, 6, 0, 0)), 90)
+  assert.equal(agoLabel(localIso(2026, 12, 29, 11, 50), new Date(2026, 11, 29, 12, 0).getTime()), "10 分钟前")
+})
+
+test("版本活动使用全部版本与 created，绝不把自由文本 when 当作保存时间", () => {
+  const r1 = rec({ uid: "x", version: 1, created: localIso(2026, 12, 29, 8, 15), when: "小学时", body: "第一版" })
+  const r2 = rec({ uid: "x", version: 2, created: localIso(2026, 12, 29, 14, 45), when: "2020-01-01", body: "第二版" })
+  const bad = rec({ uid: "y", version: 1, created: "不是时间", key: "y.1" })
+  const all = { "x.1": r1, "x.2": r2, "y.1": bad }
+  const { events, invalid } = collectVersionEvents(all, [r2])
+  assert.equal(events.length, 2)
+  assert.equal(invalid.length, 1)
+  assert.deepEqual(events.map(e => e.key), ["x.2", "x.1"])
+  assert.equal(events[1].dayKey, localDayKey(new Date(2026, 11, 29)))
+
+  const buckets = hourBucketsForDay(events, localDayKey(new Date(2026, 11, 29)))
+  assert.equal(buckets.length, 24)
+  assert.equal(buckets[8].count, 1)
+  assert.equal(buckets[14].count, 1)
+  assert.equal(buckets[0].count, 0)
+})
+
+test("近 7 天周视图跨零点正确归属并给出相对日标签", () => {
+  const now = new Date(2026, 11, 29, 10, 0)
+  const evs = collectVersionEvents({
+    "a.1": rec({ uid: "a", created: localIso(2026, 12, 29, 0, 1) }),
+    "b.1": rec({ uid: "b", created: localIso(2026, 12, 28, 23, 59) }),
+    "c.1": rec({ uid: "c", created: localIso(2026, 12, 20, 12, 0) }),
+  }).events
+  const days = buildWeekDays(evs, now, 7)
+  assert.equal(days.length, 7)
+  assert.equal(days[6].label, "今日")
+  assert.equal(days[6].count, 1)
+  assert.equal(days[5].label, "昨日")
+  assert.equal(days[5].count, 1)
+  assert.equal(days.reduce((s, d) => s + d.count, 0), 2)
+})
+
+test("需处理事项：判断待确认、旧版依据待复核与成果缺口，不重复列成果记录", () => {
+  const e1 = rec({ uid: "e", version: 1, created: localIso(2026, 12, 28, 9, 0), body: "旧经历" })
+  const e2 = rec({ uid: "e", version: 2, created: localIso(2026, 12, 29, 9, 0), body: "新经历" })
+  const jConfirm = rec({ uid: "j1", kind: "判断", state: "待确认", links: ["e.2"], body: "待确认判断", created: localIso(2026, 12, 29, 11, 0) })
+  const jStale = rec({ uid: "j2", kind: "判断", state: "已确认", review: true, links: ["e.1"], body: "依据已更新判断", created: localIso(2026, 12, 28, 10, 0) })
+  const jWithdrawn = rec({ uid: "j3", kind: "判断", state: "已撤回", review: false, links: ["e.2"], body: "已撤回" })
+  const achRec = rec({ uid: "a", kind: "项目", body: "【MyLifeOS 成果整理 v1】\n- 个人行动：x", review: true })
+  assert.equal(isAchievementRecord(achRec), true)
+
+  const aPending = ach({
+    key: "a.1", status: "待补充", ready: false, blocking_count: 1,
+    questions: [{ code: "quant_optional", field: "quant", text: "可选问题", blocking: false },
+                { code: "action_missing", field: "action", text: "必补行动", blocking: true }],
+    evidence: [evItem({ note: "可选问题", key: "e.1" })],
+  })
+  const aOk = ach({ key: "a2.1", uid: "a2", status: "已核对", ready: true })
+  const all = { "e.1": e1, "e.2": e2, "j1.1": jConfirm, "j2.1": jStale, "j3.1": jWithdrawn, "a.1": achRec }
+  const items = buildReviewItems([jConfirm, jStale, jWithdrawn, achRec], all, [aPending, aOk])
+
+  assert.equal(items.length, 3)
+  assert.equal(items[0].source, "record")
+  assert.equal(items[0].statusLabel, "依据待复核")
+  assert.deepEqual(items[0].stalePairs.map(p => [p.cited, p.latest]), [["e.1", "e.2"]])
+  const achItem = items.find(i => i.source === "achievement")
+  assert.ok(achItem, "成果通过 review items 单独出现一次")
+  assert.equal(achItem.questions[0].blocking, true)
+  assert.equal(achItem.questions.filter(q => q.text === "可选问题").length, 1)
+  assert.ok(!items.some(i => i.title === "已撤回"))
+})
+
+test("重点与缘由：只取目标与决策，缘由保留精确版本旧链接与双向关联", () => {
+  const g1 = rec({ uid: "g", version: 1, created: localIso(2026, 12, 27, 9, 0), kind: "目标", body: "旧目标" })
+  const g2 = rec({ uid: "g", version: 2, created: localIso(2026, 12, 29, 8, 0), kind: "目标", body: "新目标", links: ["e.1"] })
+  const dec = rec({ uid: "d", version: 1, created: localIso(2026, 12, 29, 9, 0), kind: "决策", body: "选择方案 A，因为成本可控", links: ["gone.1"] })
+  const eOld = rec({ uid: "e", version: 1, created: localIso(2026, 12, 26, 9, 0), body: "旧缘由" })
+  const eNew = rec({ uid: "e", version: 2, created: localIso(2026, 12, 28, 9, 0), body: "新缘由" })
+  const proj = rec({ uid: "p", version: 1, created: localIso(2026, 12, 29, 10, 0), kind: "项目", links: ["g.1"], body: "推进项目" })
+  const all = { "g.1": g1, "g.2": g2, "d.1": dec, "e.1": eOld, "e.2": eNew, "p.1": proj }
+  const res = buildFocusItems([g2, dec, proj, eNew], all, ["g.2", "d.1", "p.1", "e.2"], 4)
+  assert.equal(res.goalCount, 1)
+  assert.equal(res.decisionCount, 1)
+  assert.equal(res.totalCount, 2)
+  assert.deepEqual(res.items.map(i => i.key), ["d.1", "g.2"])
+  assert.equal(res.items[0].links[0].record, undefined)
+  assert.equal(res.items[1].links[0].key, "e.1")
+  assert.equal(res.items[1].links[0].isLatest, false)
+  assert.deepEqual(res.items[1].inbound.map(r => r.key), ["p.1"])
+})
+
+test("成果能力分布按原文归组，状态桶为完备划分", () => {
+  const list = [
+    ach({ key: "a1.1", uid: "a1", capability: " 交付管理 ", capability_status: "本人已确认（与关联判断一致）" }),
+    ach({ key: "a2.1", uid: "a2", capability: "交付管理", capability_status: "待确认推断（本人填写）" }),
+    ach({ key: "a3.1", uid: "a3", capability: "", capability_status: "由关联已确认判断支撑" }),
+    ach({ key: "a4.1", uid: "a4", capability: "", capability_status: "未填写" }),
+  ]
+  assert.equal(capabilityBucket(list[0]), "supported")
+  assert.equal(capabilityBucket(list[1]), "inferred")
+  assert.equal(capabilityBucket(list[2]), "supported")
+  assert.equal(capabilityBucket(list[3]), "unfilled")
+  const { groups, totals } = capabilityGroups(list)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].label, "交付管理")
+  assert.equal(groups[0].count, 2)
+  assert.equal(groups[1].label, "未填写能力判断")
+  assert.equal(totals.supported + totals.inferred + totals.unfilled, list.length)
+  assert.equal(totals.supported, 2)
+  assert.equal(totals.inferred, 1)
+  assert.equal(totals.unfilled, 1)
+})
+
+test("证据完整度、原文构成、缺口聚合与矩阵合计守恒", () => {
+  const a1 = ach({
+    key: "a1.1", action: "做A", result: "成A", quant: "10%", capability: "执行", capability_status: "待确认推断（本人填写）",
+    status: "已核对", ready: true, links: ["e1.1"],
+    evidence: [evItem({ key: "e1.1", kind: "经历", usable: true })],
+  })
+  const a2 = ach({
+    key: "a2.1", action: "", result: "", quant: "", capability: "执行", capability_status: "待确认推断（本人填写）",
+    status: "待复核", ready: false, review: true, blocking_count: 1,
+    questions: [
+      { code: "action_missing", field: "action", text: "补行动", blocking: true },
+      { code: "stale", field: "evidence", text: "依据 e2.1 是旧版", blocking: true },
+      { code: "stale", field: "evidence", text: "另一个证据也说明旧版", blocking: true },
+    ],
+    evidence: [
+      evItem({ key: "e2.1", kind: "经历", stale: true, usable: false, note: "旧版", blocking: true }),
+      evItem({ key: "j1.1", kind: "判断", confirmed: true, state: "已确认" }),
+      evItem({ key: "gone.1", exists: false, usable: false }),
+    ],
+  })
+  const list = [a1, a2]
+
+  const dims = completenessStats(list)
+  const byKey = Object.fromEntries(dims.map(d => [d.key, d]))
+  assert.equal(byKey.action.done, 1)
+  assert.deepEqual(byKey.action.missing.map(a => a.key), ["a2.1"])
+  assert.equal(byKey.experience.done, 1)
+  assert.equal(byKey.quant.done, 1)
+  assert.equal(byKey.capability.done, 2)
+  assert.equal(byKey.ready.done, 1)
+
+  const ev = evidenceBreakdown(list)
+  assert.equal(ev.total, 4)
+  assert.deepEqual(Object.fromEntries(ev.parts.map(p => [p.key, p.value])), { experience: 1, confirmed: 1, stale: 1, missing: 1 })
+
+  const gaps = gapGroups(list)
+  const staleGap = gaps.find(g => g.code === "stale")
+  assert.equal(staleGap.items.length, 1)
+  assert.equal(staleGap.occurrences, 2)
+  assert.ok(gaps[0].blocking)
+
+  assert.deepEqual(achievementStatuses(list), ["已核对", "待复核"])
+  const m = achievementMatrix(list)
+  let sum = 0
+  for (const r of m.rows) for (const c of m.cols) sum += m.value(r.key, c)
+  assert.equal(sum, list.length)
+  assert.equal(m.cellItems("执行", "待复核").length, 1)
+})
+
+test("档案分布与成果标题兜底：格式头不直接当标题展示", () => {
+  const rows = [rec({ uid: "1", kind: "经历" }), rec({ uid: "2", kind: "经历" }), rec({ uid: "3", kind: "项目" })]
+  const parts = buildArchiveParts(rows, ["经历", "人物", "项目"])
+  assert.deepEqual(parts.map(p => [p.label, p.value]), [["经历", 2], ["人物", 0], ["项目", 1]])
+  const aRec = rec({ kind: "项目", body: "【MyLifeOS 成果整理 v1】\n- 个人行动：搭建交付清单\n- 结果：通过" })
+  assert.equal(recordTitle(aRec), "搭建交付清单")
+  assert.equal(recordTitle(rec({ body: "\n第一行正文\n第二行" })), "第一行正文")
+})
+test("Today 跨午夜跟随与手动历史日保留、回今天及切日清小时", () => {
+  const k0 = localDayKey(new Date(2026, 11, 27, 0, 0))
+  const k1 = localDayKey(new Date(2026, 11, 28, 0, 0))
+  const k2 = localDayKey(new Date(2026, 11, 29, 0, 0))
+  const k3 = localDayKey(new Date(2026, 11, 30, 0, 0))
+
+  // 默认跟随本地今天
+  let st = initialDayClock()
+  assert.equal(resolveSelectedDay(st, k1), k1)
+  st = applyHourHover(st, 21)
+  st = applyHourSelect(st, 22)
+
+  // 同一天内 10 秒时钟刷新不清掉已选小时
+  const sameDay = reconcileDayClock(st, k1, k1)
+  assert.equal(sameDay, st)
+  assert.equal(sameDay.hour, 22)
+
+  // 跨午夜且未手动固定：自动切到新本地日并清掉过期小时/悬停
+  const afterMidnight = reconcileDayClock(st, k1, k2)
+  assert.equal(resolveSelectedDay(afterMidnight, k2), k2)
+  assert.equal(afterMidnight.hour, null)
+  assert.equal(afterMidnight.hoverHour, null)
+
+  // 手动选历史日：固定该日期，清小时；之后再跨午夜仍停留在历史日
+  let pinned = applyDayPick(afterMidnight, k0, k2)
+  assert.equal(pinned.pickedDay, k0)
+  assert.equal(pinned.hour, null)
+  pinned = applyHourSelect(pinned, 14)
+  const pinnedNextDay = reconcileDayClock(pinned, k2, k3)
+  assert.equal(resolveSelectedDay(pinnedNextDay, k3), k0)
+  assert.equal(pinnedNextDay.hour, 14)
+
+  // 回到今天：恢复跟随当前本地今天（而非上一个午夜前的旧日期），并清小时
+  const backToday = applyDayPick(pinnedNextDay, null, k3)
+  assert.equal(backToday.pickedDay, null)
+  assert.equal(resolveSelectedDay(backToday, k3), k3)
+  assert.equal(backToday.hour, null)
+  assert.equal(resolveSelectedDay(backToday, localDayKey(new Date(2026, 11, 31, 0, 0))), localDayKey(new Date(2026, 11, 31, 0, 0)))
+
+  // 手动点今天这一列同样等价于跟随今天
+  const pickTodayCol = applyDayPick(applyHourSelect(backToday, 9), k3, k3)
+  assert.equal(pickTodayCol.pickedDay, null)
+  assert.equal(pickTodayCol.hour, null)
+})
