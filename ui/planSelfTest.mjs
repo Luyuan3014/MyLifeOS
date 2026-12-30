@@ -61,7 +61,7 @@ const {
   parentLinkOf, ancestorsOf, descendantsOf, progressSummaryOf, relatedLinksOf,
   newPlanForm, formFromRecord, validatePlanForm, buildPlanSaveValues, transitionPlanForm,
   parentCandidatesFor, planMatchesFilter, planTreeRoots, depthInTree,
-  createReviewItemsFromSuggestion, updateReviewItem, validateReviewBatch, buildPlanBatchItems,
+  createReviewItemsFromSuggestion, updateReviewItem, validateReviewBatch, buildPlanBatchItems, buildRetryReviewBatchItems,
   initBatchProgress, applyBatchOutcome, applyBatchUncertain, reconcileBatchWithSnapshot,
   buildPendingRetryItems, batchProgressSummary, isBatchInteractionLocked, canEditBatchItem,
   bridge, headingOf, matchesQuery, searchLatest, isInLibraryFilter, recordMatchScore, titleOf, WorkViews,
@@ -723,4 +723,26 @@ test("桥端到端模拟：快捷路径不变、部分失败与重试、真实�
   assert.ok(idx.childrenByUid.get(itemsE[1].uid).some(c => c.uid === itemsE[2].uid))
   assert.ok(idx.childrenByUid.get(itemsE[2].uid).some(c => c.uid === itemsE[3].uid))
   assert.equal(ancestorsOf(idx.byUid.get(itemsE[3].uid), idx).length, 3)
+})
+
+test("部分失败后修改失败项再重试：排除已存项并用真实已存键作父锚点", () => {
+  const f = makeArchiveFixture()
+  const source = { goal: "目标G", project: "项目P", milestone: "里程碑M", focus: "行动A", next: "步骤S" }
+  const review = createReviewItemsFromSuggestion(source, { rand: deterministicRand(123) })
+  const first = buildPlanBatchItems(review, f.all, f.exp.key)
+  assert.equal(first.ok, true)
+  const gKey = first.items[0].uid + ".1"
+  const pKey = first.items[1].uid + ".1"
+  const allAfter = { ...f.all }
+  allAfter[gKey] = rec({ uid: first.items[0].uid, version: 1, kind: "目标", body: first.items[0].body, when: first.items[0].when, links: first.items[0].links })
+  allAfter[pKey] = rec({ uid: first.items[1].uid, version: 1, kind: "项目", body: first.items[1].body, when: first.items[1].when, links: first.items[1].links })
+  const edited = updateReviewItem(review, "milestone", { title: "改过的里程碑标题", condition: "改过的达成条件" })
+  const completed = new Map([["goal", gKey], ["project", pKey]])
+  const retry = buildRetryReviewBatchItems(edited, completed, allAfter, f.exp.key)
+  assert.equal(retry.ok, true)
+  assert.deepEqual(retry.items.map(i => i.item_id), ["milestone", "action"])
+  assert.equal(planParentOfBody(retry.items[0].body), pKey)
+  assert.ok(retry.items[0].body.includes("改过的达成条件"))
+  assert.equal(retry.items[1].links[0], retry.items[0].uid + ".1")
+  assert.equal(buildRetryReviewBatchItems(review.map(r => ({ ...r, mode: "skip" })), completed, allAfter).ok, false)
 })

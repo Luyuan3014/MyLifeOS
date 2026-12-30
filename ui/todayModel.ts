@@ -541,7 +541,7 @@ export function buildFocusItems(
       key: r.key,
       kind: r.kind,
       record: r,
-      title: firstLine(r.body),
+      title: planDisplayTitle(r) ?? firstLine(r.body),
       links,
       inbound,
       createdMs: Number.isFinite(Date.parse(r.created)) ? Date.parse(r.created) : 0,

@@ -63,7 +63,9 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── ai_bridge.c             AI 配置凭据、URL 校验、WinHTTP 工作线程与流式回传
 │   └── ai_bridge.h             AI 桥视图、上限与宿主入口
 ├── ui/
-│   ├── main.tsx                会话状态、编辑对话框、10 个视图切换与档案库列表/详情（挂载各仪表盘带）
+│   ├── main.tsx                会话状态、编辑对话框、11 个顶层中文 tab 切换与档案库列表/详情（挂载各仪表盘带与规划页）
+│   ├── planFormat.ts / planModel.ts / planReview.ts  规划正文纯格式（与 Blood 同构）、层级/状态/关联纯模型与 AI 审阅/批次重试状态机（纯函数）
+│   ├── planView.tsx / planViewModel.ts / planReviewPanel.tsx  规划管理离线视图、单条规划编辑器、视图门禁纯函数与 AI 规划审阅/确认/结果面板
 │   ├── AppHeader.tsx / shellNav.tsx  三分组本地导航（键盘支持）与模糊匹配、版本列表工具
 │   ├── CommandPalette.tsx      Ctrl+K 本地命令面板（页面/操作/全版本记录）
 │   ├── ThemePicker.tsx         26 套深浅主题色板、预览与 localStorage 选择
@@ -73,7 +75,7 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── resumeModel.ts / resumeWorkbench.tsx / resumePreviewPanel.tsx  简历草稿纯模型、定制草稿工作台与对外预览确认导出面板
 │   ├── archiveViews.tsx / archive*.tsx / archiveModel.ts  全部/经历/人物/判断仪表盘带及模糊时间/关系模型
 │   ├── workViews.tsx / workView*.tsx / workViewModel.ts   项目/求职/目标/决策仪表盘带及纯派生模型
-│   ├── bridge.ts               强类型桥协议与选档不确定态保护
+│   ├── bridge.ts               强类型桥协议（choose/save/plan_save/refresh 与 AI 方法）与选档不确定态保护
 │   ├── index.html / build.mjs  收紧 CSP 的本地页面入口与仅操作 ui/dist 的前端构建脚本
 │   ├── pulse/                  上游迁移的 chrome、marks、HaloDial、ArchiveMarks 展示组件及基础样式
 │   └── style.css               本地样式与 26 套主题 × 深/浅共 52 组色板变量
@@ -104,7 +106,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 | 层次 | 负责什么 | 边界 |
 | --- | --- | --- |
-| 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) 及 ui/ 下视图组件 | 10 个中文视图与仪表盘带、列表详情、编辑与历史查看、Ctrl+K 本地查找、26 套深浅主题；桥请求类型、超时与选档不确定态保护 | 只读当前快照做展示与纯函数派生，不联网、不拼接文件路径或写盘；主题等界面偏好仅存 localStorage；选档不确定时阻止旧页面保存 |
+| 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) 及 ui/ 下视图组件 | 11 个顶层中文视图（10 个迁移仪表盘带所在视图 + 本地规划视图）、列表详情、编辑与历史查看、Ctrl+K 本地查找、26 套深浅主题；桥请求类型、超时与选档不确定态保护 | 只读当前快照做展示与纯函数派生，不联网、不拼接文件路径或写盘；主题等界面偏好仅存 localStorage；选档不确定时阻止旧页面保存 |
 | 桌面宿主 [native/webview_host.c](native/webview_host.c)、[native/main.blood](native/main.blood) | WebView2 初始化与本地资源映射、系统目录/确认/另存文件对话框（`mylifeos_host_save_file`）、请求边界校验（含 `resume_preview`、`export_resume`、`plan_save`、`refresh` 参数）、响应 UTF-16 转换与投递、失败兜底；从 EXE 同目录加载核心 DLL | 不写业务规则；不信任页面传入路径；`plan_save` 在 C 侧校验 `batch_id`/`item_id`/`uid` 字符集、固定字段集合与类型、1–64 条与关联数量/字符串上限、正文上限 64 KiB；`plan_save` trap 或无响应回包返回「无法确认规划批次保存结果」不确定错误而非普通失败；另存对话框只在本人确认导出后弹出，宿主不自行写导出文件；禁用 DevTools、外部导航、新窗口、通用自动填充与密码保存；缺失 Runtime 显示中文错误与微软官方链接 |
 | AI 原生桥 [native/ai_bridge.c](native/ai_bridge.c)、[native/ai_bridge.h](native/ai_bridge.h) | 仅由 C 宿主拦截 `ai_config`、`ai_configure`、`ai_chat`、`ai_cancel`；单条 Windows 通用凭据原子保存地址、模型与密钥；WinHTTP 工作线程执行 OpenAI 兼容请求，分块回传原始响应体 Base64，支持取消、超时、并发与关窗清理 | 不经过 Blood 核心、不改档案格式；网页仍不能直接联网；只允许 https 或 http 回环地址，拒绝重定向、URL 凭据、查询/片段、头注入与非法参数；密钥不回传、不记录、不进入错误文本；未确认、配置不匹配或切换地址未重填密钥时不发起请求 |
 | 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、`Session.save_plan` 规划批次预检与幂等逐项写入、`Session.refresh` 只读重读、`Session.resume_preview` / `Session.export_resume` 复核与导出编排（`ExportDialog` 服务）、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000；规划批次预检失败零文件写入，执行期部分失败逐项如实返回且已写文件不删除；`refresh` 不改盘；简历导出只在重新复核通过且与预览一致、路径校验通过后用无覆盖发布写出，不写档案记录文件 |
@@ -124,7 +126,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 **v0.2 经历成果首个迭代的桥边界。** 前端仍只调用 `choose` 与 `save`，`SaveValues` 五字段与 C 宿主消息校验完全不变。成果复用 `kind = "项目"` 保存：仅当正文首行完整等于 `【MyLifeOS 成果整理 v1】` 时识别为成果候选；`Archive.save` 写入侧严格校验四个固定字段行并拒写非法格式，`Archive.open`/`reload` 不因旧库中碰巧同名首行但格式不符的项目而阻塞（原文作为普通项目可读，成果视图标 `格式无效` 且 `ready=false`），首行带额外文字的旧项目仍按普通 `项目` 处理。数字与量化依据以当前有效原文为准，按数值与单位类别核对，量化依据中的原文外数字同样阻断已核对，但原文明确记载的比例结果（如效率提升 30%）不因缺少小时数据被误拦。`Snapshot.achievements` 由 Blood `build_achievements` 在生成快照时计算（含 `links` 原样保留、`evidence` 精确版本状态、`draft`、`status`、`ready`、`questions`）；仅成果记录的 `SnapshotRecord.review` 使用成果证据待复核判定，`Archive.needs_review` 与普通判断语义保持不变。
 
 **v0.2 今日行动中心的桥边界（含规划归档兼容更新）。** 今日页行动中心仍只通过 `save` 读写单条行动，`SaveValues` 五字段不变，不新增后台或 `localStorage` 私人数据。行动复用 `kind = "项目"` 保存：当前端严格解析到正文首行完整等于 `【MyLifeOS 今日行动 v1】`、其后恰好 `- 重点：`、`- 下一步：`、`- 状态：`、`- 回看：` 四行且状态为「进行中」「已完成」或「已归档」时识别为行动；`Archive.save` 写入侧同样校验这 5 行格式、非空重点/下一步与三种状态值（各字段上限 4096 字节），非法返回 `ArchiveError.Invalid` 拒写，但不触发成果格式校验，也不进入 `build_achievements` 或今日待处理列表。今日 `buildActionItems` 只把「进行中」「已完成」放入今日进行中/已完成列表，`ACTION_STATUSES` 下拉仍为两项；「已归档」行动保留在档案与规划页中可恢复。其他类型、标记不在首行、缺行/多行或状态不明确的原文不识别为行动；打开与重载旧档不因该标记格式不符而阻塞。状态只由本人明确选择、不按日期或正文猜完成；未完成行动由快照最新版中所有有效的「进行中」记录跨日保留（规划页「已归档」除外）。修订以当前精确 key 作为 `save` 的 `previous` 追加新版本并保留原记录已有的 `when`，旧版仍保留在全部记录中；继续下一步创建新记录时不让 `when` 继承旧日期。依据写入原有 `links` 精确版本，依据有新版时不自动替换。首页「一句话记经历」直接以 `kind = "经历"`、仅正文调用同一 `save`。`main.tsx` 的 `saveToday` 维护保存中计数与档案令牌：保存中禁用切换档案、选档中拒绝保存，迟到响应不写回新档案；提交失败保留输入，成功后用返回快照更新界面。近期推进与长期提醒只在 `todayModel.ts` 中按 `created` 的本地保存日期派生并明确标注口径，不把保存时间当业务结论。
-**规划条目非污染与纯模型边界。** `ui/planFormat.ts`（与 Blood `core/plan.blood` 同构的固定首行正文格式/解析，无 UI 运行时依赖）与 `ui/planModel.ts`（分类、上下级树、精确旧版提示、表单校验、生命周期转换与筛选搜索）均为纯函数；`ui/planReview.ts` 负责 AI 审阅草稿、批次载荷与部分失败/不确定/重试状态机，不直接写盘。隔离口径：① 规划目标（`目标` + `【MyLifeOS 规划目标 v1】`）、规划项目与里程碑（`项目` + 各自标记）、行动（`项目` + `今日行动` 标记，含已归档）及成果整理严格区分，经历/人物/求职/判断/决策与成果整理不进入规划条目列表；② `isStructuredContinuationRecord` 排除规划目标/项目/里程碑标记与全部合法行动，不进入今日「最近记录续做」或 AI 输入；③ `buildRecentProgress` 排除行动、规划项目与里程碑，保留普通项目与求职；④ `buildStaleReminders` 仅对无规划标记的普通目标与「进行中」行动提醒，结构化规划目标与已归档行动不触发；⑤ `headingOf`/`recordTitle`/`titleOf` 展示规划 `- 标题` 而非格式头，搜索（`matchesQuery`/`recordMatchScore`/`planMatchesFilter`）只匹配标题、状态、说明、达成条件、结果与时间安排等语义字段（格式损坏时回退原文便于修复）；⑥ `searchLatest`/`isInLibraryFilter` 在「项目」分类及 `ProjectsView` 看板/计数/版本轨迹中排除里程碑（里程碑在规划页与「全部档案」按真实标题出现），旧普通目标与旧普通项目在规划页状态分桶标「普通」（`progress` 为 `null`，不虚构百分比）。规划条目的上下级除行动按关联规则外取正文 `- 上级` 精确键，祖先与下级统计按最新版 uid 聚合但保留并标注精确旧链接与 `stale`，遍历带 `visited` 环保护；重开仅由快照 `records`/`latest` 重建 `PlanIndex` 即可恢复管理与追溯。规划模型自测 `ui/planSelfTest.mjs` 已接入 `scripts/ci.ps1` 的 `self-tests` 阶段。
+**规划条目非污染与纯模型边界。** `ui/planFormat.ts`（与 Blood `core/plan.blood` 同构的固定首行正文格式/解析，无 UI 运行时依赖）与 `ui/planModel.ts`（分类、上下级树、精确旧版提示、表单校验、生命周期转换与筛选搜索）均为纯函数；`ui/planReview.ts` 负责 AI 审阅草稿、批次载荷与部分失败/不确定/重试状态机，不直接写盘。隔离口径：① 规划目标（`目标` + `【MyLifeOS 规划目标 v1】`）、规划项目与里程碑（`项目` + 各自标记）、行动（`项目` + `今日行动` 标记，含已归档）及成果整理严格区分，经历/人物/求职/判断/决策与成果整理不进入规划条目列表；② `isStructuredContinuationRecord` 排除规划目标/项目/里程碑标记与全部合法行动，不进入今日「最近记录续做」或 AI 输入；③ `buildRecentProgress` 排除行动、规划项目与里程碑，保留普通项目与求职；④ `buildStaleReminders` 仅对无规划标记的普通目标与「进行中」行动提醒，结构化规划目标与已归档行动不触发；⑤ `headingOf`/`recordTitle`/`titleOf` 展示规划 `- 标题` 而非格式头，搜索（`matchesQuery`/`recordMatchScore`/`planMatchesFilter`）只匹配标题、状态、说明、达成条件、结果与时间安排等语义字段（格式损坏时回退原文便于修复）；⑥ `searchLatest`/`isInLibraryFilter` 在「项目」分类及 `ProjectsView` 看板/计数/版本轨迹中排除里程碑（里程碑在规划页与「全部档案」按真实标题出现），旧普通目标与旧普通项目在规划页状态分桶标「普通」（`progress` 为 `null`，不虚构百分比）。规划条目的上下级除行动按关联规则外取正文 `- 上级` 精确键，祖先与下级统计按最新版 uid 聚合但保留并标注精确旧链接与 `stale`，遍历带 `visited` 环保护；重开仅由快照 `records`/`latest` 重建 `PlanIndex` 即可恢复管理与追溯。规划模型与 UI/门禁/审阅面板自测 `ui/planSelfTest.mjs`、`ui/planUiSelfTest.mjs` 已接入 `scripts/ci.ps1` 的 `self-tests` 阶段。
 
 **v0.2.3 岗位 JD 匹配边界。** 岗位 JD 复用 `kind = "求职"` 与既有 `choose`/`save` 桥（不新增后台、依赖或 `localStorage` 私人数据，也不迁移第 1 版档案格式）：仅当正文首行完整等于 `【MyLifeOS 岗位JD v1】` 时识别为岗位 JD 候选；`Archive.save` 写入侧调用 `validate_job_jd_body` 校验岗位名称、1–64 条要求与可选「- 核对：序号|已确认或待核实|精确版本编号列表」行，并要求核对编号属于 `links` 且指向经历原文或成果整理记录（非法时返回 `ArchiveError.Invalid` 拒写、不写文件）。`Archive.open`/`reload` 不因旧库中碰巧同首行但格式不符的求职记录阻塞打开。本地拆解（`decomposeJdText`）与候选匹配（`matchJobRequirements`）只在前端纯模型中基于当前快照做确定性规则派生：拆解剥离栏目标题与列表编号、可人工增删改；匹配按中文二元词与英文词重叠给出可解释「命中词」并优先排列当前可用依据，不生成总分或匹配百分比，也不按关键词猜测结果。要求状态由持久化的「核对」行与 `resolveLinkedEvidence` 实时计算：只有本人确认且所有关联依据均为当前有效的经历原文或「已核对」成果时才是「已支持」；有不可用依据或未确认时为「待核实」；无关联依据为「缺少证据」（界面明示不代表不具备能力）。旧链接保留并支持回看新旧原文后手工改引，改引或修改要求后重置本人确认，必须经 `saveToday` 显式保存为新版本才写入档案。
 
@@ -132,7 +134,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 **v0.3.0 原生 AI 桥边界。** 新增的 `ai_config`、`ai_configure`、`ai_chat`、`ai_cancel` 只由 C 宿主拦截并复用现有 `JsonCursor` 严格校验顶层与参数字段（拒绝缺字段、重复字段、额外字段、错误类型与越界长度），不进入 Blood 核心，既有档案桥契约、WebView2 本地虚拟域名映射与 CSP 均保持不变，页面仍不能直接联网。配置以一条 Windows 通用凭据（`MyLifeOS.AI`）保存规范化后的 `baseUrl`、`model` 与密钥，单次 `CredReadW` 得到完整快照、单次 `CredWriteW` 整体替换并校验总大小不超过 `CRED_MAX_CREDENTIAL_BLOB_SIZE`；`ai_config` 与 `ai_configure` 只返回 `{baseUrl,model,hasKey}`，密钥永不回传、不写日志、不拼入错误文本，读出的快照损坏时按未配置处理。`apiKey: null` 仅在同一规范化地址下保留已有密钥，地址变化必须重填非空密钥或显式传空串清除；清空地址与模型时同时删除凭据；请求在启动时从同一次读到的快照核对地址与模型并取密钥，切换地址与密钥在同一凭据中原子替换，不会把旧密钥带给新端点。服务地址仅接受 https 或 http 回环地址（`127.0.0.1`、`localhost`、`[::1]`），规范化时小写 scheme/host、去尾斜线，拒绝 URL 凭据、查询、片段、控制字符、空白、反斜杠、点段与非法百分号编码；`ai_chat` 还要求 `confirmed` 为 `true`、当前配置精确匹配、UTF-8 提示词不超过 16 KiB，POST 到 `baseUrl + /chat/completions`，请求体仅含 `model`、`stream:true`、`messages:[{role:"user",content:prompt}]`。网络请求在 WinHTTP 工作线程执行，主线程只做参数校验、快照读取与线程启动；禁用重定向，只接受 2xx 状态，不把服务端错误正文返回页面；成功响应体按读取到的原始字节块独立做标准 Base64，经 `{id,chunk}` 非终态消息投递，结束后发 `{id,ok:true,data:true}`，单请求原始响应累计不超过 1 MiB，最多同时进行 4 个请求，并设置请求总时限与 WinHTTP 超时。`ai_cancel {requestId}` 立即返回 `data:true`，移除活动请求并关闭对应 WinHTTP 请求句柄以中断阻塞中的发送/接收/读取，后续排队或迟到消息全部丢弃；关窗时取消全部活动请求、等待工作线程退出并清理已排队事件后再销毁窗口。`scripts/verify-ai-bridge.ps1` 以隔离的测试凭据名、本地模拟服务与真实构建产物验证 URL 与参数校验、单凭据原子替换、流式字节与 SSE/JSON 参考解析、重定向/HTTP 错误/超限/超时/取消/并发/关窗，以及跨进程配置与密钥持久化；测试不读取或改写真实用户凭据。
 
-**Pulse 视图与上游 UI 映射。** 下表为当前落地的展示层对应关系（来源相对上游 `Observability/src`）。仪表盘只是同一快照的不同读法，不产生新业务记录或后台状态。
+**Pulse 视图与上游 UI 映射。** 下表为当前落地的展示层对应关系（来源相对上游 `Observability/src`）。迁移仪表盘仍是同一快照的不同读法；本地规划管理视图只在本人明确确认后通过 `save`/`plan_save` 向档案服务追加不可变版本，不产生后台状态。
 
 | 本地视图 | 实现文件 | 上游 UI 来源 | 本地数据口径 |
 | --- | --- | --- | --- |
@@ -142,12 +144,12 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | 经历 | `ArchiveViews`（`ui/archiveLife.tsx` 面板） | `app/life`、`app/synapse`、`app/corpus`、`app/review` 标记 | 时间轴按 `when` 解析精度分 5 类（精确日月/年份约算/区间/时期原话/未填），相对年份按本版 `created` 折算并标约；成果引用区分精确当前版与其他版本 |
 | 人物 | `ArchiveViews`（`ui/archivePeople.tsx` 面板） | `app/memory/graph`、`components/wiki/KnowledgeGraph.tsx` | 只用双向显式 `links` 建图，不从正文猜人物；标签碰撞避让、焦点邻域与共同经历均指向精确版本 |
 | 判断 | `ArchiveViews`（模型在 `ui/archiveModel.ts` 的 `JUDGMENT_LANES`/`judgmentProfile`） | `app/review`（`ReviewViews.tsx` 的 `ageParts` 及复核队列思路） | 已撤回单列；未撤回时 `review` 归「依据有新版」；无新版但含撤回/缺失/无效引用或缺经历依据归「引用需检查」；其余按 `待确认`/`已确认`/其他状态分栏；年龄桶用 `created` |
-| 项目 | `WorkViews`（`ui/workViewProjects.tsx`） | `app/work`（page/WorkBoardView/WeekRing/NowView） | 看板按关联类型（成果/经历/其他/无关联）或版本修订与被引次数分组，不推测项目阶段；活动环按 `created` 本地日分 v1/修订；旧版引用逐条列出；列表、看板与项目计数排除里程碑标记记录 |
+| 规划 | `PlanPage` / `PlanEditorDialog`（`ui/planView.tsx`、`planViewModel.ts`、`planModel.ts`、`planReview.ts`） | 本地实现（复用 Pulse `PageHeader`/`TabBar`/`Section`/`SectionHead`/`Capsule`） | 独立离线规划管理：四类精确首行标记与普通目标/项目严格区分（里程碑不是普通项目）；状态 4 桶互斥（普通/进行中/已完成/已归档）与语义搜索；上下级按精确 `- 上级`/`links` 版本键聚合 uid 并标注 `stale` 与最新键，手填进度与下级最新状态计数分开展示；新建走固定 `uid` 的 `plan_save` 幂等写入，修订走带精确 `previous` 的 `save`；完成/重开/归档/恢复均追加新版本；内嵌 `<AiPlanner>` 审阅面板逐项选用/关联已有/跳过并二次确认后批量写入 || 项目 | `WorkViews`（`ui/workViewProjects.tsx`） | `app/work`（page/WorkBoardView/WeekRing/NowView） | 看板按关联类型（成果/经历/其他/无关联）或版本修订与被引次数分组，不推测项目阶段；活动环按 `created` 本地日分 v1/修订；旧版引用逐条列出；列表、看板与项目计数排除里程碑标记记录 |
 | 求职 | `WorkViews`（`ui/workViewJobs.tsx`）、`ui/jobMatchViews.tsx` 岗位匹配工作台与 `ui/resumeWorkbench.tsx` 简历工作台 | `app/work`、`app/prioritize`、`app/atlas` 标记 | 顶部岗位 JD 与要求匹配区（见上两节）提供进入简历工作台入口；简历工作台提供按岗位生成初稿、条目增删改排序、重开已存草稿、逐条回看精确版本原文、Blood 复核预览与隐私单独确认导出；下方原求职版本轨迹按 `created` 排列并原样展示 `when`；覆盖矩阵只看 `links` 指向的经历、已核对且非旧版成果、已确认判断、人物与旧版引用，不用关键词猜投递阶段 |
 | 目标 | `WorkViews`（`ui/workViewGoals.tsx`） | `app/telos/_v7`（app/sections/charts）、`app/hillclimb` 标记 | 关系边为目标间显式 `links`（A→B 即 A 引用 B），BFS 分层处理循环与孤立目标；行动近况看目标 `links` 引用的项目/求职/决策版本 |
 | 决策 | `WorkViews`（`ui/workViewDecisions.tsx`、`workViewShared.tsx`） | `app/prioritize`、`components/teams/DecisionCard.tsx`、`app/risk`、`app/atlas` 标记 | 依据构成统计所引判断 `state` 与经历有效性；对比台由本人选取决策并排对照，演变比较相邻版本的 `links` 增减，不自动评判选择优劣 |
 
-**挂载、下钻与边界。** 顶栏 `AppHeader` 分「总览 / 档案 / 工作」三组承载 `SHELL_ITEMS` 的 10 个中文 tab id（不用 URL 路由）。8 个档案/工作 tab 由 `main.tsx` 的 `Library` 在统一 `PageHeader`/搜索/新记录及下方列表详情之上渲染 `ArchiveViews` 或 `WorkViews` 的仪表盘带；Views 组件签名固定为 `{filter, matches, rows, all, book, select, edit}`，`matches` 为当前搜索过滤后的最新版、`rows` 为全库最新版、`all` 按精确 key 索引全部版本。顶栏 `select(key)` 切到「全部」并在详情区打开该精确版本（含旧版并滚动聚焦）；`Library` 内部点选在所在 tab 内打开。表单预填 `links` 不会直接写盘，必须经原 `Editor` 与 `save` 校验保存。
+**挂载、下钻与边界。** 顶栏 `AppHeader` 分「总览 / 档案 / 工作」三组承载 `SHELL_ITEMS` 的 11 个中文 tab id（不用 URL 路由）。其中「今日」「成果」和本地新增的「规划」由 `main.tsx` 分别直接渲染 `<Today>`、`<AchievementsPage>` 与 `<PlanPage>`；其余 8 个档案/工作 tab 由 `main.tsx` 的 `Library` 在统一 `PageHeader`/搜索/新记录及下方列表详情之上渲染 `ArchiveViews` 或 `WorkViews` 的仪表盘带；Views 组件签名固定为 `{filter, matches, rows, all, book, select, edit}`，`matches` 为当前搜索过滤后的最新版、`rows` 为全库最新版、`all` 按精确 key 索引全部版本。顶栏 `select(key)` 切到「全部」并在详情区打开该精确版本（含旧版并滚动聚焦）；`Library` 内部点选在所在 tab 内打开。表单预填 `links` 不会直接写盘，必须经原 `Editor` 与 `save` 校验保存。
 
 **Ctrl+K 与主题存储。** `Ctrl+K`（或 `Cmd+K`；`dialog[open]` 打开时不拦截）开关 `CommandPalette`：页面与操作模糊匹配上限 8 条、版本记录匹配上限 8 条（最新版加权，旧版单独标识），空查询列全部 tab、固定操作与最近 5 条最新记录；焦点圈定在面板内，Esc 关闭后还原先前焦点。26 套主题数据在 `ThemePicker.tsx`，与 `style.css` 的 52 组 `html[data-theme][data-mode]` 变量一一对应；`applyChoice` 写 `localStorage["pulse-theme"]` 并派发自定义事件，偏好属于可丢弃的界面设置而非个人档案数据，存储不可用时回退当次页面状态。以上均为本地前端代码，不依赖上游后台、索引或外部服务。
 
@@ -173,7 +175,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | --- | --- |
 | 经历、能力与求职分析 | 已落地手工成果整理与精确版本证据核对（`core/evidence.blood`、`core/achievement.blood`）、本地岗位 JD 匹配（`core/jobmatch.blood`）与简历草稿核对导出（`core/resume.blood`）：每项结论能追溯到精确原文版本，缺失信息留空，无证据数字不生成，待复核/撤回/旧版内容不作有效依据，私人备注及第三人身份不自动混入对外文本；AI 访谈仍按需暂缓 |
 | AI 访谈与通用模板 | 复用 LifeOS 的 Interview、TELOS 思路。通用指令与空模板归软件，个人回答和草稿归私人侧。AI 只提出建议，由本人预览确认后经档案服务保存 |
-| 规划、关系与长期回顾 | 用已有目标、决策、人物和经历生成视图。能还原当时的理由，保留后来的变化 |
+| 规划、关系与长期回顾 | **规划管理基础已落地**：本地离线目标→项目→里程碑→行动的新建/查阅/编辑/上级与参考关联/完成/重开/归档/恢复，精确版本链接与旧版提示，保留历史不删除；既有 `AiPlanner` 扩展支持逐项审阅/修改/关联已有/跳过建议并经写回确认后幂等批量写入真实精确版本键（桥 `plan_save` 预检零写、执行期逐项结果与 `reused` 复用、不确定态只读 `refresh` 或原 `uid` 重试核对）。关系回顾与承诺复盘视图仍在后续规划 |
 | 检索索引和缓存 | 仅在实际检索性能需要时增加。按私人数据保护，可丢弃重建，不保存唯一原文或唯一关联 |
 
 **授权分开处理。** 选定目录仅授权本地档案操作。向外部模型发送前，展示服务方和具体片段，取得本人确认。保存建议、导出文件与对外分享分别由本人决定。默认不上传整库、不抓取通讯录或邮件、不让 AI 绕过档案服务直接写盘。

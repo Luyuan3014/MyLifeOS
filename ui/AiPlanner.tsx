@@ -3,9 +3,18 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ArrowLeft, ArrowRight, KeyRound, RotateCcw, Settings, ShieldCheck, Sparkles, Square, Trash2, Wifi, X } from "lucide-react"
 import { bridge, type AiChatParams, type AiConfig, type SaveValues } from "./bridge"
+import type { PlanSaveItemInput, Snapshot, SnapshotRecord } from "./bridge"
 import { SectionHead } from "./pulse/marks"
 import type { TodaySave } from "./todayActions"
 import { validateActionValues } from "./todayModel"
+import { PlanReviewPanel } from "./planReviewPanel"
+import {
+  buildPendingRetryItems, buildPlanBatchItems, buildRetryReviewBatchItems, batchProgressSummary,
+  createReviewItemsFromSuggestion, executePlanBatchAttempt, generatePlanUid, initBatchProgress,
+  isBatchInteractionLocked, reconcileBatchWithSnapshot, updateReviewItem,
+  type BatchItemProgress, type PlanReviewItem, type ReviewSlot,
+} from "./planReview"
+import type { PlanBatchFn, PlanRefreshFn } from "./planViewModel"
 import {
   AI_TEST_PROMPT, aiConfigReady, aiSettingsDirty, buildAdoptedAction, buildChatEndpoint, buildSuggestionPrompt, normalizeAiBaseUrl,
   parseAiSuggestion, resolveAiConfigureKey, sourceKeyForText, suggestionPromptError, validateAiSettings, type AiSuggestion,
@@ -17,11 +26,21 @@ const IDLE_TEST: TestState = {status: "idle", text: "", message: ""}
 const DIRECTIONS = ["投简历", "恢复跑步", "读完一本书"]
 const QUIET_BUTTON = "action !min-h-[34px] !border-transparent !bg-transparent !px-2 text-pewter"
 
-export function AiPlanner({text, sourceKey, save, onSaved}: {
+export function AiPlanner({text, sourceKey, save, onSaved, triggerLabel = "AI 帮我想第一步", defaultFullPlan = false, book, rows = [], all = {}, planBatch, refreshArchive, onOpenPlan, onPlanLockChange, onOpenKey}: {
   text: string
   sourceKey?: string
   save: TodaySave
   onSaved: () => void
+  triggerLabel?: string
+  defaultFullPlan?: boolean
+  book?: Snapshot | null
+  rows?: SnapshotRecord[]
+  all?: Record<string, SnapshotRecord>
+  planBatch?: PlanBatchFn
+  refreshArchive?: PlanRefreshFn
+  onOpenPlan?: () => void
+  onPlanLockChange?: (locked: boolean) => void
+  onOpenKey?: (key: string) => void
 }) {
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<Step>("input")
@@ -49,6 +68,15 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   const [settingsError, setSettingsError] = useState("")
   const [settingsNotice, setSettingsNotice] = useState("")
   const [test, setTest] = useState<TestState>(IDLE_TEST)
+  const [reviewItems, setReviewItems] = useState<PlanReviewItem[]>([])
+  const [reviewOpen, setReviewOpen] = useState(defaultFullPlan)
+  const [reviewStep, setReviewStep] = useState<"edit" | "confirm" | "result">("edit")
+  const [batchItems, setBatchItems] = useState<PlanSaveItemInput[]>([])
+  const [batchProgress, setBatchProgress] = useState<BatchItemProgress[]>([])
+  const [confirmedChecked, setConfirmedChecked] = useState(false)
+  const [planError, setPlanError] = useState("")
+  const [planNotice, setPlanNotice] = useState("")
+  const [planSaving, setPlanSaving] = useState(false)
   const configReady = aiConfigReady(config, configLoaded, configError)
   const formDirty = aiSettingsDirty(config, baseUrlDraft, modelDraft, keyDraft, explicitNoKey)
 
@@ -57,6 +85,12 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   const chatIdRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
+  const planSavingRef = useRef(false)
+  const batchProgressRef = useRef<BatchItemProgress[]>([])
+  const batchItemsRef = useRef<PlanSaveItemInput[]>([])
+  const batchIdRef = useRef("")
+  const onPlanLockChangeRef = useRef(onPlanLockChange)
+  onPlanLockChangeRef.current = onPlanLockChange
   const configSeqRef = useRef(0)
   const confirmedRef = useRef<AiChatParams | null>(null)
   const propsRef = useRef({text, sourceKey})
@@ -79,8 +113,13 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
       const id = chatIdRef.current
       chatIdRef.current = null
       if (id) void bridge.aiCancel(id).catch(() => {})
+      onPlanLockChangeRef.current?.(false)
     }
   }, [])
+
+  useEffect(() => {
+    onPlanLockChangeRef.current?.(isBatchInteractionLocked(batchProgress, planSaving) || saving)
+  }, [batchProgress, planSaving, saving])
 
   useEffect(() => {
     if (propsRef.current.text === text && propsRef.current.sourceKey === sourceKey) return
@@ -120,6 +159,10 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     setSuggestion(null); setFocus(""); setNext(""); setSaveError(""); setSavedKey(null)
     setSettingsError(""); setSettingsNotice(""); setTest(IDLE_TEST); setInputError("")
     setKeyDraft(""); setExplicitNoKey(false)
+    setReviewItems([]); setReviewOpen(defaultFullPlan); setReviewStep("edit")
+    batchProgressRef.current = []; setBatchProgress([])
+    batchItemsRef.current = []; setBatchItems([])
+    setConfirmedChecked(false); setPlanError(""); setPlanNotice(""); batchIdRef.current = ""
   }
 
   function openStart() {
@@ -152,17 +195,21 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   }
 
   function closeDialog() {
-    if (savingRef.current) return
+    if (savingRef.current || planSavingRef.current || isBatchInteractionLocked(batchProgressRef.current, false)) return
     if (step === "streaming" || test.status === "running") stopInFlight()
     confirmedRef.current = null
     setOpen(false)
+    onPlanLockChangeRef.current?.(false)
     setStreamText(""); setStreamError(""); setStopped(false)
     setSuggestion(null); setSaveError(""); setSavedKey(null)
     setTest(IDLE_TEST); setSettingsError(""); setSettingsNotice(""); setInputError("")
     setKeyDraft(""); setExplicitNoKey(false)
+    setReviewItems([]); batchProgressRef.current = []; setBatchProgress([])
+    batchItemsRef.current = []; setBatchItems([]); setPlanError(""); setPlanNotice(""); setReviewStep("edit")
   }
 
   function goInput() {
+    if (planSavingRef.current || isBatchInteractionLocked(batchProgressRef.current, false)) return
     if (step === "streaming" || test.status === "running") stopInFlight()
     confirmedRef.current = null
     setStreamText(""); setStreamError(""); setStopped(false); setSaveError(""); setInputError("")
@@ -206,6 +253,13 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
       const parsed = parseAiSuggestion(res.content)
       if ("error" in parsed) { setStreamError(parsed.error); setStep("error"); return }
       setSuggestion(parsed.suggestion); setFocus(parsed.suggestion.focus); setNext(parsed.suggestion.next)
+      setReviewItems(createReviewItemsFromSuggestion(parsed.suggestion))
+      setReviewOpen(defaultFullPlan || Boolean(parsed.suggestion.goal || parsed.suggestion.project || parsed.suggestion.milestone))
+      setReviewStep("edit")
+      batchProgressRef.current = []; setBatchProgress([])
+      batchItemsRef.current = []; setBatchItems([])
+      setConfirmedChecked(false); setPlanError(""); setPlanNotice("")
+      batchIdRef.current = "b-" + generatePlanUid()
       setStep("result")
     } catch (error) {
       if (runRef.current !== run || !mountedRef.current) return
@@ -315,7 +369,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
 
   async function adopt(e: FormEvent) {
     e.preventDefault()
-    if (savingRef.current) return
+    if (savingRef.current || planSavingRef.current || isBatchInteractionLocked(batchProgressRef.current, false)) return
     const invalid = validateActionValues({focus, next, status: "进行中"})
     if (invalid) { setSaveError(invalid); return }
     let values: SaveValues
@@ -341,8 +395,121 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     }
   }
 
+  const canPlanReview = Boolean(planBatch && refreshArchive && book)
+  const allForReview = (): Record<string, SnapshotRecord> => {
+    if (all && Object.keys(all).length) return all
+    const out: Record<string, SnapshotRecord> = {}
+    for (const r of book?.records || rows || []) if (r) out[r.key] = r
+    return out
+  }
+
+  function changePlanReviewItem(slot: ReviewSlot, patch: Partial<PlanReviewItem>) {
+    if (planSavingRef.current || isBatchInteractionLocked(batchProgressRef.current, false)) return
+    setReviewItems(prev => updateReviewItem(prev, slot, patch))
+    if (planError) setPlanError("")
+  }
+
+  async function runPlanBatchItems(itemsToSend: PlanSaveItemInput[]) {
+    if (!planBatch || planSavingRef.current || itemsToSend.length === 0) return
+    if (!batchIdRef.current) batchIdRef.current = "b-" + generatePlanUid()
+    planSavingRef.current = true
+    setPlanSaving(true); setPlanError(""); setPlanNotice("")
+    try {
+      const outcome = await executePlanBatchAttempt({
+        progress: batchProgressRef.current, items: itemsToSend, batchId: batchIdRef.current,
+        send: req => planBatch(req),
+      })
+      if (!mountedRef.current) return
+      batchProgressRef.current = outcome.progress
+      setBatchProgress(outcome.progress)
+      setReviewStep("result"); setReviewOpen(true); setConfirmedChecked(false)
+      if (outcome.uncertain) {
+        setPlanError(""); setPlanNotice("")
+      } else if (outcome.rejected) {
+        const msg = "error" in outcome.result ? outcome.result.error : "整批未写入。"
+        setPlanError(`本次整批未写入：${msg}。已成功写入的旧项不受影响，请修改后重新预览确认。`)
+      } else {
+        const s = batchProgressSummary(outcome.progress)
+        setPlanNotice(s.allSaved ? "所选规划已写入当前档案，下方列出核心返回的真实精确版本键。" : "部分条目未写入，可修改失败项后重试；已写入项不会重复。")
+      }
+    } finally {
+      planSavingRef.current = false
+      if (mountedRef.current) setPlanSaving(false)
+    }
+  }
+
+  function buildNextReviewPayload(): { ok: true; items: PlanSaveItemInput[] } | { ok: false; error: string } {
+    const allMap = allForReview()
+    const completed = new Map(batchProgressRef.current.filter(p => p.phase === "saved").map(p => [p.itemId, p.key]))
+    const built = batchProgressRef.current.length > 0
+      ? buildRetryReviewBatchItems(reviewItems, completed, allMap, originKey)
+      : buildPlanBatchItems(reviewItems, allMap, originKey)
+    return "error" in built ? { ok: false, error: built.error } : built
+  }
+
+  function goPlanConfirm() {
+    if (!canPlanReview || planSavingRef.current || isBatchInteractionLocked(batchProgressRef.current, false)) return
+    const built = buildNextReviewPayload()
+    if ("error" in built) { setPlanError(built.error); return }
+    batchItemsRef.current = built.items
+    setBatchItems(built.items)
+    setConfirmedChecked(false); setPlanError(""); setPlanNotice("")
+    setReviewStep("confirm"); setReviewOpen(true)
+  }
+
+  function confirmPlanSave() {
+    if (!confirmedChecked || reviewStep !== "confirm" || planSavingRef.current || !batchItemsRef.current.length) return
+    void runPlanBatchItems(batchItemsRef.current)
+  }
+
+  function retryPlanEdited() {
+    if (!canPlanReview || planSavingRef.current || isBatchInteractionLocked(batchProgressRef.current, false)) return
+    const built = buildNextReviewPayload()
+    if ("error" in built) { setPlanError(built.error); return }
+    batchItemsRef.current = built.items
+    setBatchItems(built.items)
+    void runPlanBatchItems(built.items)
+  }
+
+  function retryPlanOriginal() {
+    if (planSavingRef.current) return
+    const items = buildPendingRetryItems(batchItemsRef.current, batchProgressRef.current)
+    if (items.length === 0) return
+    void runPlanBatchItems(items)
+  }
+
+  async function refreshReconcilePlan() {
+    if (!refreshArchive || planSavingRef.current) return
+    planSavingRef.current = true
+    setPlanSaving(true); setPlanError(""); setPlanNotice("正在从磁盘只读核对档案…")
+    try {
+      const snap = await refreshArchive()
+      if (!mountedRef.current) return
+      if ("error" in snap) { setPlanNotice(""); setPlanError(`只读核对失败：${snap.error}`); return }
+      const nextProg = reconcileBatchWithSnapshot(batchProgressRef.current, batchItemsRef.current, snap.records)
+      batchProgressRef.current = nextProg
+      setBatchProgress(nextProg)
+      setPlanError("")
+      setReviewStep("result"); setReviewOpen(true)
+      const s = batchProgressSummary(nextProg)
+      setPlanNotice(s.allSaved ? "已从磁盘核对到全部选中条目，均已确认写入。" : `已只读刷新档案：已确认 ${s.saved} 项，待写入/处理 ${s.total - s.saved} 项（核对不写任何文件）。`)
+    } finally {
+      planSavingRef.current = false
+      if (mountedRef.current) setPlanSaving(false)
+    }
+  }
+
+  function discardPlanDraft() {
+    if (planSavingRef.current) return
+    if (!window.confirm("放弃剩余未写入的规划草稿并关闭弹层？已写入档案的版本会保留（不会删除）；放弃不会删除任何文件。确定放弃吗？")) return
+    batchProgressRef.current = []; setBatchProgress([])
+    batchItemsRef.current = []; setBatchItems([])
+    setReviewItems([]); setPlanError(""); setPlanNotice(""); setReviewStep("edit")
+    onPlanLockChangeRef.current?.(false); setOpen(false); setStep("input"); setSuggestion(null)
+  }
+
   const closeButton = (
-    <button type="button" className="action !p-2 !min-h-[34px]" aria-label="关闭 AI 弹层" onClick={closeDialog} disabled={saving}>
+    <button type="button" className="action !p-2 !min-h-[34px]" aria-label="关闭 AI 弹层" onClick={closeDialog} disabled={saving || planSaving}>
       <X size={18} aria-hidden />
     </button>
   )
@@ -441,17 +608,18 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     const extras: Array<{label: string; value: string}> = suggestion ? [
       {label: "目标", value: suggestion.goal}, {label: "项目", value: suggestion.project}, {label: "里程碑", value: suggestion.milestone},
     ].filter(item => item.value) : []
+    const reviewLocked = planSaving || isBatchInteractionLocked(batchProgress, false)
     return (
       <div className="flex flex-col gap-3 min-w-0">
         <SectionHead icon={Sparkles} accent="var(--series-5)" title="AI 建议草稿 · 请核对后采纳" actions={closeButton} />
         <form onSubmit={adopt} className="flex flex-col gap-3 min-w-0">
           <label className="text-sm text-bone">今日重点
-            <input autoFocus value={focus} onChange={e => { setFocus(e.target.value); if (saveError) setSaveError("") }} disabled={saving} className="mt-1 block w-full" />
+            <input autoFocus value={focus} onChange={e => { setFocus(e.target.value); if (saveError) setSaveError("") }} disabled={saving || planSaving} className="mt-1 block w-full" />
           </label>
           <label className="text-sm text-bone">下一步行动
-            <input value={next} onChange={e => { setNext(e.target.value); if (saveError) setSaveError("") }} disabled={saving} className="mt-1 block w-full" />
+            <input value={next} onChange={e => { setNext(e.target.value); if (saveError) setSaveError("") }} disabled={saving || planSaving} className="mt-1 block w-full" />
           </label>
-          {extras.length > 0 && (
+          {!canPlanReview && extras.length > 0 && (
             <details className="rounded-md border border-[color:var(--line-2)] p-2.5 min-w-0">
               <summary className="cursor-pointer select-none text-xs font-semibold text-ash hover:text-halo">展开目标 / 项目 / 里程碑建议草稿（仅参考，不会写入）</summary>
               <dl className="m-0 mt-2 flex flex-col gap-1.5 text-xs min-w-0">
@@ -466,14 +634,53 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
           )}
           {saveError && <p role="alert" className="m-0 text-xs text-flare break-words">{saveError}</p>}
           <p className="m-0 text-[11px] text-pewter leading-snug">
-            采纳后只写入一条今日行动（状态：进行中），不会保存完整计划；建议仅供参考，可直接修改上面的重点与下一步。
+            快捷路径只写这一条「进行中」今日行动，目标/项目/里程碑不会写入；{canPlanReview ? "若需一并写入完整规划，请在下方逐项审阅后单独确认。" : "可直接修改上面的重点与下一步。"}
             {originKey ? <> 将保留来源记录 <span className="font-mono">{originKey}</span>。</> : null}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
-            <button type="button" className="action" onClick={goInput} disabled={saving}>返回修改</button>
-            <button type="submit" className="action primary" disabled={saving}>{saving ? "写入中…" : "采纳并加入今日"}</button>
+            <button type="button" className="action" onClick={goInput} disabled={saving || reviewLocked}>返回修改</button>
+            <button type="submit" className="action primary" disabled={saving || planSaving || reviewLocked}>{saving ? "写入中…" : "采纳并加入今日"}</button>
           </div>
         </form>
+        {canPlanReview && (
+          <div className="flex flex-col gap-3 min-w-0 pt-1 border-t border-[color:var(--line-1)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 min-w-0">
+              <span className="text-xs text-ash min-w-[200px] flex-1">完整规划审阅：逐项修改、选用（新建）、关联已有目标/项目/里程碑或跳过，写盘前单独确认。</span>
+              <button type="button" className="action !min-h-[32px] text-xs" disabled={reviewLocked || planSaving}
+                aria-expanded={reviewOpen} onClick={() => setReviewOpen(v => !v)} data-plan-toggle-review>
+                {reviewOpen ? "收起完整规划审阅" : "展开完整规划审阅"}
+              </button>
+            </div>
+            {reviewOpen && planBatch && refreshArchive && (
+              <PlanReviewPanel
+                bookFolder={book?.folder || ""}
+                all={allForReview()}
+                rows={rows || []}
+                originKey={originKey}
+                step={reviewStep}
+                reviewItems={reviewItems}
+                batchItems={batchItems}
+                progress={batchProgress}
+                saving={planSaving}
+                confirmedChecked={confirmedChecked}
+                error={planError}
+                notice={planNotice}
+                onUpdate={changePlanReviewItem}
+                onGoConfirm={goPlanConfirm}
+                onBackEdit={() => { if (!planSavingRef.current) { setReviewStep("edit"); setPlanError(""); setConfirmedChecked(false) } }}
+                onToggleConfirm={setConfirmedChecked}
+                onConfirmSave={confirmPlanSave}
+                onRetryEdited={retryPlanEdited}
+                onRefreshReconcile={() => { void refreshReconcilePlan() }}
+                onRetryOriginal={retryPlanOriginal}
+                onDiscardDraft={discardPlanDraft}
+                onOpenKey={key => { if (!reviewLocked) { closeDialog(); onPlanLockChangeRef.current?.(false); onOpenKey?.(key) } }}
+                onClose={closeDialog}
+                onOpenPlan={onOpenPlan ? () => { if (!reviewLocked) { closeDialog(); onPlanLockChangeRef.current?.(false); onOpenPlan() } } : undefined}
+              />
+            )}
+          </div>
+        )}
       </div>
     )
   }
@@ -569,13 +776,13 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   return (
     <>
       <button type="button" className="action primary" data-ai-planner onClick={openStart} aria-haspopup="dialog">
-        <Sparkles size={15} aria-hidden /> AI 帮我想第一步
+        <Sparkles size={15} aria-hidden /> {triggerLabel}
       </button>
       <button type="button" className={QUIET_BUTTON} data-ai-settings onClick={openSettings} aria-haspopup="dialog" aria-label="AI 设置">
         <Settings size={14} aria-hidden /> AI 设置
       </button>
       {open && (
-        <dialog ref={dialogRef} className="glass-raised rounded-xl w-[640px] p-4 sm:p-6" aria-label="AI 帮我想第一步"
+        <dialog ref={dialogRef} className="glass-raised rounded-xl w-[780px] max-w-[94vw] max-h-[88vh] overflow-y-auto p-4 sm:p-6" aria-label="AI 规划与今日建议"
           onCancel={e => { e.preventDefault(); closeDialog() }}>
           {step === "input" && renderInput()}
           {step === "preview" && renderPreview()}

@@ -10,10 +10,13 @@ import {AchievementsPage, AchievementEditor, seedForEdit, seedForNew, type AchFo
 import {Today} from "./today"
 import {ArchiveViews} from "./archiveViews"
 import {WorkViews} from "./workViews"
+import {PlanPage} from "./planView"
+import {canChangeArchiveOrTab, canStartPlanWrite, type PlanBatchFn, type PlanRefreshFn} from "./planViewModel"
+import type {PlanSaveItemInput, PlanSaveResult} from "./bridge"
 import {AppHeader} from "./AppHeader"
 import {CommandPalette} from "./CommandPalette"
 import {isArchiveTab, isLibraryTab, isWorkTab, KIND_META, SHELL_ITEMS,
-  headingOf, kindColor, kindIcon, kindInk, searchLatest, statusOf, tabTitle, versionsOf} from "./shellNav"
+  headingOf, isInLibraryFilter, kindColor, kindIcon, kindInk, searchLatest, statusOf, tabTitle, versionsOf} from "./shellNav"
 
 try {
   for (const [name, url] of [["Jura", jura], ["Geist Mono", geist]])
@@ -178,7 +181,7 @@ function Library({tab, rows, all, book, initial, edit, startAchievement, save}: 
 
   const HeaderIcon = tab === "全部" ? BookOpen : kindIcon(tab)
   const accent = tab === "全部" ? "var(--series-6)" : kindColor(tab)
-  const typedRows = tab === "全部" ? rows : rows.filter(item => item.kind === tab)
+  const typedRows = rows.filter(item => isInLibraryFilter(item, tab))
   const defaultKind = isArchiveTab(tab) ? (tab === "全部" ? "经历" : tab) : (isWorkTab(tab) ? tab : "经历")
   const inCurrentFilter = r ? matches.some(m => m.uid === r.uid) : false
   const dashboardProps = {filter: tab, matches, rows, all, book, select: openExact, edit, save, startAchievement, resumePreview: bridge.resumePreview, resumeExport: bridge.exportResume}
@@ -322,6 +325,9 @@ function App() {
   const archiveToken = useRef(0)
   const [ready, enable] = useState(bridge.available)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [navLocked, setNavLockedState] = useState(false)
+  const navLockRef = useRef(false)
+  const setNavLock = useCallback((locked: boolean) => { navLockRef.current = locked; setNavLockedState(locked) }, [])
 
   useEffect(() => {
     const timer = window.setInterval(() => tick(new Date()), 10000)
@@ -332,7 +338,7 @@ function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        if (document.querySelector("dialog[open]")) return
+        if (navLockRef.current || document.querySelector("dialog[open]")) return
         e.preventDefault()
         setPaletteOpen(open => !open)
       }
@@ -353,10 +359,12 @@ function App() {
   const counts = useMemo(() => {
     const out: Record<string, number> = {"全部": rows.length, "成果": (book?.achievements || []).length}
     for (const p of parts) out[p.key] = p.value
+    out["项目"] = rows.filter(r => isInLibraryFilter(r, "项目")).length
     return out
   }, [rows, parts, book])
 
   function view(page: string, key: string | null = null) {
+    if (!canChangeArchiveOrTab({savingCount: savingRef.current, uiLocked: navLockRef.current})) return
     const requested = page === "全部档案" ? "全部" : page
     const next = SHELL_ITEMS.some(item => item.id === requested) ? requested : "全部"
     scrollTopOnNav.current = key == null
@@ -365,6 +373,7 @@ function App() {
     bumpJump(n => n + 1)
   }
   const select = useCallback((key: string) => {
+    if (!canChangeArchiveOrTab({savingCount: savingRef.current, uiLocked: navLockRef.current})) return
     scrollTopOnNav.current = false
     setTab("全部")
     pickInitial(key)
@@ -373,7 +382,7 @@ function App() {
   const edit = useCallback((next: Draft = {}) => setDraft(next), [])
   const saveToday = useCallback(async (values: SaveValues, previous: string | null = null): Promise<{ ok: true; key: string | null } | { ok: false; error: string }> => {
     if (!book) return { ok: false, error: "请先打开档案。" }
-    if (busy || choosingRef.current) return { ok: false, error: "正在切换档案，请稍后再保存。" }
+    if (!canStartPlanWrite({savingCount: savingRef.current, choosing: busy || choosingRef.current})) return { ok: false, error: "正在切换档案或已有保存正在进行，请稍候再保存。" }
     const token = archiveToken.current
     savingRef.current += 1
     setActiveSaves(n => n + 1)
@@ -390,12 +399,40 @@ function App() {
       setActiveSaves(n => Math.max(0, n - 1))
     }
   }, [book, busy])
+  const planBatchSave = useCallback(async (input: {batchId: string; items: PlanSaveItemInput[]; confirmed: boolean}): Promise<PlanSaveResult> => {
+    if (!book) return {error: "请先打开档案。"}
+    if (!canStartPlanWrite({savingCount: savingRef.current, choosing: busy || choosingRef.current})) {
+      return {error: "正在切换档案或已有保存正在进行，本批尚未提交；请稍候用原草稿重试。"}
+    }
+    const token = archiveToken.current
+    savingRef.current += 1
+    setActiveSaves(n => n + 1)
+    try {
+      const result = await bridge.planSave(input)
+      if (token !== archiveToken.current) return {error: "档案已切换，未应用这次保存结果，请在新档案中重新核对。", uncertain: true}
+      if (!("error" in result)) load(result.snapshot)
+      return result
+    } catch {
+      return {error: "无法确认规划批次保存结果，请保留草稿并用原条目重试核对。", uncertain: true}
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+      setActiveSaves(n => Math.max(0, n - 1))
+    }
+  }, [book, busy])
+
+  const refreshArchive = useCallback(async () => {
+    if (!book) return {error: "请先打开档案。"}
+    const snap = await bridge.refresh()
+    if (!("error" in snap)) load(snap)
+    return snap
+  }, [book])
+
   const startAchievement = useCallback((key: string | null) => {
     setAchSeed(seedForNew(key, all))
   }, [all])
 
   async function choose() {
-    if (busy || choosingRef.current || savingRef.current > 0) return
+    if (busy || choosingRef.current || !canChangeArchiveOrTab({savingCount: savingRef.current, uiLocked: navLockRef.current})) return
     choosingRef.current = true
     setBusy(true)
     fail("")
@@ -436,7 +473,7 @@ function App() {
         跳到主要内容
       </a>
       <AppHeader book={book} tab={tab} now={now} counts={counts} chooseBusy={busy} canChoose={ready}
-        saving={activeSaves > 0} onTab={page => view(page)} onChoose={choose} onSearch={() => setPaletteOpen(true)} />
+        saving={activeSaves > 0 || navLocked} onTab={page => view(page)} onChoose={choose} onSearch={() => setPaletteOpen(true)} />
 
       {error && (
         <div className="max-w-[1680px] mx-auto px-4 sm:px-8 pt-4">
@@ -450,8 +487,12 @@ function App() {
       {book ? (
         <main id="content" tabIndex={-1} className="outline-none focus:outline-none min-h-[70vh]">
           <PageShell key={bookEpoch}>
-            {tab === "今日" ? (
-              <Today now={now} rows={rows} parts={parts} edit={edit} view={view} select={select} book={book} all={all} save={saveToday} />
+            {tab === "规划" ? (
+              <PlanPage book={book} rows={rows} all={all} save={saveToday} planBatch={planBatchSave}
+                refreshArchive={refreshArchive} select={select} editRaw={edit} view={view} onLockChange={setNavLock} />
+            ) : tab === "今日" ? (
+              <Today now={now} rows={rows} parts={parts} edit={edit} view={view} select={select} book={book} all={all} save={saveToday}
+                planBatch={planBatchSave} refreshArchive={refreshArchive} onPlanLockChange={setNavLock} />
             ) : tab === "成果" ? (
               <AchievementsPage book={book} all={all} select={select} initial={initial}
                 onNew={key => startAchievement(key)} onEdit={a => setAchSeed(seedForEdit(a))} />

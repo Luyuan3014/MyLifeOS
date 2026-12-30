@@ -229,7 +229,7 @@ export function AppHeader({book, tab, now, counts, chooseBusy, saving = false, c
             <ThemePicker />
             {book && (
               <button type="button" onClick={onChoose} disabled={!canChoose || chooseBusy || saving}
-                title={saving ? "正在保存今日记录，请稍候再切换档案" : `切换档案目录（当前：${book.folder}）`}
+                title={saving ? "正在保存或编辑未提交草稿，请稍候再切换档案" : `切换档案目录（当前：${book.folder}）`}
                 aria-label={`切换档案目录，当前 ${book.folder}`}
                 className="action !min-h-[34px] !px-2 sm:!px-3 max-w-[120px] sm:max-w-[230px]">
                 <FolderOpen className="w-4 h-4 shrink-0" />

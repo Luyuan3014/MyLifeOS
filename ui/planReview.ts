@@ -1,6 +1,6 @@
 // Pure review/adoption state machine for AI plan suggestions and batch persistence.
 // Uses exact <uid>.1 version keys; retries never duplicate written items.
-import type { PlanSaveItemInput, PlanSaveOutcome, SnapshotRecord } from "./bridge"
+import type { PlanSaveItemInput, PlanSaveOutcome, PlanSaveResult, SnapshotRecord } from "./bridge"
 import { isPlanExactKey, isPlanUid, planUtf8Bytes } from "./planFormat.ts"
 import {
   buildPlanSaveValues, isProjectContainerRecord, isMilestoneRecordLike,
@@ -105,6 +105,7 @@ function assembleBatch(
   reviewItems: PlanReviewItem[],
   all: Record<string, SnapshotRecord>,
   originKey?: string,
+  options?: { completedSlots?: ReadonlyMap<string, string>; pendingOnly?: boolean },
 ): { ok: true; items: PlanSaveItemInput[] } | { ok: false; error: string } {
   if (!Array.isArray(reviewItems) || reviewItems.length !== 4) {
     return { ok: false, error: "审阅草稿须恰好包含目标、项目、里程碑、行动四行。" }
@@ -118,9 +119,11 @@ function assembleBatch(
     return { ok: false, error: "来源版本不在当前档案快照中，未生成批次；请刷新或重新选择来源。" }
   }
 
-  const newCount = REVIEW_SLOT_ORDER.filter(s => map[s]!.mode === "new").length
-  if (newCount === 0) return { ok: false, error: "没有选用任何新建条目；可勾选用或改用「只加今日行动」。" }
-  if (newCount > 64) return { ok: false, error: "单批最多写入 64 条。" }
+  const emitCount = REVIEW_SLOT_ORDER.filter(s => map[s]!.mode === "new" && !(options?.pendingOnly && options.completedSlots?.has(s))).length
+  if (emitCount === 0) {
+    return { ok: false, error: options?.pendingOnly ? "没有待写入的新建条目（已成功项会自动跳过）。" : "没有选用任何新建条目；可勾选用或改用「只加今日行动」。" }
+  }
+  if (emitCount > 64) return { ok: false, error: "单批最多写入 64 条。" }
 
   const seenUids = new Set<string>()
   const usedIds = new Set<string>()
@@ -133,6 +136,14 @@ function assembleBatch(
 
   const simAll: Record<string, SnapshotRecord> = { ...all }
   const out: PlanSaveItemInput[] = []
+  const anchorOfSlot = (s: ReviewSlot): string => {
+    const it = map[s]!
+    if (it.mode === "skip") return ""
+    return options?.completedSlots?.get(s) || anchorKeyOf(it)
+  }
+  const goalAnchor = map.goal!.mode !== "skip" ? anchorOfSlot("goal") : ""
+  const projectAnchor = map.project!.mode !== "skip" ? anchorOfSlot("project") : ""
+  const milestoneAnchor = map.milestone!.mode !== "skip" ? anchorOfSlot("milestone") : ""
 
   for (const slot of REVIEW_SLOT_ORDER) {
     const it = map[slot]!
@@ -160,16 +171,14 @@ function assembleBatch(
       return { ok: false, error: `「${SLOT_LABEL[slot]}」的记录标识无效或重复，请重新生成草稿。` }
     }
     seenUids.add(it.uid)
-    for (const existing of Object.values(all)) {
-      if (existing.uid === it.uid) {
-        return { ok: false, error: `「${SLOT_LABEL[slot]}」草稿编号 ${it.uid} 与档案已有记录编号冲突，请重新生成草稿。` }
+    const completedKey = options?.completedSlots?.get(slot)
+    if (!completedKey) {
+      for (const existing of Object.values(all)) {
+        if (existing.uid === it.uid) {
+          return { ok: false, error: `「${SLOT_LABEL[slot]}」草稿编号 ${it.uid} 与档案已有记录编号冲突，请先点「只读核对」同步或重新生成草稿。` }
+        }
       }
     }
-
-    // 层级锚点解析：跳过某级时，下级找最近的有效上级（里程碑上级必须是项目，行动上级取最近非跳过层级）。
-    const goalAnchor = map.goal!.mode !== "skip" ? anchorKeyOf(map.goal!) : ""
-    const projectAnchor = map.project!.mode !== "skip" ? anchorKeyOf(map.project!) : ""
-    const milestoneAnchor = map.milestone!.mode !== "skip" ? anchorKeyOf(map.milestone!) : ""
 
     let parentKey = ""
     if (slot === "project") parentKey = goalAnchor
@@ -200,6 +209,15 @@ function assembleBatch(
     }
     if (built.values.links.length > 256 || planUtf8Bytes(built.values.body) > 65536) {
       return { ok: false, error: `「${SLOT_LABEL[slot]}」正文或关联超出单条上限。` }
+    }
+    if (completedKey) {
+      if (!isPlanExactKey(completedKey)) return { ok: false, error: "已完成锚点的精确版本键格式无效。" }
+      simAll[completedKey] = {
+        uid: it.uid, version: 1, key: completedKey, kind: built.values.kind,
+        created: "2099-01-01T00:00:00+00:00", when: built.values.when, state: "",
+        links: built.values.links, body: built.values.body, review: false,
+      }
+      continue
     }
     out.push({
       item_id: it.itemId, uid: it.uid, kind: built.values.kind,
@@ -237,6 +255,16 @@ export function buildPlanBatchItems(
   originKey?: string,
 ): { ok: true; items: PlanSaveItemInput[] } | { ok: false; error: string } {
   return assembleBatch(reviewItems, all, originKey)
+}
+
+/** 部分失败且无 unknown 后，用户修改了失败项再重试：已成功槽位不写入，作父锚点时取真实返回精确键。 */
+export function buildRetryReviewBatchItems(
+  reviewItems: PlanReviewItem[],
+  completedSlots: ReadonlyMap<string, string>,
+  all: Record<string, SnapshotRecord>,
+  originKey?: string,
+): { ok: true; items: PlanSaveItemInput[] } | { ok: false; error: string } {
+  return assembleBatch(reviewItems, all, originKey, { completedSlots, pendingOnly: true })
 }
 
 // ── 批次执行结果与不确定/重试状态机（纯函数） ──
@@ -311,6 +339,61 @@ export function reconcileBatchWithSnapshot(
   })
 }
 
+/** 为新增提交条目补齐进度行（已有进度保留），保持批次原顺序在前。 */
+export function mergeProgressForItems(prev: BatchItemProgress[], items: PlanSaveItemInput[]): BatchItemProgress[] {
+  const out = prev.map(p => ({ ...p }))
+  for (const it of items || []) {
+    if (!out.some(p => p.itemId === it.item_id)) {
+      out.push({ itemId: it.item_id, uid: it.uid, phase: "unsent", key: "", reused: false, error: "" })
+    }
+  }
+  return out
+}
+
+/** 整批预检拒绝（桥返回 ok:false 且非 uncertain）：确定本次请求未写入文件；先前已 saved 不动，先前已 unknown 的仍保持 unknown（本次零写不能反证上次未落盘）。 */
+export function applyBatchRejected(prev: BatchItemProgress[], submittedItemIds: readonly string[], message: string): BatchItemProgress[] {
+  const submitted = new Set(submittedItemIds)
+  return prev.map(p => (p.phase === "saved" || p.phase === "unknown" || !submitted.has(p.itemId)
+    ? p
+    : { ...p, phase: "failed", key: "", reused: false, error: message || "整批未通过校验，未写入任何文件。" }))
+}
+
+export interface PlanBatchAttemptOutcome {
+  progress: BatchItemProgress[]
+  result: PlanSaveResult
+  uncertain: boolean
+  rejected: boolean
+  savedKeys: string[]
+}
+
+/** 共用异步批量执行器：防连点由外层 ref 与 App 门禁保证；这里统一合并进度、处理结果/拒绝/不确定与抛出异常，绝不自动重发。 */
+export async function executePlanBatchAttempt(input: {
+  progress: BatchItemProgress[]
+  items: PlanSaveItemInput[]
+  batchId: string
+  send: (request: { batchId: string; items: PlanSaveItemInput[]; confirmed: boolean }) => Promise<PlanSaveResult>
+}): Promise<PlanBatchAttemptOutcome> {
+  const submittedIds = input.items.map(i => i.item_id)
+  const withRows = mergeProgressForItems(input.progress, input.items)
+  let res: PlanSaveResult
+  try {
+    res = await input.send({ batchId: input.batchId, items: input.items, confirmed: true })
+  } catch (e) {
+    res = { error: e instanceof Error && e.message ? e.message : "规划保存结果无法确认，请核对或按原条目重试。", uncertain: true }
+  }
+  if ("error" in res) {
+    if (res.uncertain) {
+      const next = applyBatchUncertain(withRows, submittedIds, res.error)
+      return { progress: next, result: res, uncertain: true, rejected: false, savedKeys: [] }
+    }
+    const next = applyBatchRejected(withRows, submittedIds, res.error)
+    return { progress: next, result: res, uncertain: false, rejected: true, savedKeys: [] }
+  }
+  const next = applyBatchOutcome(withRows, res, submittedIds)
+  const savedIds = new Set(input.progress.filter(p => p.phase === "saved").map(p => p.itemId))
+  const savedKeys = next.filter(p => p.phase === "saved" && !savedIds.has(p.itemId)).map(p => p.key)
+  return { progress: next, result: res, uncertain: false, rejected: false, savedKeys }
+}
 /** 重试只提交未确认成功且未被用户排除的条目，保持原 uid 与原拓扑顺序。 */
 export function buildPendingRetryItems(
   batchItems: PlanSaveItemInput[],

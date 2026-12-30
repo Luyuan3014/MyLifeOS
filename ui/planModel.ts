@@ -315,26 +315,39 @@ export interface PlanAncestorItem {
 /** 精确版本上级链：每一级都显示当时链接的精确版本，不自动替换为最新版；环安全。 */
 export function ancestorsOf(info: PlanItemInfo, idx: PlanIndex): PlanAncestorItem[] {
   const out: PlanAncestorItem[] = []
-  const seen = new Set<string>([info.uid])
-  let cur: PlanItemInfo | undefined = info
-  for (let i = 0; i < 64 && cur; i++) {
-    const pUid = idx.parentUidByItemUid.get(cur.uid) || ""
-    if (!pUid || seen.has(pUid)) break
-    seen.add(pUid)
-    const link = parentLinkOf(cur, idx)
-    const rec = link?.record
-    if (!rec || link?.missing) {
-      if (link) out.push({ key: link.key, record: undefined, stale: false, missing: true })
+  for (const node of exactAncestorChain(info.record, idx.all, idx.latestByUid)) {
+    out.push({ key: node.key, record: node.record, info: node.record ? idx.byUid.get(node.record.uid) : undefined, stale: node.stale, missing: node.missing })
+  }
+  return out
+}
+
+/** 从任意精确版本（含历史版本）自身的上级链接逐层上溯，绝不借用该 uid 最新版的父关系替换。 */
+export function exactAncestorChain(rec: SnapshotRecord, all: Record<string, SnapshotRecord>, latestByUid?: Map<string, SnapshotRecord>): Array<{
+  key: string; record?: SnapshotRecord; latestKey?: string; stale: boolean; missing: boolean
+}> {
+  const latestMap = latestByUid || (() => {
+    const m = new Map<string, SnapshotRecord>()
+    for (const r of Object.values(all || {})) {
+      const cur = m.get(r.uid)
+      if (!cur || r.version > cur.version) m.set(r.uid, r)
+    }
+    return m
+  })()
+  const out: Array<{ key: string; record?: SnapshotRecord; latestKey?: string; stale: boolean; missing: boolean }> = []
+  const seenKeys = new Set<string>([rec.key])
+  let curKey = structuralParentKeyOf(rec, all)
+  for (let i = 0; i < 64 && curKey; i++) {
+    if (seenKeys.has(curKey)) break
+    seenKeys.add(curKey)
+    const target = all[curKey]
+    if (!target) {
+      out.push({ key: curKey, record: undefined, stale: false, missing: true })
       break
     }
-    out.push({
-      key: rec.key,
-      record: rec,
-      info: idx.byUid.get(rec.uid),
-      stale: link?.stale ?? false,
-      missing: false,
-    })
-    cur = idx.byUid.get(rec.uid)
+    const latest = latestMap.get(target.uid)
+    const latestKey = latest?.key
+    out.push({ key: target.key, record: target, latestKey, stale: Boolean(latestKey && latestKey !== target.key), missing: false })
+    curKey = structuralParentKeyOf(target, all)
   }
   return out
 }

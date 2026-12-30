@@ -1,6 +1,6 @@
 /* Navigation model and local search helpers adapted from LifeOS Pulse b0f3e245
    src/lib/palette/nav-manifest.ts and src/lib/palette/fuzzy.ts. See THIRD_PARTY_NOTICES.md. */
-import {BookOpen, BriefcaseBusiness, Compass, Layers, Sparkles, Sun, Target, Users, type LucideIcon} from "lucide-react"
+import {BookOpen, BriefcaseBusiness, Compass, Layers, ListTree, Sparkles, Sun, Target, Users, type LucideIcon} from "lucide-react"
 import type {SnapshotRecord} from "./bridge"
 import {actionTitle} from "./todayModel"
 import {structuredJobTitle} from "./jobMatchModel"
@@ -44,6 +44,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   {
     id: "work", label: "工作", icon: BriefcaseBusiness, blurb: "项目、求职、目标与决策", accent: "var(--series-3)",
     items: [
+      navItem("规划", "规划", "规划管理", ListTree, "目标、项目、里程碑与行动的本地层级规划管理", ["规划", "计划", "规划管理", "里程碑", "目标管理", "plan", "roadmap"]),
       navItem("项目", "项目", "项目", KIND_META.项目.icon, KIND_META.项目.description, KIND_META.项目.keywords),
       navItem("求职", "求职", "求职", KIND_META.求职.icon, KIND_META.求职.description, KIND_META.求职.keywords),
       navItem("目标", "目标", "目标", KIND_META.目标.icon, KIND_META.目标.description, KIND_META.目标.keywords),
