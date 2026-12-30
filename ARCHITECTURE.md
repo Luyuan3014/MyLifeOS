@@ -53,13 +53,18 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── webview_host.c          极薄 C WebView2 宿主与无覆盖改名原语
 │   └── webview_host.h          C ABI 与请求/正文上限
 ├── ui/
-│   ├── main.tsx                中文页面与交互
-│   ├── achievements.tsx        经历成果整理、待补问题与原文对照界面（复用 choose/save）
+│   ├── main.tsx                会话状态、编辑对话框、10 个视图切换与档案库列表/详情（挂载各仪表盘带）
+│   ├── AppHeader.tsx / shellNav.tsx  三分组本地导航（键盘支持）与模糊匹配、版本列表工具
+│   ├── CommandPalette.tsx      Ctrl+K 本地命令面板（页面/操作/全版本记录）
+│   ├── ThemePicker.tsx         26 套深浅主题色板、预览与 localStorage 选择
+│   ├── today*.tsx / todayModel.ts  今日仪表盘（24h 版本活动环、周视图、重点与缘由、需处理等）及纯模型
+│   ├── achievements.tsx        经历成果仪表盘、证据核对卡片与成果编辑（复用 choose/save）
+│   ├── archiveViews.tsx / archive*.tsx / archiveModel.ts  全部/经历/人物/判断仪表盘带及模糊时间/关系模型
+│   ├── workViews.tsx / workView*.tsx / workViewModel.ts   项目/求职/目标/决策仪表盘带及纯派生模型
 │   ├── bridge.ts               强类型桥协议与选档不确定态保护
-│   ├── index.html              收紧 CSP 的本地页面入口
-│   ├── build.mjs               仅操作 ui/dist 的前端构建脚本
-│   ├── pulse/                  从上游提取的展示组件及主题
-│   └── style.css               本地界面样式
+│   ├── index.html / build.mjs  收紧 CSP 的本地页面入口与仅操作 ui/dist 的前端构建脚本
+│   ├── pulse/                  上游迁移的 chrome、marks、HaloDial、ArchiveMarks 展示组件及基础样式
+│   └── style.css               本地样式与 26 套主题 × 深/浅共 52 组色板变量
 ├── scripts/
 │   ├── build.ps1               PowerShell 7 构建与发布脚本（需 Node、LLVM、Blood）
 │   ├── verify-bridge.ps1       长期桥回归入口（不修改 dist）
@@ -87,7 +92,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 | 层次 | 负责什么 | 边界 |
 | --- | --- | --- |
-| 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) | 今日概览、七类记录、搜索、编辑、历史查看；桥请求类型、超时与选档不确定态保护 | 根据当前档案快照展示和筛选，不自行拼接文件路径或写盘；选档不确定时阻止旧页面保存 |
+| 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) 及 ui/ 下视图组件 | 10 个中文视图与仪表盘带、列表详情、编辑与历史查看、Ctrl+K 本地查找、26 套深浅主题；桥请求类型、超时与选档不确定态保护 | 只读当前快照做展示与纯函数派生，不联网、不拼接文件路径或写盘；主题等界面偏好仅存 localStorage；选档不确定时阻止旧页面保存 |
 | 桌面宿主 [native/webview_host.c](native/webview_host.c)、[native/main.blood](native/main.blood) | WebView2 初始化与本地资源映射、系统目录/确认对话框、请求边界校验、响应 UTF-16 转换与投递、失败兜底；从 EXE 同目录加载核心 DLL | 不写业务规则；不信任页面传入路径；禁用 DevTools、外部导航、新窗口、通用自动填充与密码保存；缺失 Runtime 显示中文错误与微软官方链接 |
 | 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000 |
 | 档案核心 [core/archive.blood](core/archive.blood)、[main.blood](main.blood) | `Archive` 载入/保存/检索、`Record` 解析校验、路径隔离、版本/关联/复核与无覆盖原子发布 | 持有格式与写入不变量；不依赖界面、WebView2 或 AI；Blood 包仅声明 `.Fs/.Clock/.Random` |
@@ -102,6 +107,25 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 **桥与信任边界。** 页面运行在 `https://app.mylifeos.local` 的本地虚拟主机映射下（`DENY_CORS`），CSP 禁止外部连接、内联脚本与表单提交。宿主仅接受该 origin 的消息，校验 UTF-8、NUL、字段类型与长度上限，拒绝重入和重复响应；所有业务校验与写盘规则留在 Blood 核心。前端桥只暴露 `choose` 与 `save` 两个强类型方法，页面不能指定任意文件路径。
 
 **v0.2 经历成果首个迭代的桥边界。** 前端仍只调用 `choose` 与 `save`，`SaveValues` 五字段与 C 宿主消息校验完全不变。成果复用 `kind = "项目"` 保存：仅当正文首行完整等于 `【MyLifeOS 成果整理 v1】` 时识别为成果候选；`Archive.save` 写入侧严格校验四个固定字段行并拒写非法格式，`Archive.open`/`reload` 不因旧库中碰巧同名首行但格式不符的项目而阻塞（原文作为普通项目可读，成果视图标 `格式无效` 且 `ready=false`），首行带额外文字的旧项目仍按普通 `项目` 处理。数字与量化依据以当前有效原文为准，按数值与单位类别核对，量化依据中的原文外数字同样阻断已核对，但原文明确记载的比例结果（如效率提升 30%）不因缺少小时数据被误拦。`Snapshot.achievements` 由 Blood `build_achievements` 在生成快照时计算（含 `links` 原样保留、`evidence` 精确版本状态、`draft`、`status`、`ready`、`questions`）；仅成果记录的 `SnapshotRecord.review` 使用成果证据待复核判定，`Archive.needs_review` 与普通判断语义保持不变。
+
+**Pulse 视图与上游 UI 映射。** 下表为当前落地的展示层对应关系（来源相对上游 `Observability/src`）。仪表盘只是同一快照的不同读法，不产生新业务记录或后台状态。
+
+| 本地视图 | 实现文件 | 上游 UI 来源 | 本地数据口径 |
+| --- | --- | --- | --- |
+| 今日 | `ui/today.tsx`、`todayModel.ts`、`todayCharts.tsx` | `app/today`（page/sections/ontask/call/week）、`app/work/WeekRing.tsx`、`app/atlas` 标记 | 时间轴按 `created` 本地时刻统计全版本；`pickedDay=null` 时跟随本地今天（跨午夜自动切日清小时），手动选历史日固定，可回今天；重点/缘由取目标与决策正文和精确 `links`；需处理取判断 `review`/`待确认` 与未通过核对的成果 |
+| 成果 | `ui/achievements.tsx`（聚合函数在 `todayModel.ts`） | `app/hillclimb`、`app/atlas/atlasMarks.tsx`、`app/skills` 标记 | 只读 `Snapshot.achievements` 与 `EvidenceItem`；能力按原文合并空白归组，矩阵为「能力表述 × status」，核对/缺口直接用 Blood 的 `ready/status/questions` |
+| 全部 | `ArchiveViews`（`ui/archiveAll.tsx` 面板） | `app/corpus`、`app/review`、`app/atlas` 标记 | 构成按最新版 `rows` 计；模糊 `when` 不强压到单月 |
+| 经历 | `ArchiveViews`（`ui/archiveLife.tsx` 面板） | `app/life`、`app/synapse`、`app/corpus`、`app/review` 标记 | 时间轴按 `when` 解析精度分 5 类（精确日月/年份约算/区间/时期原话/未填），相对年份按本版 `created` 折算并标约；成果引用区分精确当前版与其他版本 |
+| 人物 | `ArchiveViews`（`ui/archivePeople.tsx` 面板） | `app/memory/graph`、`components/wiki/KnowledgeGraph.tsx` | 只用双向显式 `links` 建图，不从正文猜人物；标签碰撞避让、焦点邻域与共同经历均指向精确版本 |
+| 判断 | `ArchiveViews`（模型在 `ui/archiveModel.ts` 的 `JUDGMENT_LANES`/`judgmentProfile`） | `app/review`（`ReviewViews.tsx` 的 `ageParts` 及复核队列思路） | 已撤回单列；未撤回时 `review` 归「依据有新版」；无新版但含撤回/缺失/无效引用或缺经历依据归「引用需检查」；其余按 `待确认`/`已确认`/其他状态分栏；年龄桶用 `created` |
+| 项目 | `WorkViews`（`ui/workViewProjects.tsx`） | `app/work`（page/WorkBoardView/WeekRing/NowView） | 看板按关联类型（成果/经历/其他/无关联）或版本修订与被引次数分组，不推测项目阶段；活动环按 `created` 本地日分 v1/修订；旧版引用逐条列出 |
+| 求职 | `WorkViews`（`ui/workViewJobs.tsx`） | `app/work`、`app/prioritize`、`app/atlas` 标记 | 版本轨迹按 `created` 排列并原样展示 `when`；覆盖矩阵只看 `links` 指向的经历、已核对且非旧版成果、已确认判断、人物与旧版引用，不用关键词猜投递阶段 |
+| 目标 | `WorkViews`（`ui/workViewGoals.tsx`） | `app/telos/_v7`（app/sections/charts）、`app/hillclimb` 标记 | 关系边为目标间显式 `links`（A→B 即 A 引用 B），BFS 分层处理循环与孤立目标；行动近况看目标 `links` 引用的项目/求职/决策版本 |
+| 决策 | `WorkViews`（`ui/workViewDecisions.tsx`、`workViewShared.tsx`） | `app/prioritize`、`components/teams/DecisionCard.tsx`、`app/risk`、`app/atlas` 标记 | 依据构成统计所引判断 `state` 与经历有效性；对比台由本人选取决策并排对照，演变比较相邻版本的 `links` 增减，不自动评判选择优劣 |
+
+**挂载、下钻与边界。** 顶栏 `AppHeader` 分「总览 / 档案 / 工作」三组承载 `SHELL_ITEMS` 的 10 个中文 tab id（不用 URL 路由）。8 个档案/工作 tab 由 `main.tsx` 的 `Library` 在统一 `PageHeader`/搜索/新记录及下方列表详情之上渲染 `ArchiveViews` 或 `WorkViews` 的仪表盘带；Views 组件签名固定为 `{filter, matches, rows, all, book, select, edit}`，`matches` 为当前搜索过滤后的最新版、`rows` 为全库最新版、`all` 按精确 key 索引全部版本。顶栏 `select(key)` 切到「全部」并在详情区打开该精确版本（含旧版并滚动聚焦）；`Library` 内部点选在所在 tab 内打开。表单预填 `links` 不会直接写盘，必须经原 `Editor` 与 `save` 校验保存。
+
+**Ctrl+K 与主题存储。** `Ctrl+K`（或 `Cmd+K`；`dialog[open]` 打开时不拦截）开关 `CommandPalette`：页面与操作模糊匹配上限 8 条、版本记录匹配上限 8 条（最新版加权，旧版单独标识），空查询列全部 tab、固定操作与最近 5 条最新记录；焦点圈定在面板内，Esc 关闭后还原先前焦点。26 套主题数据在 `ThemePicker.tsx`，与 `style.css` 的 52 组 `html[data-theme][data-mode]` 变量一一对应；`applyChoice` 写 `localStorage["pulse-theme"]` 并派发自定义事件，偏好属于可丢弃的界面设置而非个人档案数据，存储不可用时回退当次页面状态。以上均为本地前端代码，不依赖上游后台、索引或外部服务。
 
 ## 3. 人生数据如何组织
 

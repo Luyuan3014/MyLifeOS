@@ -138,7 +138,7 @@ pwsh -NoProfile -File scripts/ci.ps1
 pwsh -NoProfile -File scripts/ci.ps1 -SkipSetup
 ```
 
-固定阶段顺序：`environment`（环境准备 + 离线 `verify` 冷启动探测）→ `ui-deps`（`npm ci --ignore-scripts`）→ `typecheck`（独立 `tsc --noEmit`）→ `build`（`scripts/build.ps1 -SkipUiInstall -SkipBloodChecks`：前端构建一次、原生库与 EXE/DLL 发布构建、PE 版本与发布清单校验）→ `core-tests`（`blood check --offline` 与 `blood test --offline` 各一次）→ `bridge-tests`（真实 WebView2 桥回归一次）→ `self-tests`（脚本失败路径自检，不重复构建或核心测试）→ `package`（便携 ZIP 打包与双层哈希/清单校验）。因此 `npm ci`、前端构建、`blood check`/`blood test` 与桥回归在一次完整运行中各执行一次、不重复也不漏跑。
+固定阶段顺序：`environment`（环境准备 + 离线 `verify` 冷启动探测）→ `ui-deps`（`npm ci --ignore-scripts`）→ `typecheck`（独立 `tsc --noEmit`）→ `build`（`scripts/build.ps1 -SkipUiInstall -SkipBloodChecks`：前端构建一次、原生库与 EXE/DLL 发布构建、PE 版本与发布清单校验）→ `core-tests`（`blood check --offline` 与 `blood test --offline` 各一次）→ `bridge-tests`（真实 WebView2 桥回归一次）→ `self-tests`（脚本失败路径自检与前端 UI 自测，不重复构建或核心测试）→ `package`（便携 ZIP 打包与双层哈希/清单校验）。因此 `npm ci`、前端构建、`blood check`/`blood test` 与桥回归在一次完整运行中各执行一次、不重复也不漏跑。
 
 - 报告与日志：默认写入已被 Git 忽略的 `artifacts/`（可用 `-ArtifactDir` 指定），其中 `ci-report.json` 含总体 `passed`、失败阶段名、各阶段 `status`（`passed`/`failed`/`skipped`）/耗时/日志路径/错误摘要，以及 GitHub 运行元数据（不收集令牌或环境变量全量）。任一步失败即停止后续阶段（标为 `skipped`），`ci.ps1` 以退出码 `1` 结束并保证已写出分阶段 JSON 报告；全部通过退出 `0`。
 - 可选参数：`-PkgCacheDir` 指定 Blood 包缓存；`-StageFilter` 仅供本地聚焦排障某阶段，云端验收始终不传。完整运行请保证 `dist` 未被正在运行的实例占用（构建会重建 `dist`）。
@@ -176,9 +176,34 @@ pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLife
 1. 启动 `dist\MyLifeOS.exe`。
 2. 点「选择档案文件夹」，选择独立的空文件夹或已有档案。空目录会询问是否写入[档案格式说明](档案格式.md)。取消选择会保留当前页面。打开后点右上角目录名可切换档案。
 3. 从「今日」点「新记录」，直接填写正文即可保存一段经历。可选填大致发生时间。也可以记录人物、项目、求职进度、目标和决策。
-4. 再建一条「判断」，例如“我擅长梳理流程”。点选作为证据的经历，选择确认状态，保存后可在右侧查阅引用。
-5. 搜索最新记录，点「修订」追加新版。通过右侧下拉框阅读旧版。判断显示「待复核」时，核对证据，修订判断并取消旧版关联、选中新版，或将判断撤回。
+4. 再建一条「判断」，例如“我擅长梳理流程”。点选作为证据的经历，选择确认状态，保存后可在下方详情区查阅引用。
+5. 搜索最新记录，点「修订」追加新版。通过详情区的版本下拉框阅读旧版。判断显示「待复核」时，核对证据，修订判断并取消旧版关联、选中新版，或将判断撤回。
 6. 打开「经历成果」页签，或在某条「经历」详情页点「整理为成果」，手工填写个人行动、结果、可选能力判断和量化依据，保存为一条「项目」类型的成果记录。点成果卡中的编号或原文按钮可回看精确版本原文。
+
+### 界面视图、主题与快捷键
+
+界面展示层按 LifeOS Pulse（固定版 `b0f3e245`）迁移，数据全部来自本地快照。迁移的是前端 UI，不是上游整套系统：没有引入上游 Observability 后台服务、数据库/API 路由、Hooks、AI 账户或示例数据。
+
+| 分组 / 视图 | 本地展示的仪表盘（下方列表与详情保留） | 迁移的上游 UI 能力来源 |
+| --- | --- | --- |
+| 总览 / 今日 | 本地 24 小时版本活动环与小时明细、近 7 天周视图、重点与缘由、需处理事项、档案分布、快捷记录、近期动态 | `app/today` 各卡片与布局、`app/work/WeekRing.tsx`、`app/atlas` 标记 |
+| 总览 / 成果 | 能力分布、证据完整度与缺口、能力×核对状态矩阵，下面保留原成果证据卡 | `app/hillclimb`、`app/atlas/atlasMarks.tsx`、`app/skills` 标记 |
+| 档案 / 全部 | 全库类型构成、时间跨度与新鲜度分布 | `app/corpus`、`app/review`、`app/atlas` 标记 |
+| 档案 / 经历 | 按发生时间 `when` 精度分级的时间轴、成果引用与未关联成果列表 | `app/life`、`app/synapse`、`app/corpus`、`app/review` 标记 |
+| 档案 / 人物 | 显式关联星图、焦点邻域与共同经历 | `app/memory/graph`、`components/wiki/KnowledgeGraph.tsx` |
+| 档案 / 判断 | 依据健康泳道（依据有新版、引用需检查、待确认、已确认、已撤回等）与保存时间年龄分布 | `app/review` 复核分栏与 `ageParts`（见 `ui/archiveModel.ts`） |
+| 工作 / 项目 | 按关联类型或版本/被引分组的项目看板、关联星图、近 7 日活动环、旧版关联核对 | `app/work`（`page`、`WorkBoardView`、`WeekRing`、`NowView`） |
+| 工作 / 求职 | 求职版本轨迹、成果与经历证据池、求职×证据覆盖矩阵 | `app/work`、`app/prioritize`、`app/atlas` 标记 |
+| 工作 / 目标 | 目标引用关系图/层级覆盖与行动关联近况 | `app/telos/_v7`（app/sections/charts）、`app/hillclimb` 条形行 |
+| 工作 / 决策 | 引用依据构成环、依据缺口、手动多选对比台与版本关联演变 | `app/prioritize`、`components/teams/DecisionCard.tsx`、`app/risk` 标记 |
+
+- **下钻与新建**：除「今日」「成果」外，8 个档案/工作栏目在统一搜索栏下方显示仪表盘带并保留列表详情。点图表项或记录通过 `select(key)` 打开精确版本详情（含历史版本），不会自动改关联或状态。目标页「新建项目/求职/决策并关联此目标」只是预先勾选编辑框里的关联项，仍需本人确认后走原 `save` 保存。
+- **Ctrl+K**：按 `Ctrl+K`（同时兼容 `Cmd+K`；已有对话框打开时不触发）打开本地快速查找。可找 10 个页面、操作（新建记录、切换档案目录、切换深浅色）和全库全部版本的记录（匹配标题、编号、正文、`when`、状态并标出「旧版」）。支持 `↑/↓` 或 `Ctrl+N/P` 选择、`Enter` 打开、`Esc` 关闭并还原焦点；不联网、无 wiki 通道、不保存点击频率。
+- **键盘导航**：顶部「总览 / 档案 / 工作」分组按钮支持 `←/→/Home/End` 切组、`↑/↓` 展开与选择、`Esc` 关闭还焦；页内标签条支持方向键切换焦点。
+- **26 套深浅主题**：主题面板提供 26 套主题，每套都有深色与浅色版本（`ui/style.css` 共 52 组色板变量，默认 Halo 深色）。选择仅写入本机 `localStorage`（键 `pulse-theme`）并立即生效，不写入私人档案、不联网；存储被禁用时只在本次打开有效，可丢弃。
+- **数据口径（时间）**：`created` 是这一版的保存时间（程序写入、含时区，按本机时区显示），驱动今日 24h 圆环、近期动态和各保存活动环；打开跨午夜后「今日」默认自动跟随新本地日期，手动选中的历史日期会固定保留，可点「回到今天」恢复。`when` 是自由填写的发生时间（如「小学时」「约 2015 年」）：始终原样展示；「经历」时间轴仅在能识别时按精度分为精确到日/月、年份/相对推算（相对年份按该版保存日折算并标约）、跨年份区间、时期原话、未填时间五类，不硬压成具体日期。保存时间分桶（如判断页年龄分布）只用 `created`。
+- **数据口径（计数与判断）**：类型占比与记录列表按最新版计一次；版本活动按全部保存版本计（区分初版 v1 与修订 v>1）。判断的待复核/确认状态、成果的核对状态与待补问题直接取 Blood 快照字段（`review`、`state`、`AchievementView.ready/status/questions`），前端不另定规则；项目/求职/目标/决策只按 `kind`、`state`、`version`、`created`、原样 `when`、`links` 和成果模型派生，不用正文关键词猜阶段、岗位进度或方案优劣。
+- **无伪造指标**：所有仪表盘离线计算、无示例数据、无评分/打卡排名；少记录、空库或某字段缺失时显示实际空态与下一步操作引导。
 
 ### 经历成果整理（v0.2.1）
 
@@ -239,6 +264,6 @@ pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLife
 | [TELOS](https://github.com/danielmiessler/LifeOS/blob/b0f3e2457e94c15e747c1f5bc0167ee46e916c66/LifeOS/install/USER/TELOS/TELOS.md) | 现状、理想、阻碍、策略和目标 | 中文短访谈，允许留空。目标变化保留历史 |
 | [Interview](https://github.com/danielmiessler/LifeOS/blob/b0f3e2457e94c15e747c1f5bc0167ee46e916c66/LifeOS/install/skills/Interview/SKILL.md) | 用证据核对自我判断，修改由本人确认 | 每次围绕一段经历追问，允许跳过和暂停 |
 | [People](https://github.com/danielmiessler/LifeOS/blob/b0f3e2457e94c15e747c1f5bc0167ee46e916c66/LifeOS/install/LIFEOS/PEOPLE/types.ts) | 人物与互动分开记录 | 先用代称和事件引用，暂缓自动采集 |
-| [Cortex 与 Pulse](https://github.com/danielmiessler/LifeOS#core-components) | 经验整理与按需回看 | 已移植部分 Pulse 组件，长期记忆功能仍在规划中 |
+| [Cortex 与 Pulse](https://github.com/danielmiessler/LifeOS#core-components) | 经验整理与按需回看 | 已迁移 Pulse 展示层 UI（含 26 套深浅主题、导航、命令面板与 10 视图仪表盘），长期记忆后台仍在规划中 |
 
-已提取 Pulse 的页面框架、Today 卡片、HaloDial 仪表和三个深色主题。未引入原版安装器、后台服务、Hooks、AI 账户配置和演示数据。分发包含上游代码的版本时保留对应的版权及许可声明。
+已迁移 Pulse 展示层：页面外壳与分组导航、26 套深浅主题、Ctrl+K 本地命令面板、HaloDial 与卡片/矩阵标记，以及映射到 10 个中文视图的仪表盘组件（逐文件来源见[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)）。这是迁移 UI，未引入原版安装器、Observability 后台服务、API/数据库、Hooks、Cortex 长期记忆后端、AI 账户配置和演示数据。分发包含上游代码的版本时保留对应的版权及许可声明。
