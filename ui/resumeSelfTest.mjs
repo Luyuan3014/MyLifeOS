@@ -34,7 +34,7 @@ const {
   RESUME_HEADER, formatResumeBody, parseResumeBody, isResumeBody, isResumeRecord, resumeLinks, structuredResumeTitle,
   editResumeItemText, editResumeItemNote, setResumeItemConfirmed, setResumeItemLinks, switchResumeItemLink,
   moveResumeItem, addResumeItem, removeResumeItem, buildResumeSeedFromMatch,
-  formatJobJdBody, isPlainJobRecord, targetJdDropdownKey, canDiscardUnsaved, matchJobRequirements, ResumeWorkbenchDialog, ResumePreviewPanel, canExportResume, WorkViews, createElement: h, renderToStaticMarkup,
+  formatJobJdBody, isPlainJobRecord, targetJdDropdownKey, canDiscardUnsaved, runResumeDetailNav, matchJobRequirements, ResumeWorkbenchDialog, ResumePreviewPanel, canExportResume, WorkViews, createElement: h, renderToStaticMarkup,
 } = api
 
 function rec({ uid, version = 1, kind, body = "", when = "", state = "", links = [], created = "2026-12-29T10:00:00", review = false }) {
@@ -281,25 +281,45 @@ test("SSR：工作台初始不自动预览/导出、展示精确旧链接与重�
   assert.ok(jHtml.includes("进入简历工作台") && jHtml.includes("简历工作台"))
   assertNoNestedButtons(jHtml)
 })
-test("简历全部离开路径共用关闭保护、busy 禁改禁切、重开同步目标下拉", () => {
-  let prompts = 0
-  const makeLeave = (busy, dirty, onSelect) => (target) => {
-    const ok = canDiscardUnsaved(busy, dirty, () => { prompts++; return false })
-    if (ok) onSelect(target)
+test("详情跳转生产函数：放行先关闭再选中精确 key，取消/busy/目标不存在均不触发", () => {
+  const f = fixture()
+  const key = f.ach.key
+  const invoke = (targetKey, busy, dirty, confirmRet) => {
+    const events = []
+    let closeCount = 0, selectCount = 0, confirmCount = 0
+    runResumeDetailNav(
+      targetKey, !!f.all[targetKey], busy, dirty,
+      () => { confirmCount++; return confirmRet },
+      () => { closeCount++; events.push("close") },
+      k => { selectCount++; events.push("select:" + k) },
+    )
+    return { events, closeCount, selectCount, confirmCount }
   }
-  const navigated = []
-  const leaveDirty = makeLeave(false, true, k => navigated.push(k))
-  leaveDirty("成果编号")
-  assert.deepEqual(navigated, [], "取消确认时不触发详情跳转，工作台内容保留")
-  assert.equal(prompts, 1)
 
-  const leaveBusy = makeLeave(true, true, k => navigated.push(k))
-  leaveBusy("另一编号")
-  assert.deepEqual(navigated, [], "busy 时不跳转也不丢弃")
-  assert.equal(prompts, 1, "busy 时不再弹确认")
+  // 干净且目标存在：放行 -> 关闭恰好一次，再选中精确 key
+  assert.deepEqual(invoke(key, false, false, false), {
+    events: ["close", `select:${key}`], closeCount: 1, selectCount: 1, confirmCount: 0,
+  })
+  // 有未保存修改但本人确认放弃：放行 -> 关闭一次再选中精确 key
+  assert.deepEqual(invoke(key, false, true, true), {
+    events: ["close", `select:${key}`], closeCount: 1, selectCount: 1, confirmCount: 1,
+  })
+  // 取消确认：两者都不调用，不丢稿
+  assert.deepEqual(invoke(key, false, true, false), {
+    events: [], closeCount: 0, selectCount: 0, confirmCount: 1,
+  })
+  // busy：两者都不调用且不弹确认
+  assert.deepEqual(invoke(key, true, true, true), {
+    events: [], closeCount: 0, selectCount: 0, confirmCount: 0,
+  })
+  // 目标不存在：两者都不调用（即使脏状态且 confirm 会同意也不关闭、不跳转）
+  const missingKey = "9999999999999999.1"
+  assert.deepEqual(invoke(missingKey, false, true, true), {
+    events: [], closeCount: 0, selectCount: 0, confirmCount: 0,
+  })
+})
 
-  const okLeave = canDiscardUnsaved(false, true, () => true)
-  assert.equal(okLeave, true)
+test("重开同步目标下拉", () => {
 
   const jdA = { key: "1111111111111111.3", uid: "1111111111111111" }
   const jdB = { key: "2222222222222222.1", uid: "2222222222222222" }

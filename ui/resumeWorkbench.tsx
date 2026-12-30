@@ -7,7 +7,7 @@ import { EvidenceSourcePeek, statusBadgeColor, type SaveFn } from "./jobMatchVie
 import {
   addResumeItem, buildResumeSeedFromMatch, editResumeItemNote, editResumeItemRequirement, editResumeItemText,
   formatResumeBody, isResumeRecord, moveResumeItem, parseResumeBody, removeResumeItem, resumeLinks,
-  setResumeItemConfirmed, setResumeItemLinks, switchResumeItemLink, targetJdDropdownKey,
+  runResumeDetailNav, setResumeItemConfirmed, setResumeItemLinks, switchResumeItemLink, targetJdDropdownKey,
 } from "./resumeModel"
 import { ResumePreviewPanel } from "./resumePreviewPanel"
 import { GOOD, WARN, QUIET, kindColor } from "./workViewModel"
@@ -59,13 +59,11 @@ export function ResumeWorkbenchDialog({ seed, book, rows, all, select, save, onP
   const draftRef = useRef(draft)
   useEffect(() => { draftRef.current = draft }, [draft])
 
-  const guardedLeave = (action: () => void) => {
-    const ok = canDiscardUnsaved(busy !== "", dirtyLocal, () =>
-      window.confirm("当前有未保存的草稿修改，离开将丢弃这些修改（已保存版本不受影响）。确定继续吗？"))
-    if (ok) action()
-  }
-  const close = () => guardedLeave(onClose)
-  const leaveTo = (key: string) => guardedLeave(() => select(key))
+  const confirmLeave = () =>
+    window.confirm("当前有未保存的草稿修改，离开将丢弃这些修改（已保存版本不受影响）。确定继续吗？")
+  const close = () => { if (canDiscardUnsaved(busy !== "", dirtyLocal, confirmLeave)) onClose() }
+  const leaveTo = (key: string) =>
+    runResumeDetailNav(key, !!all[key], busy !== "", dirtyLocal, confirmLeave, onClose, select)
 
   const touchDraft = (next: ResumeDraftInput) => {
     if (busy) return

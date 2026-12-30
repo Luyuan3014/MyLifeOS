@@ -1,5 +1,5 @@
 import type { ResumeDraftInput, ResumeDraftItemInput, SnapshotRecord } from "./bridge"
-import { isAchievementBodyText, inlineText, isExactKey, isJobJdBody, type JobJdDraft, type RequirementMatch } from "./jobMatchModel"
+import { canDiscardUnsaved, isAchievementBodyText, inlineText, isExactKey, isJobJdBody, type JobJdDraft, type RequirementMatch } from "./jobMatchModel"
 
 export const RESUME_HEADER = "【MyLifeOS 简历草稿 v1】"
 export const MAX_RESUME_ITEMS = 128
@@ -36,6 +36,22 @@ export function isResumeRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefi
 /** 普通求职记录：排除岗位 JD 与简历草稿，防止草稿私人备注混入 JD 拆解。 */
 export function isPlainJobRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): boolean {
   return !!r && r.kind === "求职" && !isJobJdBody(r.body) && !isResumeBody(r.body)
+}
+
+/** 简历工作台跳转精确详情：目标存在且经 guardedLeave 放行时先 onClose 再 select；取消、busy 或目标不存在时两者均不调用。 */
+export function runResumeDetailNav(
+  key: string,
+  targetExists: boolean,
+  busy: boolean,
+  dirty: boolean,
+  confirmDiscard: () => boolean,
+  onClose: () => void,
+  select: (key: string) => void,
+): void {
+  if (!targetExists) return
+  if (!canDiscardUnsaved(busy, dirty, confirmDiscard)) return
+  onClose()
+  select(key)
 }
 
 /** 目标岗位下拉取值：优先用户手动选择的下拉项；否则按当前草稿来源 JD 编号对齐（重开草稿后自动同步）。 */
