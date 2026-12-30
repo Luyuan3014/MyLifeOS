@@ -466,12 +466,12 @@ function App() {
           <div className="welcome-card">
             <p className="welcome-eyebrow">本地个人档案</p>
             <h1>打开我的档案</h1>
-            <p className="welcome-copy">选择已有档案，或选一个空文件夹开始。内容只保存在本机。</p>
+            <p className="welcome-copy">选择已有档案，或选一个空文件夹开始。档案以 Markdown 文件保存在所选目录。</p>
             <button type="button" className="action primary welcome-primary" disabled={!ready || busy} onClick={choose}>
               <FolderOpen size={18} />{busy ? "正在选择…" : "选择档案文件夹"}<ArrowRight size={16} />
             </button>
             {!ready && <p className="welcome-note">请在 MyLifeOS 桌面应用中打开以访问本地目录。</p>}
-            <p className="welcome-foot">Markdown 明文 · 修订保留历史版本 · 支持 26 套主题</p>
+            <p className="welcome-foot">Markdown 明文 · 修订保留历史版本</p>
           </div>
         </main>
       )}

@@ -577,11 +577,11 @@ export interface ActionItem {
 
 export type HomeStage = "empty" | "ready" | "active" | "done"
 
-export const HOME_HEADINGS: Record<HomeStage, { title: string; subtitle: string }> = {
-  empty: { title: "今天想推进什么？", subtitle: "写下一句话，记为经历，或拆成今天的下一步。" },
-  ready: { title: "今天想推进什么？", subtitle: "从一句话开始，也可以接着最近的一条记录继续。" },
-  active: { title: "今天先推进这一件", subtitle: "完成后记下回看；有变化时再修订。" },
-  done: { title: "没有进行中的行动", subtitle: "回看已完成的结果，或从其中一步继续下一步。" },
+export const HOME_HEADINGS: Record<HomeStage, { title: string }> = {
+  empty: { title: "今天想推进什么？" },
+  ready: { title: "今天想推进什么？" },
+  active: { title: "今天先推进这一件" },
+  done: { title: "没有进行中的行动" },
 }
 
 export function resolveHomeStage(rows: SnapshotRecord[], activeCount: number, doneCount: number): HomeStage {

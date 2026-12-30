@@ -1,6 +1,6 @@
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref } from "react"
 import {
-  ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, Compass, Layers, Link2, Sparkles, SquarePen, Target, Users, X,
+  ArrowRight, ArrowUpRight, BookOpen, BriefcaseBusiness, Compass, Keyboard, Layers, Link2, Sparkles, SquarePen, Target, Users, X,
   type LucideIcon,
 } from "lucide-react"
 import type { AchievementView } from "./bridge"
@@ -37,7 +37,7 @@ export function TodayHorizon() {
 export type ComposerNotice = { key: string | null; text: string } | null
 
 export function TodayComposer({ text, sourceKey, sourceTitle, activeCount, busy, error, notice, textareaRef,
-  onChange, onKeyDown, onSubmit, onSaveExperience, onClearSource, onOpenNotice, children }: {
+  onChange, onKeyDown, onAddAction, onSaveExperience, onClearSource, onOpenNotice, planner }: {
   text: string
   sourceKey: string | null
   sourceTitle: string
@@ -48,16 +48,16 @@ export function TodayComposer({ text, sourceKey, sourceTitle, activeCount, busy,
   textareaRef: Ref<HTMLTextAreaElement>
   onChange: (value: string) => void
   onKeyDown: (e: ReactKeyboardEvent<HTMLTextAreaElement>) => void
-  onSubmit: () => void
+  onAddAction: () => void
   onSaveExperience: () => void
   onClearSource: () => void
   onOpenNotice: (key: string) => void
-  children?: ReactNode
+  planner?: ReactNode
 }) {
   const empty = !text.trim()
   return (
     <section className="today-composer" data-today-composer aria-label="今日输入">
-      <form onSubmit={e => { e.preventDefault(); onSubmit() }}>
+      <div className="today-composer-body">
         <label htmlFor="today-composer-input" className="sr-only">想推进的事或一句经历</label>
         <textarea id="today-composer-input" ref={textareaRef} value={text} disabled={busy}
           rows={sourceKey ? 3 : 1}
@@ -74,16 +74,19 @@ export function TodayComposer({ text, sourceKey, sourceTitle, activeCount, busy,
           </div>
         )}
         <div className="today-composer-actions">
-          <button type="submit" className="action primary" disabled={busy || empty}>
+          {planner}
+          <button type="button" className="action" data-today-add disabled={busy || empty} onClick={onAddAction}>
             <ArrowRight size={16} />加入今日
           </button>
-          <button type="button" className="action" disabled={busy || empty} onClick={onSaveExperience}>
+          <button type="button" className="action" data-today-experience disabled={busy || empty} onClick={onSaveExperience}>
             <BookOpen size={15} />{busy ? "保存中…" : "记一句经历"}
           </button>
-          <span className="today-composer-note">回车加入今日 · Shift+回车换行</span>
+          <span className="today-composer-note" title="回车加入今日，Shift+回车换行">
+            <Keyboard size={15} aria-hidden />
+            <span className="sr-only">回车加入今日，Shift+回车换行</span>
+          </span>
         </div>
-      </form>
-      {children}
+      </div>
       {error && <p role="alert" className="today-feedback today-feedback-error">{error}</p>}
       {notice && !error && (
         <p role="status" className="today-feedback">

@@ -571,7 +571,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
       <button type="button" className="action primary" data-ai-planner onClick={openStart} aria-haspopup="dialog">
         <Sparkles size={15} aria-hidden /> AI 帮我想第一步
       </button>
-      <button type="button" className={QUIET_BUTTON} onClick={openSettings} aria-haspopup="dialog" aria-label="AI 设置">
+      <button type="button" className={QUIET_BUTTON} data-ai-settings onClick={openSettings} aria-haspopup="dialog" aria-label="AI 设置">
         <Settings size={14} aria-hidden /> AI 设置
       </button>
       {open && (

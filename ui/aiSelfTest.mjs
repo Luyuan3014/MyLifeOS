@@ -592,6 +592,7 @@ test("AiPlanner 外部渲染：仅横向主按钮与低干扰设置按钮，无 
   assert.ok(!html.includes("不读取全库、档案路径或历史"), "隐私说明只在发送前确认层出现")
   assert.ok(html.includes("AI 帮我想第一步"))
   assert.ok(html.includes("AI 设置"))
+  assert.ok(html.includes("data-ai-settings"), "设置按钮带操作行定位标记")
   assert.ok(html.includes("action primary"))
   assert.ok(html.includes('data-ai-planner'))
   assert.ok(html.includes('aria-haspopup="dialog"'))

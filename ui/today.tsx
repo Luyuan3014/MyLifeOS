@@ -9,9 +9,10 @@ import {
 } from "lucide-react"
 import { Capsule, Dot, Section, SectionHead, SegmentBar, tint, type Part } from "./pulse/marks"
 import type { AchievementView, Snapshot, SnapshotRecord } from "./bridge"
+import { AiPlanner } from "./AiPlanner"
 import { TodayDayRing, WeekBars, Expander } from "./todayCharts"
 import {
-  ActionCenter, ActionDialog, newActionSeed, seedFromItem, completeSeed, continueSeed,
+  ActionCenter, ActionDialog, newActionSeed, seedFromItem, completeSeed, continueSeed, actionSeedClearsComposer,
   RecentProgressSection, StaleRemindersSection, type ActionSeed, type TodaySave,
 } from "./todayActions"
 import { TodayHorizon, TodayComposer, RecentRecords, type ComposerNotice } from "./todayHome"
@@ -376,7 +377,11 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
   }
 
   function pickRecent(item: RecentRecordItem) {
-    setComposerText(item.record.body || item.title)
+    const nextText = item.record.body || item.title
+    if (composerText.trim() && composerText !== nextText && sourceKey !== item.key) {
+      if (!window.confirm("输入框里已有未保存的文字，接着做会替换当前草稿。继续吗？")) return
+    }
+    setComposerText(nextText)
     setSourceKey(item.key)
     setComposerError("")
     setComposerNotice(null)
@@ -400,7 +405,7 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
     const focusText = selectedRecord ? recordTitle(selectedRecord, achievements) : text
     setComposerError("")
     setComposerNotice(null)
-    setActionSeed(newActionSeed({ focus: focusText, links: sourceKey ? [sourceKey] : [] }))
+    setActionSeed(newActionSeed({ focus: focusText, links: sourceKey ? [sourceKey] : [], fromComposer: true }))
   }
 
   async function saveExperience() {
@@ -440,11 +445,21 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
   }
 
   function onActionSaved(key: string | null) {
+    const fromComposer = actionSeedClearsComposer(actionSeed)
     setActionSeed(null)
+    if (fromComposer) {
+      setComposerText("")
+      setSourceKey(null)
+    }
+    setComposerError("")
+    setComposerNotice({ key, text: fromComposer ? "已加入今日" : "已保存行动" })
+  }
+
+  function onAiSaved() {
     setComposerText("")
     setSourceKey(null)
     setComposerError("")
-    setComposerNotice({ key, text: "已加入今日" })
+    setComposerNotice({ key: null, text: "AI 建议已加入今日" })
   }
 
   return (
@@ -453,7 +468,6 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
         <TodayHorizon />
         <div className="today-hero-copy">
           <h1>{heading.title}</h1>
-          <p>{heading.subtitle}</p>
         </div>
         <div className="today-hero-actions">
           {review.length > 0 && (
@@ -486,8 +500,9 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
       <TodayComposer text={composerText} sourceKey={sourceKey} sourceTitle={selectedTitle}
         activeCount={actionItems.active.length} busy={composerBusy} error={composerError} notice={composerNotice}
         textareaRef={composerRef} onChange={updateComposer} onKeyDown={onComposerKeyDown}
-        onSubmit={openActionDialog} onSaveExperience={saveExperience} onClearSource={clearSource}
-        onOpenNotice={key => select(key)} />
+        onAddAction={openActionDialog} onSaveExperience={saveExperience} onClearSource={clearSource}
+        onOpenNotice={key => select(key)}
+        planner={<AiPlanner text={composerText} sourceKey={sourceKey ?? undefined} save={save} onSaved={onAiSaved} />} />
 
       <RecentRecords items={recent} achievements={achievements} nowMs={nowMs}
         onOpen={select} onViewAll={() => view("全部")} onPick={pickRecent} />

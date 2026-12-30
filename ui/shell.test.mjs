@@ -221,6 +221,7 @@ test("Today 首页渲染：单一输入、空提醒隐藏、真实待复核可�
         export {createElement} from "react"
         export {renderToStaticMarkup} from "react-dom/server"
         export {Today} from "./today.tsx"
+        export {newActionSeed, actionSeedClearsComposer} from "./todayActions.tsx"
       `,
       resolveDir: uiDir,
       loader: "tsx",
@@ -232,7 +233,16 @@ test("Today 首页渲染：单一输入、空提醒隐藏、真实待复核可�
     outfile: todayOutfile,
     logLevel: "silent",
   })
-  const { createElement, renderToStaticMarkup, Today } = require(todayOutfile)
+  const hadWindow = "window" in globalThis
+  const previousWindow = globalThis.window
+  if (!hadWindow) globalThis.window = { addEventListener() {}, removeEventListener() {} }
+  let todayModule
+  try { todayModule = require(todayOutfile) }
+  finally {
+    if (!hadWindow) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+  const { createElement, renderToStaticMarkup, Today, newActionSeed, actionSeedClearsComposer } = todayModule
   const localIso = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min, 0, 0).toISOString()
   const record = (o = {}) => ({
     uid: o.uid || "u1", version: o.version ?? 1, kind: o.kind || "经历",
@@ -263,7 +273,17 @@ test("Today 首页渲染：单一输入、空提醒隐藏、真实待复核可�
   assert.ok(empty.includes('id="today-composer-input"'))
   assert.ok(empty.includes('加入今日'))
   assert.ok(empty.includes('记一句经历'))
-  assert.ok(!empty.includes('AI'), "首批不渲染假 AI 按钮")
+  assert.ok(empty.includes('data-ai-planner'))
+  assert.ok(empty.includes('data-ai-settings'))
+  assert.ok(empty.includes('AI 帮我想第一步'))
+  assert.ok(empty.includes('AI 设置'))
+  const actionRow = empty.match(/<div class="today-composer-actions"[^>]*>([\s\S]*?)<\/div>/)?.[1] || ""
+  for (const label of ["AI 帮我想第一步", "AI 设置", "加入今日", "记一句经历"]) assert.ok(actionRow.includes(label), `操作行缺少 ${label}`)
+  assert.ok(actionRow.includes('data-today-add') && actionRow.includes('data-today-experience'))
+  assert.ok(actionRow.includes('title="回车加入今日，Shift+回车换行"'), "快捷键提示改为图标 title")
+  assert.ok(!empty.includes('<form'), "首页输入区不包 form，避免与 AI 弹层嵌套")
+  const heroCopy = empty.match(/<div class="today-hero-copy">([\s\S]*?)<\/div>/)?.[1] || ""
+  assert.ok(!heroCopy.includes('<p'), "首页不再重复副标题")
   assert.ok(!empty.includes('data-today-actions'))
   assert.ok(!empty.includes('data-today-recent'))
   assert.ok(!empty.includes('data-today-notes'))
@@ -286,7 +306,26 @@ test("Today 首页渲染：单一输入、空提醒隐藏、真实待复核可�
   assert.ok(!/\sopen(?:=|\s|>)/.test(statsTag), "统计与旧活动默认折叠")
   assert.ok(!activeHtml.includes('today-review-trigger'), "无真实待复核时不显示入口")
   assert.ok(!activeHtml.includes('data-section="stale"'), "空长期提醒不渲染")
-  assert.ok(!activeHtml.includes('AI'))
+  assert.ok(!activeHtml.includes('<form'))
+
+  const historicalDone = record({
+    uid: "a2", key: "a2.1", kind: "项目", created: localIso(2026, 12, 29, 9, 0),
+    body: actionBody("整理旧作品集", "补两张图", "已完成", "已经补完两张图"),
+  })
+  const doneHtml = renderToStaticMarkup(createElement(Today, props([experience, historicalDone])))
+  assert.ok(doneHtml.includes('没有进行中的行动'))
+  assert.ok(!doneHtml.includes('今天的行动已完成'), "历史已完成不能冒充今天已完成")
+  assert.ok(doneHtml.includes('继续下一步'))
+
+  const resume = record({
+    uid: "r1", key: "r1.1", kind: "求职", created: localIso(2026, 12, 30, 9, 30),
+    body: "【MyLifeOS 简历草稿 v1】\n- 简历标题：产品简历\n- 目标岗位：产品经理\n- 来源岗位：0123456789abcdef.1\n- 要求：推动落地\n- 条目：完成流程梳理\n- 备注：内部私人备注不可发送\n- 核对：已核对\n- 依据：0123456789abcdef.1",
+  })
+  const structuredHtml = renderToStaticMarkup(createElement(Today, props([experience, resume])))
+  assert.ok(!structuredHtml.includes('内部私人备注'), "简历内部备注不进入首页续做")
+  assert.ok(!structuredHtml.includes('0123456789abcdef.1'), "结构化关联编号不进入首页续做")
+  assert.ok(actionSeedClearsComposer(newActionSeed({ focus: "来自输入", fromComposer: true })))
+  assert.ok(!actionSeedClearsComposer(newActionSeed({ focus: "编辑其他行动" })))
 
   const oldExperience = record({ uid: "e2", version: 1, key: "e2.1", created: localIso(2026, 12, 28, 9, 0), body: "旧版经历" })
   const newExperience = record({ uid: "e2", version: 2, key: "e2.2", created: localIso(2026, 12, 30, 9, 0), body: "新版经历" })

@@ -448,8 +448,7 @@ test("首页阶段：空库、少量记录、进行中与已完成状态自然�
   assert.equal(HOME_HEADINGS.empty.title, "今天想推进什么？")
   assert.equal(HOME_HEADINGS.active.title, "今天先推进这一件")
   assert.equal(HOME_HEADINGS.done.title, "没有进行中的行动")
-  assert.ok(HOME_HEADINGS.done.subtitle.includes("已完成"))
-  assert.ok(!HOME_HEADINGS.done.title.includes("今天") && !HOME_HEADINGS.done.subtitle.includes("今天"), "历史已完成不冒充今天已完成")
+  assert.ok(!HOME_HEADINGS.done.title.includes("今天"), "历史已完成不冒充今天已完成")
 })
 
 test("最近记录续做：按最新版排序、排除行动记录并保留精确 key 与完整正文", () => {

@@ -2718,13 +2718,13 @@ html[data-theme="flexoki"][data-mode="light"] {
 }
 .today-horizon {
   position: absolute;
-  right: 0;
-  top: -8px;
-  width: min(250px, 38%);
+  right: 12px;
+  top: -38px;
+  width: min(220px, 30%);
   height: auto;
   z-index: -1;
   pointer-events: none;
-  opacity: .9;
+  opacity: .78;
 }
 .today-hero-copy { min-width: 0; max-width: 640px; }
 .today-hero-copy h1 {
@@ -2734,13 +2734,6 @@ html[data-theme="flexoki"][data-mode="light"] {
   font-weight: 500;
   letter-spacing: -0.02em;
   color: var(--halo);
-}
-.today-hero-copy p {
-  margin: 8px 0 0;
-  font-size: 14.5px;
-  line-height: 1.6;
-  color: var(--ash);
-  max-width: 560px;
 }
 .today-hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .today-review-trigger {
@@ -2998,8 +2991,17 @@ html[data-theme="flexoki"][data-mode="light"] {
 }
 .today-source-key { flex-shrink: 0; font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
 .today-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; }
-.today-composer-actions .action { min-height: 40px; padding: 9px 16px; border-radius: 8px; font-size: 13.5px; }
-.today-composer-note { margin-left: auto; font-size: 11.5px; color: var(--ink-3); }
+.today-composer-actions > .action { min-height: 40px; padding: 9px 16px; border-radius: 8px; font-size: 13.5px; }
+.today-composer-note {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
 .today-feedback {
   display: flex;
   flex-wrap: wrap;
@@ -3184,10 +3186,11 @@ html[data-theme="flexoki"][data-mode="light"] {
 @media (max-width: 560px) {
   .today-home { gap: 22px; }
   .today-hero { padding-top: 8px; }
-  .today-horizon { width: 42%; opacity: .55; }
+  .today-horizon { right: 0; top: -32px; width: 30%; opacity: .45; }
   .today-composer { padding: 14px; border-radius: 14px; }
-  .today-composer-actions .action { flex: 1 1 140px; }
-  .today-composer-note { display: none; }
+  .today-composer-actions > .action { flex: 1 1 130px; }
+  .today-composer-actions > [data-ai-settings] { flex: 0 0 auto; }
+  .today-composer-note { margin-left: 0; }
   .today-recent-row { gap: 8px; }
   .today-recent-title {
     display: -webkit-box;
