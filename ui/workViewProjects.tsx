@@ -17,6 +17,7 @@ import {
   BarRow, EmptyGuide, FilterEmpty, GapTile, LinkList, LinkRow, RecordRow, fmtDate,
   Constellation, type OrbitEdge, type OrbitNode, type OrbitRing,
 } from "./workViewShared"
+import { isMilestoneMarker } from "./planFormat"
 
 const DAY_MS = 86_400_000
 const OPENED_ACCENT = "var(--series-2)" // queued/new blue in upstream workPalette
@@ -488,14 +489,14 @@ function ProjectConstellation({ projects, idx, focusUid, onFocus, onOpen, onEdit
 }
 
 export function ProjectsView({ matches, rows, select, edit, idx }: WorkViewProps & { idx: ArchiveIndex }) {
-  const projects = useMemo(() => matches.filter(r => r.kind === "项目"), [matches])
-  const allProjects = useMemo(() => rows.filter(r => r.kind === "项目"), [rows])
+  const projects = useMemo(() => matches.filter(r => r.kind === "项目" && !isMilestoneMarker(r.body)), [matches])
+  const allProjects = useMemo(() => rows.filter(r => r.kind === "项目" && !isMilestoneMarker(r.body)), [rows])
   const projectVersions = useMemo(() => {
     const seen = new Set<string>()
     const list: SnapshotRecord[] = []
     for (const versions of idx.versionsByUid.values()) {
       for (const r of versions) {
-        if (r.kind === "项目" && !seen.has(r.key)) { seen.add(r.key); list.push(r) }
+        if (r.kind === "项目" && !isMilestoneMarker(r.body) && !seen.has(r.key)) { seen.add(r.key); list.push(r) }
       }
     }
     return list

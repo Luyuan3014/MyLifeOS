@@ -7,6 +7,7 @@
 // app/skills/skillsData.ts 与 app/hillclimb/hillclimbData.ts (tally, stateParts)。
 
 import type { AchievementView, EvidenceItem, SnapshotRecord } from "./bridge"
+import { MILESTONE_HEADER, PLAN_GOAL_HEADER, PLAN_PROJECT_HEADER, isMilestoneMarker, isPlanGoalMarker, isPlanProjectMarker, planDisplayTitle } from "./planFormat.ts"
 
 export const SERIES = [
   "var(--series-1)", "var(--series-2)", "var(--series-3)", "var(--series-4)",
@@ -49,11 +50,13 @@ export function isAchievementRecord(r: SnapshotRecord | undefined): boolean {
 export const ACTION_HEADER = "【MyLifeOS 今日行动 v1】"
 export const ACTION_STATUSES = ["进行中", "已完成"] as const
 export type ActionStatus = (typeof ACTION_STATUSES)[number]
+export const ALL_ACTION_STATUSES = ["进行中", "已完成", "已归档"] as const
+export type ActionBodyStatus = ActionStatus | "已归档"
 
 export interface ActionBody {
   focus: string
   next: string
-  status: ActionStatus
+  status: ActionBodyStatus
   review: string
 }
 
@@ -66,15 +69,16 @@ const ACTION_PREFIX = {
 
 const singleActionLine = (value: string) => (value || "").replace(/[\r\n]+/g, " ").trim()
 
-export function validateActionValues(values: { focus: string; next: string; status: string }): string {
+export function validateActionValues(values: { focus: string; next: string; status: string }, allowArchived = false): string {
   if (!singleActionLine(values.focus)) return "请填写今日重点。"
   if (!singleActionLine(values.next)) return "请填写下一步行动。"
-  if (!ACTION_STATUSES.includes(values.status as ActionStatus)) return "请选择明确的行动状态（进行中或已完成）。"
+  const allowed: readonly string[] = allowArchived ? ALL_ACTION_STATUSES : ACTION_STATUSES
+  if (!allowed.includes(values.status)) return allowArchived ? "请选择明确的行动状态（进行中、已完成或已归档）。" : "请选择明确的行动状态（进行中或已完成）。"
   return ""
 }
 
 export function formatActionBody(values: { focus: string; next: string; status: string; review: string }): string {
-  const invalid = validateActionValues(values)
+  const invalid = validateActionValues(values, true)
   if (invalid) throw new Error(invalid)
   return [
     ACTION_HEADER,
@@ -97,8 +101,8 @@ export function parseActionBody(body: string): ActionBody | null {
   const next = singleActionLine(lines[2].slice(ACTION_PREFIX.next.length))
   const status = lines[3].slice(ACTION_PREFIX.status.length).trim()
   const review = singleActionLine(lines[4].slice(ACTION_PREFIX.review.length))
-  if (!focus || !next || !ACTION_STATUSES.includes(status as ActionStatus)) return null
-  return { focus, next, status: status as ActionStatus, review }
+  if (!focus || !next || !ALL_ACTION_STATUSES.includes(status as ActionBodyStatus)) return null
+  return { focus, next, status: status as ActionBodyStatus, review }
 }
 
 export function isActionRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): boolean {
@@ -187,6 +191,8 @@ export function firstLine(body: string, max = 96): string {
 export function recordTitle(r: SnapshotRecord, achievements?: AchievementView[]): string {
   const action = actionTitle(r)
   if (action) return action
+  const planTitle = planDisplayTitle(r)
+  if (planTitle) return planTitle
   if (isAchievementRecord(r)) {
     const found = achievements?.find(a => a.key === r.key)
     const draft = (found?.draft || found?.action || "").trim()
@@ -604,7 +610,7 @@ export interface RecentRecordItem {
 export function isStructuredContinuationRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): boolean {
   if (!r) return false
   const body = (r.body || "").replace(/\r\n?/g, "\n")
-  const structuredHeader = [ACHIEVEMENT_HEADER, JOB_JD_HEADER, RESUME_HEADER]
+  const structuredHeader = [ACHIEVEMENT_HEADER, JOB_JD_HEADER, RESUME_HEADER, PLAN_GOAL_HEADER, PLAN_PROJECT_HEADER, MILESTONE_HEADER]
     .some(header => body === header || body.startsWith(header + "\n"))
   return isActionRecord(r) || structuredHeader
 }
@@ -669,6 +675,7 @@ export function buildActionItems(
     if (r.kind !== "项目" || isAchievementRecord(r)) continue
     const action = parseActionBody(r.body)
     if (!action) continue
+    if (action.status !== "进行中" && action.status !== "已完成") continue
     const ms = Date.parse(r.created)
     items.push({
       key: r.key,
@@ -708,7 +715,7 @@ export interface ProgressItem {
   record: SnapshotRecord
 }
 
-/** 近 N 天内保存过新版本的项目与求职记录；排除行动记录，按保存日期（本地日）筛选。 */
+/** 近 N 天内保存过新版本的项目与求职记录；排除行动、规划项目与里程碑，按保存日期（本地日）筛选。 */
 export function buildRecentProgress(
   rows: SnapshotRecord[],
   now: Date,
@@ -718,6 +725,7 @@ export function buildRecentProgress(
   const out: ProgressItem[] = []
   for (const r of rows || []) {
     if (!r || (r.kind !== "项目" && r.kind !== "求职") || isActionRecord(r)) continue
+    if (r.kind === "项目" && (isPlanProjectMarker(r.body) || isMilestoneMarker(r.body))) continue
     const ms = Date.parse(r.created)
     if (!Number.isFinite(ms)) continue
     const dayKey = localDayKey(new Date(ms))
@@ -756,7 +764,7 @@ export interface StaleReminder {
   record: SnapshotRecord
 }
 
-/** 按本地保存日期提示长期未更新的目标与进行中行动；只给可解释提醒，不把保存时间当业务结论。 */
+/** 按本地保存日期提示长期未更新的普通目标与进行中行动；结构化规划目标在规划页管理，不进入本提醒。 */
 export function buildStaleReminders(
   rows: SnapshotRecord[],
   now: Date,
@@ -772,6 +780,7 @@ export function buildStaleReminders(
     const age = localDayDiff(savedDay, todayKey)
     if (!Number.isFinite(age)) continue
     if (r.kind === "目标") {
+      if (isPlanGoalMarker(r.body)) continue
       if (age < goalDays) continue
       out.push({
         id: `goal-${r.key}`,

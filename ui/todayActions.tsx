@@ -372,7 +372,7 @@ export function StaleRemindersSection({ rows, now, select }: {
         ))}
       </ul>
       <p className="m-0 text-[11px] text-pewter leading-snug">
-        口径：按最近保存的本地日期，目标满 {STALE_GOAL_DAYS} 天、进行中行动/承诺满 {STALE_ACTION_DAYS} 天未保存新版本时提醒；仅提示补记进展，不代表实际进度、完成或停滞。
+        口径：按最近保存的本地日期，普通目标满 {STALE_GOAL_DAYS} 天、进行中行动/承诺满 {STALE_ACTION_DAYS} 天未保存新版本时提醒；规划目标在「规划」页管理，仅提示补记进展。
       </p>
     </Section>
   )

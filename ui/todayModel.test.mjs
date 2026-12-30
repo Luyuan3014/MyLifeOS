@@ -502,3 +502,28 @@ test("最近记录续做：排除简历草稿、岗位 JD 与成果结构化条�
     assert.ok(!serialized.includes(forbidden), `续做条目不应包含 ${forbidden}`)
   }
 })
+
+test("今日行动「已归档」兼容：严格识别但不在今日列表，普通目标与规划目标提醒口径分离", () => {
+  const body = formatActionBody({ focus: "归档行动", next: "下一步", status: "已归档", review: "已转规划管理" })
+  const p = parseActionBody(body)
+  assert.equal(p.status, "已归档")
+  assert.equal(isActionRecord(rec({ kind: "项目", body })), true)
+  assert.equal(validateActionValues({ focus: "a", next: "b", status: "已归档" }), "请选择明确的行动状态（进行中或已完成）。")
+  assert.equal(validateActionValues({ focus: "a", next: "b", status: "已归档" }, true), "")
+  const r = rec({ key: "aa.1", uid: "aa", kind: "项目", body, created: "2026-11-01T10:00:00+08:00" })
+  const items = buildActionItems([r])
+  assert.equal(items.active.length, 0)
+  assert.equal(items.done.length, 0)
+  assert.equal(buildRecentRecords([r]).length, 0)
+  assert.equal(buildStaleReminders([r], new Date(2026, 11, 30, 10, 0)).length, 0)
+
+  const planGoal = rec({
+    uid: "bb", key: "bb.1", kind: "目标", created: "2026-11-01T10:00:00+08:00",
+    body: "【MyLifeOS 规划目标 v1】\n- 标题：规划目标甲\n- 状态：进行中\n- 进度：0\n- 说明：\n- 结果：",
+  })
+  const plainGoal = rec({ uid: "cc", key: "cc.1", kind: "目标", created: "2026-11-01T10:00:00+08:00", body: "普通目标：读书" })
+  assert.equal(isStructuredContinuationRecord(planGoal), true)
+  assert.equal(isStructuredContinuationRecord(plainGoal), false)
+  const reminders = buildStaleReminders([planGoal, plainGoal], new Date(2026, 11, 30, 10, 0))
+  assert.deepEqual(reminders.map(x => x.key), ["cc.1"])
+})

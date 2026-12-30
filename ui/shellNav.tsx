@@ -5,6 +5,7 @@ import type {SnapshotRecord} from "./bridge"
 import {actionTitle} from "./todayModel"
 import {structuredJobTitle} from "./jobMatchModel"
 import {structuredResumeTitle} from "./resumeModel"
+import {isMilestoneMarker, planDisplayTitle, planKindLabel, planSearchBody} from "./planFormat"
 
 export type KindMeta = {icon: LucideIcon; color: string; description: string; keywords: string[]}
 export const KIND_META: Record<string, KindMeta> = {
@@ -59,7 +60,7 @@ export const isWorkTab = (tab: string) => WORK_FILTERS.includes(tab)
 export const isLibraryTab = (tab: string) => isArchiveTab(tab) || isWorkTab(tab)
 export const tabTitle = (tab: string) => SHELL_ITEMS.find(i => i.id === tab)?.title ?? tab
 
-export const headingOf = (r: Pick<SnapshotRecord, "kind" | "body">) => actionTitle(r) ?? structuredJobTitle(r) ?? structuredResumeTitle(r) ?? (r.body.trim().split(/\r?\n/)[0] || "（正文为空）")
+export const headingOf = (r: Pick<SnapshotRecord, "kind" | "body">) => actionTitle(r) ?? planDisplayTitle(r) ?? structuredJobTitle(r) ?? structuredResumeTitle(r) ?? (r.body.trim().split(/\r?\n/)[0] || "（正文为空）")
 export const statusOf = (r: Pick<SnapshotRecord, "state" | "review">) => r.review ? "待复核" : r.state
 export const kindColor = (kind: string) => KIND_META[kind]?.color ?? "var(--series-2)"
 export const kindInk = (kind: string) => `color-mix(in srgb, ${kindColor(kind)} 40%, var(--halo))`
@@ -68,13 +69,21 @@ export const kindIcon = (kind: string): LucideIcon => KIND_META[kind]?.icon ?? B
 export function matchesQuery(r: SnapshotRecord, query: string): boolean {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (!terms.length) return true
-  const text = [r.key, r.kind, r.when, r.created, r.body, statusOf(r)].join("\n").toLowerCase()
+  const semBody = planSearchBody(r)
+  const text = [r.key, r.kind, r.when, r.created, semBody ?? r.body, statusOf(r)].join("\n").toLowerCase()
   return terms.every(term => text.includes(term))
+}
+
+/** 「项目」分类列表/计数排除里程碑（里程碑归入规划页，不当普通项目计）；「全部」仍包含所有类型。 */
+export function isInLibraryFilter(r: Pick<SnapshotRecord, "kind" | "body">, filter: string): boolean {
+  if (filter === "全部") return true
+  if (filter === "项目") return r.kind === "项目" && !isMilestoneMarker(r.body)
+  return r.kind === filter
 }
 
 /** Latest records in the active Chinese tab after the local search box filter. */
 export function searchLatest(rows: readonly SnapshotRecord[], filter: string, query: string): SnapshotRecord[] {
-  return rows.filter(r => (filter === "全部" || r.kind === filter) && matchesQuery(r, query))
+  return rows.filter(r => isInLibraryFilter(r, filter) && matchesQuery(r, query))
 }
 
 /** Every stored version of one record uid, newest version number first and deduplicated by key. */
@@ -124,12 +133,15 @@ export function recordMatchScore(r: SnapshotRecord, rawQuery: string): number {
   if (key === q) return 160
   if (key.startsWith(q)) return 135
   const head = headingOf(r)
+  const kindKw = planKindLabel(r)
+  const extraKw = kindKw ? [kindKw, "规划"] : []
   let score = Math.max(
     fuzzyScore(q, r.key) * 1.15,
-    fuzzyScore(q, head, [r.kind, r.when]),
+    fuzzyScore(q, head, [r.kind, r.when, ...extraKw]),
     fuzzyScore(q, r.when) * 0.9,
   )
-  if (r.body.toLowerCase().includes(q)) score = Math.max(score, q.length >= 2 ? 78 : 45)
+  const semBody = planSearchBody(r)
+  if ((semBody ?? r.body).toLowerCase().includes(q)) score = Math.max(score, q.length >= 2 ? 78 : 45)
   else if (matchesQuery(r, q)) score = Math.max(score, 62)
   return score
 }
