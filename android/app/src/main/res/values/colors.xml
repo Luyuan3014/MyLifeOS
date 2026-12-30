@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lifeos_bg">#10151D</color>
+    <color name="lifeos_surface">#18202B</color>
+    <color name="lifeos_surface_alt">#1E2836</color>
+    <color name="lifeos_border">#2B394B</color>
+    <color name="lifeos_accent">#64E0BC</color>
+    <color name="lifeos_accent_dark">#10382E</color>
+    <color name="lifeos_text">#F2F5F8</color>
+    <color name="lifeos_text_dim">#A9B6C7</color>
+    <color name="lifeos_warn">#FFC75A</color>
+    <color name="lifeos_danger">#FF8B9A</color>
+</resources>

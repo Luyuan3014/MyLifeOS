@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MyLifeOS" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/lifeos_bg</item>
+        <item name="android:colorPrimary">@color/lifeos_bg</item>
+        <item name="android:colorPrimaryDark">@color/lifeos_bg</item>
+        <item name="android:colorAccent">@color/lifeos_accent</item>
+        <item name="android:textColorPrimary">@color/lifeos_text</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+    <style name="Theme.MyLifeOS.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/lifeos_accent</item>
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:textColorPrimary">@color/lifeos_text</item>
+        <item name="android:textColorSecondary">@color/lifeos_text_dim</item>
+    </style>
+</resources>
