@@ -182,14 +182,14 @@ export const addResumeItem = (draft: ResumeDraftInput, item?: Partial<ResumeDraf
 export const removeResumeItem = (draft: ResumeDraftInput, index: number) =>
   ({ ...draft, items: draft.items.filter((_, i) => i !== index) })
 
-/** 从岗位匹配结果生成定制草稿初稿：只取已核对成果的本人填写草稿，绝不从原文或要求文字编造成果；条目默认待本人核对。 */
+/** 从岗位匹配结果生成定制草稿初稿：仅在该项要求为「已支持」时取已核对成果的本人填写草稿；待核实/缺少证据正文留空但保留精确版本链接，绝不从原文或要求文字编造成果；条目默认待本人核对。 */
 export function buildResumeSeedFromMatch(jdKey: string, jdDraft: JobJdDraft, matches: RequirementMatch[], all: Record<string, SnapshotRecord>): ResumeDraftInput {
   const isAllowedLinkKey = (k: string) => {
     const r = all[k]
     return !!r && (r.kind === "经历" || (r.kind === "项目" && isAchievementBodyText(r.body)))
   }
   const items: ResumeDraftItemInput[] = matches.map(m => {
-    const linkedAch = m.linkedEvidence.find(e => e.usable && e.achievement)?.achievement
+    const linkedAch = m.status === "已支持" ? m.linkedEvidence.find(e => e.usable && e.achievement)?.achievement : undefined
     const baseKeys = m.keys.filter(isAllowedLinkKey)
     if (linkedAch) {
       const srcExp = linkedAch.links.filter(k => all[k]?.kind === "经历")

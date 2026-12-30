@@ -201,7 +201,7 @@ export function ResumeWorkbenchDialog({ seed, book, rows, all, select, save, onP
               </select>
               <button type="button" className="action !py-1 !px-2.5" disabled={!targetJds.length || busy !== ""} onClick={reseedFromTarget}>按岗位匹配生成初稿</button>
             </div>
-            <p className="m-0 text-pewter leading-relaxed">初稿只预填「已核对」成果的本人行动与结果并保留其经历链接；其余要求留空待本人填写，不会把岗位要求当成既有成果。</p>
+            <p className="m-0 text-pewter leading-relaxed">初稿仅在要求为「已支持」（关联均为当前有效依据且本人已确认）时预填成果的本人行动与结果；待核实要求保留链接但正文留空，不会把岗位要求当成既有成果。</p>
           </div>
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">

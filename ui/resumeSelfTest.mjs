@@ -324,3 +324,30 @@ test("普通求职正文提取排除简历草稿与岗位 JD，私人备注不�
   assert.equal(isPlainJobRecord(jdRec), false)
   assert.equal(isPlainJobRecord(resumeRec), false, "简历草稿不作为普通求职记录提取正文")
 })
+test("初稿预填回归：待核实（未确认或有失效链接）不预填正文但保留链接，已支持才预填", () => {
+  const f = fixture()
+  const ctx = { rows: f.rows, all: f.all, achievements: f.achievements }
+  const jdD = { title: "流程专员", requirements: ["编写交付检查清单"], checks: [] }
+
+  // 情形 1：关联了可用已核对成果，但本人未确认匹配 -> status=待核实 -> 正文留空
+  const unconfirmedM = matchJobRequirements({ ...jdD, checks: [{ reqIndex: 1, reviewed: false, keys: [f.ach.key] }] }, ctx)
+  assert.equal(unconfirmedM[0].status, "待核实")
+  const s1 = buildResumeSeedFromMatch("eeeeeeeeeeeeeeee.3", jdD, unconfirmedM, f.all)
+  assert.equal(s1.items[0].text, "", "未确认匹配的要求即使有可用成果也不预填正文")
+  assert.ok(s1.items[0].links.includes(f.ach.key), "待核实的关联链接保留供核对")
+  assert.equal(s1.items[0].confirmed, false)
+
+  // 情形 2：本人已确认匹配，但同时关联了旧版（失效待复核）依据 exp1 -> status=待核实 -> 正文留空、两类链接都保留
+  const mixedM = matchJobRequirements({ ...jdD, checks: [{ reqIndex: 1, reviewed: true, keys: [f.ach.key, f.exp1.key] }] }, ctx)
+  assert.equal(mixedM[0].status, "待核实")
+  assert.ok(mixedM[0].linkedEvidence.some(e => e.usable && e.key === f.ach.key), "确认混合场景确实含可用成果（旧逻辑会因此误预填）")
+  const s2 = buildResumeSeedFromMatch("eeeeeeeeeeeeeeee.3", jdD, mixedM, f.all)
+  assert.equal(s2.items[0].text, "", "同时存在失效依据时不预填正文")
+  assert.ok(s2.items[0].links.includes(f.ach.key) && s2.items[0].links.includes(f.exp1.key), "有效成果链接与旧版链接均保留")
+
+  // 对照：已支持时正常预填已核对成果的本人填写文本
+  const okM = matchJobRequirements({ ...jdD, checks: [{ reqIndex: 1, reviewed: true, keys: [f.ach.key] }] }, ctx)
+  assert.equal(okM[0].status, "已支持")
+  const s3 = buildResumeSeedFromMatch("eeeeeeeeeeeeeeee.3", jdD, okM, f.all)
+  assert.equal(s3.items[0].text, f.ach.draft)
+})
