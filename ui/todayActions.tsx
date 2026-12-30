@@ -5,6 +5,7 @@ import { Bell, Check, CheckCircle2, Circle, Crosshair, Link2, Play, SquarePen, T
 import { Dot, Section, SectionHead, tint } from "./pulse/marks"
 import type { AchievementView, SaveValues, SnapshotRecord } from "./bridge"
 import { Expander } from "./todayCharts"
+import { mergeSelectedLinksPreserveOrder } from "./planModel"
 import {
   ACTION_STATUSES, RECENT_PROGRESS_DAYS, STALE_ACTION_DAYS, STALE_GOAL_DAYS, buildRecentProgress, buildStaleReminders,
   formatActionBody, kindColor, latestKeyMap, localDayDiff, recordTitle, validateActionValues,
@@ -110,7 +111,7 @@ export function ActionDialog({ seed, rows, all, achievements, save, onCancel, on
     const invalid = validateActionValues(values)
     if (invalid) { setError(invalid); return }
     const form = new FormData(e.currentTarget)
-    const links = form.getAll("refs").map(String)
+    const links = mergeSelectedLinksPreserveOrder(seed.links, form.getAll("refs").map(String))
     pending.current = true
     setBusy(true)
     setError("")
@@ -372,7 +373,7 @@ export function StaleRemindersSection({ rows, now, select }: {
         ))}
       </ul>
       <p className="m-0 text-[11px] text-pewter leading-snug">
-        口径：按最近保存的本地日期，目标满 {STALE_GOAL_DAYS} 天、进行中行动/承诺满 {STALE_ACTION_DAYS} 天未保存新版本时提醒；仅提示补记进展，不代表实际进度、完成或停滞。
+        口径：按最近保存的本地日期，普通目标满 {STALE_GOAL_DAYS} 天、进行中行动/承诺满 {STALE_ACTION_DAYS} 天未保存新版本时提醒；规划目标在「规划」页管理，仅提示补记进展。
       </p>
     </Section>
   )

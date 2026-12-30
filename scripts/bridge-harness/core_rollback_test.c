@@ -448,6 +448,179 @@ static int resume_bridge_flow(handle_request_fn fn, const wchar_t *base, const w
     for (int i = 0; i < 10; i++) if (!sub[i]) return 0;
     return 1;
 }
+static int range_has_c(const char *start, const char *end, const char *needle) {
+    size_t n = strlen(needle);
+    if (n == 0u || end < start || (size_t)(end - start) < n) return 0;
+    for (const char *p = start; p + n <= end; p++) {
+        if (memcmp(p, needle, n) == 0) return 1;
+    }
+    return 0;
+}
+
+static int item_slice_has(const char *json, const char *item_id, const char *needle) {
+    if (!json) return 0;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"item_id\":\"%s\"", item_id);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    const char *next = strstr(p + strlen(pat), "\"item_id\":\"");
+    const char *end = next ? next : (json + strlen(json));
+    return range_has_c(p, end, needle);
+}
+
+static int file_absent_leaf(const wchar_t *dir, const wchar_t *leaf) {
+    wchar_t full[2400];
+    _snwprintf(full, 2400, L"%ls\\%ls", dir, leaf);
+    return file_absent_w(full);
+}
+
+static long read_leaf_bytes(const wchar_t *dir, const wchar_t *leaf, char *buf, size_t cap) {
+    wchar_t full[2400];
+    _snwprintf(full, 2400, L"%ls\\%ls", dir, leaf);
+    return read_file_bytes(full, buf, cap);
+}
+
+static size_t count_substr_c(const char *s, const char *needle) {
+    if (!s) return 0u;
+    size_t n = strlen(needle), cnt = 0u;
+    const char *p = s;
+    while ((p = strstr(p, needle)) != NULL) { cnt++; p += n; }
+    return cnt;
+}
+
+static int plan_item_json(const char *item_id, const char *uid, const char *kind, const char *when, const char *body, const char *links_json, char *out, size_t cap) {
+    char ebody[16384], ekind[128], ewhen[512];
+    if (!json_escape(body, ebody, sizeof(ebody)) || !json_escape(kind, ekind, sizeof(ekind)) || !json_escape(when, ewhen, sizeof(ewhen))) return 0;
+    int n = snprintf(out, cap, "{\"item_id\":\"%s\",\"uid\":\"%s\",\"kind\":\"%s\",\"when\":\"%s\",\"state\":\"\",\"body\":\"%s\",\"links\":%s}",
+        item_id, uid, ekind, ewhen, ebody, links_json);
+    return n > 0 && (size_t)n < cap;
+}
+
+static int send_plan_batch_c(handle_request_fn fn, const char *id, const char *batch_id, int confirmed, const char *items_inner, const char *app_utf8, uint64_t *state) {
+    char params[65536];
+    int n = snprintf(params, sizeof(params), "{\"batch_id\":\"%s\",\"confirmed\":%s,\"items\":[%s]}", batch_id, confirmed ? "true" : "false", items_inner);
+    if (n <= 0 || (size_t)n >= sizeof(params)) return -1;
+    return call_method_json(fn, id, "plan_save", params, app_utf8, state);
+}
+
+static int plan_bridge_flow(handle_request_fn fn, const wchar_t *base, uint64_t *outer_state, const char *app_utf8, int *sub) {
+    call_method_json(fn, "pl-outer-b0", "refresh", "{}", app_utf8, outer_state);
+    const char *bdata0 = g_last ? strstr(g_last, "\"data\":") : NULL;
+    size_t b0_len = bdata0 ? strlen(bdata0) : 0u;
+    char *outer_snap0 = (char *)malloc(b0_len + 1u);
+    if (outer_snap0 && b0_len > 0u) { memcpy(outer_snap0, bdata0, b0_len + 1u); }
+    wchar_t dir_p[2048];
+    _snwprintf(dir_p, 2048, L"%ls\\dataPlan", base);
+    CreateDirectoryW(dir_p, NULL);
+    char dir_p_utf8[2048];
+    wide_to_utf8(dir_p, dir_p_utf8, sizeof(dir_p_utf8));
+
+    uint64_t sp = 0;
+    g_choose_path[0] = '\0';
+    strncpy(g_choose_path, dir_p_utf8, sizeof(g_choose_path) - 1u);
+    g_respond_rc = 0;
+
+    const char *g_body = "【MyLifeOS 规划目标 v1】\n- 标题：桥测试规划目标\n- 状态：进行中\n- 进度：0\n- 说明：虚构背景\n- 结果：";
+    const char *p_body = "【MyLifeOS 规划项目 v1】\n- 标题：桥测试规划项目\n- 状态：进行中\n- 进度：0\n- 上级：1111111111111111.1\n- 说明：\n- 结果：";
+    const char *m_body = "【MyLifeOS 里程碑 v1】\n- 标题：桥测试里程碑\n- 状态：进行中\n- 进度：0\n- 达成条件：完成并核对记录\n- 结果：\n- 上级：2222222222222222.1";
+    const char *a_body = "【MyLifeOS 今日行动 v1】\n- 重点：桥测试行动\n- 下一步：先写一行\n- 状态：进行中\n- 回看：";
+    const char *bad_m_body = "【MyLifeOS 里程碑 v1】\n- 标题：坏里程碑\n- 状态：进行中\n- 进度：0\n- 达成条件：\n- 结果：\n- 上级：2222222222222222.1";
+
+    char ig[2048], ip[2048], im[2048], ia[2048], ibad[2048], i5[2048], i6bad[2048], i6fix[2048], i7[2048], tmp[16384], all4[12000];
+    plan_item_json("g", "1111111111111111", "目标", "2027 春", g_body, "[]", ig, sizeof(ig));
+    plan_item_json("p", "2222222222222222", "项目", "", p_body, "[\"1111111111111111.1\"]", ip, sizeof(ip));
+    plan_item_json("m", "3333333333333333", "项目", "", m_body, "[\"2222222222222222.1\"]", im, sizeof(im));
+    plan_item_json("a", "4444444444444444", "项目", "2027-03-05", a_body, "[\"3333333333333333.1\"]", ia, sizeof(ia));
+    plan_item_json("badm", "5555555555555555", "项目", "", bad_m_body, "[]", ibad, sizeof(ibad));
+    snprintf(all4, sizeof(all4), "%s,%s,%s,%s", ig, ip, im, ia);
+
+    int ok_choose = (call_method_json(fn, "pl-c0", "choose", "{}", app_utf8, &sp) == 0 && g_last && strstr(g_last, "\"ok\":true") && count_record_files(dir_p) == 0);
+    sub[0] = ok_choose ? 1 : 0;
+
+    send_plan_batch_c(fn, "pl-unconf", "b-unconf", 0, ig, app_utf8, &sp);
+    int unconf_ok = (g_last && strstr(g_last, "\"ok\":false") && strstr(g_last, "未确认") && count_record_files(dir_p) == 0);
+    snprintf(tmp, sizeof(tmp), "%s,%s", ig, ibad);
+    send_plan_batch_c(fn, "pl-badpre", "b-badpre", 1, tmp, app_utf8, &sp);
+    int badpre_ok = (g_last && strstr(g_last, "\"ok\":false") && count_record_files(dir_p) == 0);
+    sub[1] = (unconf_ok && badpre_ok) ? 1 : 0;
+
+    send_plan_batch_c(fn, "pl-valid1", "b-valid1", 1, all4, app_utf8, &sp);
+    int valid_ok = (g_last && strstr(g_last, "\"ok\":true")
+        && item_slice_has(g_last, "g", "\"ok\":true") && item_slice_has(g_last, "g", "\"key\":\"1111111111111111.1\"")
+        && item_slice_has(g_last, "p", "\"ok\":true") && item_slice_has(g_last, "p", "\"key\":\"2222222222222222.1\"")
+        && item_slice_has(g_last, "m", "\"ok\":true") && item_slice_has(g_last, "m", "\"key\":\"3333333333333333.1\"")
+        && item_slice_has(g_last, "a", "\"ok\":true") && item_slice_has(g_last, "a", "\"key\":\"4444444444444444.1\"")
+        && count_record_files(dir_p) == 4);
+    sub[2] = valid_ok ? 1 : 0;
+
+    char file_p[8192], file_a[8192];
+    long np = read_leaf_bytes(dir_p, L"2222222222222222.1.md", file_p, sizeof(file_p));
+    long na = read_leaf_bytes(dir_p, L"4444444444444444.1.md", file_a, sizeof(file_a));
+    sub[3] = (np > 0 && na > 0 && strstr(file_p, "- 上级：1111111111111111.1") && strstr(file_p, "[1111111111111111.1](1111111111111111.1.md)")
+        && strstr(file_a, "3333333333333333.1") && strstr(file_a, "- 重点：桥测试行动")) ? 1 : 0;
+
+    plan_item_json("gB", "55555555555555aa", "目标", "", g_body, "[]", i5, sizeof(i5));
+    plan_item_json("mB", "66666666666666bb", "项目", "", m_body, "[\"2222222222222222.1\",\"dddddddddddddddd.1\"]", i6bad, sizeof(i6bad));
+    plan_item_json("aB", "77777777777777cc", "项目", "", a_body, "[\"66666666666666bb.1\"]", i7, sizeof(i7));
+    snprintf(tmp, sizeof(tmp), "%s,%s,%s", i5, i6bad, i7);
+    send_plan_batch_c(fn, "pl-partial", "b-partial", 1, tmp, app_utf8, &sp);
+    int partial_ok = (g_last && strstr(g_last, "\"ok\":true")
+        && item_slice_has(g_last, "gB", "\"ok\":true") && item_slice_has(g_last, "gB", "\"key\":\"55555555555555aa.1\"")
+        && item_slice_has(g_last, "mB", "\"ok\":false") && item_slice_has(g_last, "aB", "\"ok\":false")
+        && count_record_files(dir_p) == 5
+        && file_absent_leaf(dir_p, L"66666666666666bb.1.md") && file_absent_leaf(dir_p, L"77777777777777cc.1.md"));
+    sub[4] = partial_ok ? 1 : 0;
+
+    char gB_before[8192], gB_after[8192];
+    long nBefore5 = read_leaf_bytes(dir_p, L"55555555555555aa.1.md", gB_before, sizeof(gB_before));
+    plan_item_json("mB", "66666666666666bb", "项目", "", m_body, "[\"2222222222222222.1\"]", i6fix, sizeof(i6fix));
+    snprintf(tmp, sizeof(tmp), "%s,%s,%s", i5, i6fix, i7);
+    send_plan_batch_c(fn, "pl-retry1", "b-partial", 1, tmp, app_utf8, &sp);
+    int retry1_ok = (g_last && strstr(g_last, "\"ok\":true")
+        && item_slice_has(g_last, "gB", "\"reused\":true")
+        && item_slice_has(g_last, "mB", "\"ok\":true") && item_slice_has(g_last, "mB", "\"reused\":false") && item_slice_has(g_last, "mB", "\"key\":\"66666666666666bb.1\"")
+        && item_slice_has(g_last, "aB", "\"ok\":true") && item_slice_has(g_last, "aB", "\"key\":\"77777777777777cc.1\"")
+        && count_record_files(dir_p) == 7);
+    long nAfter5 = read_leaf_bytes(dir_p, L"55555555555555aa.1.md", gB_after, sizeof(gB_after));
+    int gB_unchanged = (nBefore5 > 0 && nBefore5 == nAfter5 && memcmp(gB_before, gB_after, (size_t)nBefore5) == 0);
+    sub[5] = (retry1_ok && gB_unchanged) ? 1 : 0;
+
+    send_plan_batch_c(fn, "pl-retry2", "b-partial", 1, tmp, app_utf8, &sp);
+    int again_ok = (g_last && item_slice_has(g_last, "gB", "\"reused\":true") && item_slice_has(g_last, "mB", "\"reused\":true") && item_slice_has(g_last, "aB", "\"reused\":true")
+        && count_record_files(dir_p) == 7 && file_absent_leaf(dir_p, L"55555555555555aa.2.md")
+        && file_absent_leaf(dir_p, L"66666666666666bb.2.md") && file_absent_leaf(dir_p, L"77777777777777cc.2.md")
+        && file_absent_leaf(dir_p, L"1111111111111111.2.md"));
+    sub[6] = again_ok ? 1 : 0;
+
+    call_method_json(fn, "pl-refresh1", "refresh", "{}", app_utf8, &sp);
+    int refresh_ok = (g_last && strstr(g_last, "\"ok\":true") && count_record_files(dir_p) == 7);
+    call_method_json(fn, "pl-refresh-bad", "refresh", "{\"extra\":1}", app_utf8, &sp);
+    refresh_ok = refresh_ok && (g_last && strstr(g_last, "\"ok\":false"));
+    uint64_t extState = 0;
+    call_method_json(fn, "pl-ext-choose", "choose", "{}", app_utf8, &extState);
+    send_save_custom(fn, "pl-ext-save", "经历", "外部新写入规划测试经历", "[]", NULL, app_utf8, &extState);
+    call_method_json(fn, "pl-refresh2", "refresh", "{}", app_utf8, &sp);
+    refresh_ok = refresh_ok && (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "外部新写入规划测试经历") && count_record_files(dir_p) == 8);
+    sub[7] = refresh_ok ? 1 : 0;
+
+    uint64_t freshState = 0;
+    g_choose_path[0] = '\0';
+    strncpy(g_choose_path, dir_p_utf8, sizeof(g_choose_path) - 1u);
+    call_method_json(fn, "pl-fresh-choose", "choose", "{}", app_utf8, &freshState);
+    sub[8] = (g_last && strstr(g_last, "\"ok\":true") && count_substr_c(g_last, "\"uid\":\"") == 8u
+        && strstr(g_last, "达成条件：完成并核对记录") && strstr(g_last, "1111111111111111.1")) ? 1 : 0;
+
+    int outer_state_valid = (outer_snap0 && b0_len > 0u) ? 1 : 0;
+    call_method_json(fn, "pl-outer-refresh", "refresh", "{}", app_utf8, outer_state);
+    const char *bdata1 = g_last ? strstr(g_last, "\"data\":") : NULL;
+    int outer_same = (outer_state_valid && g_last && strstr(g_last, "\"ok\":true") && bdata1 && strcmp(bdata1, outer_snap0) == 0) ? 1 : 0;
+    free(outer_snap0);
+    sub[9] = (outer_same && count_record_files(dir_p) == 8) ? 1 : 0;
+
+    for (int i = 0; i < 10; i++) if (!sub[i]) return 0;
+    return 1;
+}
+
 int main(void) {
     wchar_t exe[2048];
     if (!GetModuleFileNameW(NULL, exe, 2048)) return 2;
@@ -529,8 +702,11 @@ int main(void) {
     int rs_sub[10] = {0};
     int rs_flow_ok = resume_bridge_flow(handle, base, app_dir, app_utf8, &state, rs_sub);
 
-    int passed = choose_a && choose_b_failed && save_stayed_a && big_save_ok && big_choose_ok && ach_flow_ok && ach_file_delta == 0 && rs_flow_ok;
-    printf("{\"passed\":%s,\"checks\":{\"chooseA\":%s,\"chooseBResponseDelivered\":%s,\"saveStayedInA\":%s,\"bigSaveResponse\":%s,\"bigChooseResponse\":%s,\"achChoose\":%s,\"achPrivateSaved\":%s,\"achSourceSaved\":%s,\"achDraftSaved\":%s,\"achRevisedSource\":%s,\"achStaleReview\":%s,\"achBadRejected\":%s,\"achManualReconfirmed\":%s,\"achRejectWroteNothing\":%s},\"rs\":{\"rsChoose\":%s,\"rsSourcesSaved\":%s,\"rsDraftSaved\":%s,\"rsPreview\":%s,\"rsPrivacyIsolated\":%s,\"rsUnconfirmedRejected\":%s,\"rsStalePreviewRejected\":%s,\"rsCancelClean\":%s,\"rsExportExactBytes\":%s,\"rsNoOverwriteAndIsolation\":%s},\"bigSaveResponseBytes\":%zu,\"bigChooseResponseBytes\":%zu,\"recordsA\":%d,\"recordsB\":%d}\n",
+    int pl_sub[10] = {0};
+    int pl_flow_ok = plan_bridge_flow(handle, base, &state, app_utf8, pl_sub);
+
+    int passed = choose_a && choose_b_failed && save_stayed_a && big_save_ok && big_choose_ok && ach_flow_ok && ach_file_delta == 0 && rs_flow_ok && pl_flow_ok;
+    printf("{\"passed\":%s,\"checks\":{\"chooseA\":%s,\"chooseBResponseDelivered\":%s,\"saveStayedInA\":%s,\"bigSaveResponse\":%s,\"bigChooseResponse\":%s,\"achChoose\":%s,\"achPrivateSaved\":%s,\"achSourceSaved\":%s,\"achDraftSaved\":%s,\"achRevisedSource\":%s,\"achStaleReview\":%s,\"achBadRejected\":%s,\"achManualReconfirmed\":%s,\"achRejectWroteNothing\":%s},\"rs\":{\"rsChoose\":%s,\"rsSourcesSaved\":%s,\"rsDraftSaved\":%s,\"rsPreview\":%s,\"rsPrivacyIsolated\":%s,\"rsUnconfirmedRejected\":%s,\"rsStalePreviewRejected\":%s,\"rsCancelClean\":%s,\"rsExportExactBytes\":%s,\"rsNoOverwriteAndIsolation\":%s},\"plan\":{\"plChoose\":%s,\"plCancelAndPreflightZeroWrite\":%s,\"plBatchExactKeys\":%s,\"plDiskLinksExact\":%s,\"plPartialFailureSkipsDeps\":%s,\"plRetryNoDuplicate\":%s,\"plUncertainRetryAllReused\":%s,\"plRefreshReadOnly\":%s,\"plReopenFreshSession\":%s,\"plOuterSessionIsolated\":%s},\"bigSaveResponseBytes\":%zu,\"bigChooseResponseBytes\":%zu,\"recordsA\":%d,\"recordsB\":%d}\n",
         passed ? "true" : "false",
         choose_a ? "true" : "false",
         choose_b_failed ? "true" : "false",
@@ -549,6 +725,9 @@ int main(void) {
         rs_sub[0] ? "true" : "false", rs_sub[1] ? "true" : "false", rs_sub[2] ? "true" : "false", rs_sub[3] ? "true" : "false",
         rs_sub[4] ? "true" : "false", rs_sub[5] ? "true" : "false", rs_sub[6] ? "true" : "false", rs_sub[7] ? "true" : "false",
         rs_sub[8] ? "true" : "false", rs_sub[9] ? "true" : "false",
+        pl_sub[0] ? "true" : "false", pl_sub[1] ? "true" : "false", pl_sub[2] ? "true" : "false", pl_sub[3] ? "true" : "false",
+        pl_sub[4] ? "true" : "false", pl_sub[5] ? "true" : "false", pl_sub[6] ? "true" : "false", pl_sub[7] ? "true" : "false",
+        pl_sub[8] ? "true" : "false", pl_sub[9] ? "true" : "false",
         big_save_response, big_choose_response, count_record_files(dir_a), count_record_files(dir_b));
     free(g_last);
     return passed ? 0 : 1;

@@ -16,6 +16,7 @@ import {
   Constellation, EmptyGuide, FilterEmpty, LinkList, MiniRing, RecordRow,
   fmtTime, type OrbitEdge, type OrbitNode, type OrbitRing,
 } from "./workViewShared"
+import { isMilestoneMarker } from "./planFormat"
 
 const GOAL_ACCENT = KIND_COLORS["目标"]
 const CENTER_ID = "__goal_center__"
@@ -455,7 +456,7 @@ const MODE_TABS: Array<{ key: "graph" | "tree" | "matrix"; label: string; icon: 
 export function GoalsView({ matches, rows, idx, select, edit }: WorkViewProps & { idx: ArchiveIndex }) {
   const goals = useMemo(() => matches.filter(r => r.kind === "目标"), [matches])
   const allGoals = useMemo(() => rows.filter(r => r.kind === "目标"), [rows])
-  const allProjects = useMemo(() => rows.filter(r => r.kind === "项目"), [rows])
+  const allProjects = useMemo(() => rows.filter(r => r.kind === "项目" && !isMilestoneMarker(r.body)), [rows])
   const [mode, setMode] = useState<"graph" | "tree" | "matrix">("graph")
   const [traceUid, setTraceUid] = useState<string | null>(null)
 

@@ -1,0 +1,179 @@
+namespace mylifeos.core
+
+priv fn svec0() -> Vec<str> {
+    let v: Vec<str> = []
+    v
+}
+
+priv fn svec1(a: str) -> Vec<str> {
+    let v: Vec<str> = []
+    v.push(a.clone())
+    v
+}
+
+priv fn write_plan_core_guide(app: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(join_path(app, GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n规划测试说明\n"))?
+}
+
+priv fn plan_core_record_files(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    let n = 0u64
+    for e in entries {
+        if parse_record_filename(e.name) is .Some(_) { n += 1u64 }
+    }
+    n
+}
+
+test "规划正文序列化解析严格往返与非法输入拒绝" {
+    let g = PlanGoalDraft { title: "  换到更适合的方向  ", status: "进行中", progress: 25u64, note: "为什么想变", result: "" }
+    let gb = format_plan_goal_body(g)?
+    assert gb == "${PLAN_GOAL_HEADER}\n- 标题：换到更适合的方向\n- 状态：进行中\n- 进度：25\n- 说明：为什么想变\n- 结果："
+    assert is_plan_goal_body(gb)
+    let .Some(gp) = parse_plan_goal_body(gb) else { assert false; return }
+    assert gp.title == "换到更适合的方向" && gp.progress == 25u64 && gp.result == ""
+    assert format_plan_goal_body(gp)? == gb
+    let crlf = gb.replace("\n", "\r\n")
+    assert parse_plan_goal_body("${crlf}\r\n") is .Some(_)
+
+    let p = PlanProjectDraft { title: "求职准备项目", status: "进行中", progress: 10u64, parent_key: "1111111111111111.1", note: "分三步", result: "" }
+    let pb = format_plan_project_body(p)?
+    assert pb == "${PLAN_PROJECT_HEADER}\n- 标题：求职准备项目\n- 状态：进行中\n- 进度：10\n- 上级：1111111111111111.1\n- 说明：分三步\n- 结果："
+    assert plan_parent_of_body(pb) == "1111111111111111.1"
+    assert parse_plan_project_body(pb) is .Some(_)
+
+    let m = PlanMilestoneDraft { title: "完成第一轮投递", status: "进行中", progress: 0u64, condition_text: "投出 5 份定制简历并登记反馈", result: "", parent_key: "2222222222222222.1" }
+    let mb = format_plan_milestone_body(m)?
+    assert mb == "${MILESTONE_HEADER}\n- 标题：完成第一轮投递\n- 状态：进行中\n- 进度：0\n- 达成条件：投出 5 份定制简历并登记反馈\n- 结果：\n- 上级：2222222222222222.1"
+    assert parse_plan_milestone_body(mb) is .Some(_)
+    assert plan_parent_of_body(mb) == "2222222222222222.1"
+    assert plan_parent_of_body(gb) == ""
+
+    let a = PlanActionDraft { focus: "改第一条经历", step: "打开文档写两行", status: "已归档", review: "暂缓" }
+    let ab = format_plan_action_body(a)?
+    assert ab == "${PLAN_ACTION_HEADER}\n- 重点：改第一条经历\n- 下一步：打开文档写两行\n- 状态：已归档\n- 回看：暂缓"
+    assert is_plan_action_body(ab)
+    assert parse_plan_action_body(ab) is .Some(_)
+
+    for bad in [
+        "",
+        "普通目标正文",
+        "${PLAN_GOAL_HEADER}",
+        "${PLAN_GOAL_HEADER}附加字",
+        "${PLAN_GOAL_HEADER}\n- 标题：\n- 状态：进行中\n- 进度：0\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题： 前后空格 \n- 状态：进行中\n- 进度：0\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题：甲\n- 状态：待确认\n- 进度：0\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题：甲\n- 状态：已删除\n- 进度：0\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题：甲\n- 状态：进行中\n- 进度：101\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题：甲\n- 状态：进行中\n- 进度：01\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题：甲\n- 状态：进行中\n- 进度：-1\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题：甲\n\n- 状态：进行中\n- 进度：0\n- 说明：\n- 结果：",
+        "${PLAN_GOAL_HEADER}\n- 标题：甲\n- 状态：进行中\n- 进度：0\n- 说明：\n- 结果：\n- 多余：行",
+    ] {
+        assert !is_plan_goal_body(bad) || parse_plan_goal_body(bad) is .None
+        assert (try validate_plan_goal_body(bad)).is_err() || !is_plan_goal_body(bad)
+    }
+
+    assert parse_plan_project_body("${PLAN_PROJECT_HEADER}\n- 标题：甲\n- 状态：进行中\n- 进度：0\n- 上级：bad-key\n- 说明：\n- 结果：") is .None
+    assert parse_plan_project_body("${PLAN_PROJECT_HEADER}\n- 标题：甲\n- 状态：进行中\n- 进度：0\n- 上级：AAAAAAAAAAAAAAAA.1\n- 说明：\n- 结果：") is .None
+    assert (try format_plan_project_body(PlanProjectDraft { title: "甲\n乙", status: "进行中", progress: 0u64, parent_key: "-", note: "", result: "" })).is_err()
+    assert (try format_plan_goal_body(PlanGoalDraft { title: "甲\u{0}乙", status: "进行中", progress: 0u64, note: "", result: "" })).is_err()
+    assert (try format_plan_goal_body(PlanGoalDraft { title: "甲", status: "已完成", progress: 101u64, note: "", result: "" })).is_err()
+
+    assert parse_plan_milestone_body("${MILESTONE_HEADER}\n- 标题：甲\n- 状态：进行中\n- 进度：0\n- 达成条件：\n- 结果：\n- 上级：-") is .None
+    assert parse_plan_milestone_body("${MILESTONE_HEADER}\n- 标题：甲\n- 状态：已完成\n- 进度：100\n- 达成条件：条件\n- 结果：\n- 上级：-") is .None
+    let doneM = format_plan_milestone_body(PlanMilestoneDraft { title: "甲", status: "已完成", progress: 100u64, condition_text: "条件", result: "实际完成 5 份", parent_key: "-" })?
+    assert parse_plan_milestone_body(doneM) is .Some(_)
+
+    assert parse_plan_action_body("${PLAN_ACTION_HEADER}\n- 重点：甲\n- 下一步：乙\n- 状态：待确认\n- 回看：") is .None
+    assert parse_plan_action_body("${PLAN_ACTION_HEADER}\n- 重点：甲\n- 下一步：乙\n- 状态：进行中") is .None
+    assert parse_plan_action_body("【MyLifeOS 今日行动 v1】\n- 重点：甲\n- 下一步：乙\n- 状态：进行中\n- 回看：\n说明") is .None
+
+    assert (try validate_plan_when(" 前后空格")).is_err()
+    assert (try validate_plan_when("2027 年春季")).is_ok()
+    assert (try validate_plan_when("a\nb")).is_err()
+}
+
+test "Archive.save 规划保存侧强校验与旧普通目标项目/成果/行动隔离" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Fixed, MemPublish } {
+        let app = "/软件"
+        let data = "/档案"
+        std.sys.Fs.create_dir(app)?
+        std.sys.Fs.create_dir(data)?
+        write_plan_core_guide(app)?
+        let book = Archive.open(data, app, true)?
+        assert book.records.len() == 0u64
+
+        let exp = book.save("虚构经历原文", "经历", "", "", svec0(), .None)?
+        let legacyG = book.save("旧普通目标：保持阅读", "目标", "今年", "", svec0(), .None)?
+        let legacyP = book.save("旧普通项目：交付清单\n第二行保留", "项目", "", "", svec0(), .None)?
+        assert !is_plan_goal_body(legacyG.body)
+        assert is_project_container(legacyP)
+
+        let expLinks: Vec<str> = [exp.key()]
+        let goal = book.save(format_plan_goal_body(PlanGoalDraft { title: "规划目标甲", status: "进行中", progress: 0u64, note: "背景", result: "" })?, "目标", "2027 上半年", "", expLinks, .None)?
+        let gLinks: Vec<str> = [goal.key(), exp.key()]
+        let proj = book.save(format_plan_project_body(PlanProjectDraft { title: "规划项目甲", status: "进行中", progress: 0u64, parent_key: goal.key(), note: "", result: "" })?, "项目", "", "", gLinks, .None)?
+        assert is_project_container(proj)
+        assert plan_parent_of_body(proj.body) == goal.key()
+
+        let mBody = format_plan_milestone_body(PlanMilestoneDraft { title: "里程碑甲", status: "进行中", progress: 0u64, condition_text: "条件明确", result: "", parent_key: proj.key() })?
+        let mLinks: Vec<str> = [proj.key()]
+        let mile = book.save(mBody, "项目", "2027-03", "", mLinks, .None)?
+        assert is_milestone_body(mile.body)
+        assert !is_project_container(mile)
+
+        let legacyMileBody = format_plan_milestone_body(PlanMilestoneDraft { title: "挂在普通项目下的里程碑", status: "进行中", progress: 0u64, condition_text: "可核对", result: "", parent_key: legacyP.key() })?
+        assert (try book.save(legacyMileBody, "项目", "", "", svec1(legacyP.key()), .None)).is_ok()
+
+        let achBody = format_achievement_body(AchievementDraft { action: "做", result: "成", quant: "", capability: "" })?
+        let ach = book.save(achBody, "项目", "", "", svec1(exp.key()), .None)?
+        assert is_achievement_record(ach) && !is_project_container(ach)
+
+        let actBody = format_plan_action_body(PlanActionDraft { focus: "今日先写两行", step: "打开文件", status: "进行中", review: "" })?
+        let act = book.save(actBody, "项目", "2027-03-01", "", svec1(mile.key()), .None)?
+        assert is_plan_action_body(act.body) && !is_project_container(act) && !is_achievement_record(act)
+
+        let archActBody = format_plan_action_body(PlanActionDraft { focus: "已归档的旧行动", step: "下一步", status: "已归档", review: "回看" })?
+        assert (try book.save(archActBody, "项目", "", "", svec0(), .None)).is_ok()
+        assert build_achievements(book).len() == 1u64
+
+        let before = plan_core_record_files(data)?
+        let r1 = try book.save(goal.body, "项目", "", "", gLinks, .None)
+        assert r1.is_err()
+        let r2 = try book.save(proj.body, "目标", "", "", gLinks, .None)
+        assert r2.is_err()
+        let r3 = try book.save(mile.body, "目标", "", "", mLinks, .None)
+        assert r3.is_err()
+
+        let missingInLinks = format_plan_project_body(PlanProjectDraft { title: "缺链接", status: "进行中", progress: 0u64, parent_key: goal.key(), note: "", result: "" })?
+        assert (try book.save(missingInLinks, "项目", "", "", expLinks, .None)).is_err()
+
+        let wrongKindP = format_plan_project_body(PlanProjectDraft { title: "错类型上级", status: "进行中", progress: 0u64, parent_key: exp.key(), note: "", result: "" })?
+        assert (try book.save(wrongKindP, "项目", "", "", svec1(exp.key()), .None)).is_err()
+
+        let ghostKey = "aaaaaaaaaaaaaaaa.1"
+        let ghostP = format_plan_project_body(PlanProjectDraft { title: "不存在上级", status: "进行中", progress: 0u64, parent_key: ghostKey.clone(), note: "", result: "" })?
+        assert (try book.save(ghostP, "项目", "", "", svec1(ghostKey), .None)).is_err()
+
+        let mileUnderGoal = format_plan_milestone_body(PlanMilestoneDraft { title: "错挂目标", status: "进行中", progress: 0u64, condition_text: "c", result: "", parent_key: goal.key() })?
+        assert (try book.save(mileUnderGoal, "项目", "", "", svec1(goal.key()), .None)).is_err()
+
+        let mileUnderMile = format_plan_milestone_body(PlanMilestoneDraft { title: "错挂里程碑", status: "进行中", progress: 0u64, condition_text: "c", result: "", parent_key: mile.key() })?
+        assert (try book.save(mileUnderMile, "项目", "", "", svec1(mile.key()), .None)).is_err()
+
+        let mileUnderAct = format_plan_milestone_body(PlanMilestoneDraft { title: "错挂行动", status: "进行中", progress: 0u64, condition_text: "c", result: "", parent_key: act.key() })?
+        assert (try book.save(mileUnderAct, "项目", "", "", svec1(act.key()), .None)).is_err()
+
+        let badDoneM = "${MILESTONE_HEADER}\n- 标题：无结果完成\n- 状态：已完成\n- 进度：100\n- 达成条件：条件\n- 结果：\n- 上级：-"
+        assert (try book.save(badDoneM, "项目", "", "", svec0(), .None)).is_err()
+
+        let badAct = "${PLAN_ACTION_HEADER}\n- 重点：甲\n- 下一步：乙\n- 状态：待确认\n- 回看："
+        assert (try book.save(badAct, "项目", "", "", svec0(), .None)).is_err()
+        assert (try book.save(format_plan_goal_body(PlanGoalDraft { title: "时间多行", status: "进行中", progress: 0u64, note: "", result: "" })?, "目标", "2027\n2028", "", svec0(), .None)).is_err()
+
+        assert plan_core_record_files(data)? == before
+        assert book.records.len() == 10u64
+        assert legacyG.body == "旧普通目标：保持阅读"
+        assert book.needs_review(legacyG) == false
+    }
+}

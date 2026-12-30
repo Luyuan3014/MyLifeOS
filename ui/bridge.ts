@@ -145,6 +145,29 @@ export type ExportOutcome = {
 export type BridgeError = {error: string}
 export type ChooseResult = Snapshot | null | BridgeError
 export type SaveResult = Snapshot | BridgeError
+export type PlanSaveItemInput = {
+  item_id: string
+  uid: string
+  kind: string
+  when: string
+  state: string
+  body: string
+  links: string[]
+}
+export type PlanItemOutcome = {
+  item_id: string
+  ok: boolean
+  reused: boolean
+  key: string
+  error: string
+}
+export type PlanSaveOutcome = {
+  batch_id: string
+  snapshot: Snapshot
+  items: PlanItemOutcome[]
+}
+export type PlanSaveError = {error: string; uncertain?: boolean}
+export type PlanSaveResult = PlanSaveOutcome | PlanSaveError
 export type ResumePreviewResult = ResumePreview | BridgeError
 export type ExportResumeResult = ExportOutcome | BridgeError
 export type AiConfig = {baseUrl: string; model: string; hasKey: boolean}
@@ -153,7 +176,7 @@ export type AiChatParams = {baseUrl: string; model: string; prompt: string; conf
 export type AiChatOutcome = {ok: true; content: string} | {cancelled: true} | BridgeError
 export type AiChatHandlers = {onText?: (text: string) => void; onId?: (id: string) => void}
 export type AiCancelResult = true | BridgeError
-export type BridgeMethod = "choose" | "save" | "resume_preview" | "export_resume" | "ai_config" | "ai_configure" | "ai_chat" | "ai_cancel"
+export type BridgeMethod = "choose" | "save" | "plan_save" | "refresh" | "resume_preview" | "export_resume" | "ai_config" | "ai_configure" | "ai_chat" | "ai_cancel"
 
 type Pending = {
   method: BridgeMethod
@@ -201,6 +224,20 @@ function isResumeEvidence(value: unknown): value is ResumeEvidenceView {
   const e = value as Record<string, unknown>
   return typeof e.key === "string" && typeof e.kind === "string" && typeof e.status === "string" &&
     typeof e.latest_key === "string" && typeof e.usable === "boolean" && typeof e.stale === "boolean" && typeof e.note === "string"
+}
+
+function isPlanItemOutcome(value: unknown): value is PlanItemOutcome {
+  if (!value || typeof value !== "object") return false
+  const it = value as Partial<PlanItemOutcome>
+  return typeof it.item_id === "string" && typeof it.ok === "boolean" && typeof it.reused === "boolean" &&
+    typeof it.key === "string" && (it.ok ? it.key.length > 0 : it.key === "") && typeof it.error === "string"
+}
+
+function isPlanSaveOutcome(value: unknown): value is PlanSaveOutcome {
+  if (!value || typeof value !== "object") return false
+  const o = value as Partial<PlanSaveOutcome>
+  return typeof o.batch_id === "string" && isSnapshot(o.snapshot) &&
+    Array.isArray(o.items) && o.items.every(isPlanItemOutcome)
 }
 
 function isResumeItemPreview(value: unknown): value is ResumeItemPreview {
@@ -320,6 +357,27 @@ if (host?.addEventListener) {
       else resolve({error: "未能确认预览结果，请重试。"})
       return
     }
+    if (entry.method === "refresh") {
+      const resolve = entry.resolve as (value: Snapshot | BridgeError) => void
+      if (response.ok === true && isSnapshot(response.data)) resolve(response.data)
+      else if (response.ok === false) resolve({error: errorText(response.error, "重新读取档案失败，请重试。")})
+      else resolve({error: "无法确认刷新结果，请重试。"})
+      return
+    }
+    if (entry.method === "plan_save") {
+      const resolve = entry.resolve as (value: PlanSaveResult) => void
+      if (response.ok === true) {
+        if (isPlanSaveOutcome(response.data)) resolve(response.data)
+        else resolve({error: "规划保存返回格式无法确认，请保留草稿并用原批次重试核对。", uncertain: true})
+      } else if (response.ok === false) {
+        const err = errorText(response.error, "规划保存失败，未确认已写入项。")
+        if (err.includes("无法确认规划批次保存结果")) resolve({error: err, uncertain: true})
+        else resolve({error: err})
+      } else {
+        resolve({error: "规划保存响应无法识别，结果不确定；请用原批次重试核对。", uncertain: true})
+      }
+      return
+    }
     const resolveExport = entry.resolve as (value: ExportResumeResult) => void
     if (response.ok === true && isExportOutcome(response.data)) resolveExport(response.data)
     else if (response.ok === false) resolveExport({error: errorText(response.error, "导出失败，未写入文件。")})
@@ -394,7 +452,9 @@ function request<T>(method: BridgeMethod, params: unknown, timeoutMs: number): P
       }
       reject(new Error(method === "export_resume"
         ? "导出请求超时，请检查目标位置是否已生成文件；草稿未受影响。"
-        : "请求超时。"))
+        : method === "plan_save"
+          ? "规划保存请求超时，部分条目可能已写入；请保留草稿并用原批次重试核对。"
+          : "请求超时。"))
     }, timeoutMs)
     pending.set(id, {method, resolve: (v: unknown) => resolve(v as T), reject, timer})
     try {
@@ -414,6 +474,18 @@ export const bridge = {
   save: (values: SaveValues, previous: string | null): Promise<SaveResult> => {
     if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
     return request<SaveResult>("save", {values, previous}, 30000)
+  },
+  refresh: (): Promise<Snapshot | BridgeError> => {
+    if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
+    return request<Snapshot | BridgeError>("refresh", {}, 30000)
+      .catch(error => ({error: error instanceof Error && error.message ? error.message : "重新读取档案失败，请重试。"}))
+  },
+  planSave: (input: {batchId: string; items: PlanSaveItemInput[]; confirmed: boolean}): Promise<PlanSaveResult> => {
+    if (!input || input.confirmed !== true) return Promise.resolve({error: "需要本人明确确认后才能写入规划。"})
+    if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
+    const outgoing = {batch_id: input.batchId, confirmed: true as const, items: input.items}
+    return request<PlanSaveResult>("plan_save", outgoing, 120000)
+      .catch(error => ({error: error instanceof Error && error.message ? error.message : "无法确认规划保存结果，请用原批次重试核对。", uncertain: true}))
   },
   resumePreview: (draft: ResumeDraftInput): Promise<ResumePreviewResult> => {
     if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})

@@ -9,6 +9,7 @@
     "noImplicitAny": false,
     "strictNullChecks": false,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,

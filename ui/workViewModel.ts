@@ -2,6 +2,7 @@ import type { AchievementView, BridgeError, ExportOutcome, ResumeDraftInput, Res
 import { structuredJobTitle } from "./jobMatchModel"
 import { structuredResumeTitle } from "./resumeModel"
 import { actionTitle } from "./todayModel"
+import { planDisplayTitle } from "./planFormat"
 
 // Pure derivations for WorkViews. Uses only structured fields (kind, state, version,
 // created, verbatim when, links, review, AchievementView) — never keyword inference on body/when.
@@ -138,6 +139,8 @@ export function titleOf(r: SnapshotRecord | undefined, fallback = "（记录缺�
   if (!r) return fallback
   const actionTitleText = actionTitle(r)
   if (actionTitleText) return actionTitleText
+  const planTitleText = planDisplayTitle(r)
+  if (planTitleText) return planTitleText
   const structuredTitle = structuredJobTitle(r) || structuredResumeTitle(r)
   if (structuredTitle) return structuredTitle
   const lines = (r.body || "").split("\n").map(s => s.trim()).filter(Boolean)

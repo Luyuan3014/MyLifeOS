@@ -6,6 +6,8 @@ import {FolderOpen, FolderSearch, Moon, Plus, Search, SquarePen, type LucideIcon
 import type {Snapshot, SnapshotRecord} from "./bridge"
 import {applyChoice} from "./ThemePicker"
 import {SHELL_ITEMS, fuzzyScore, headingOf, recordMatchScore, statusOf} from "./shellNav"
+import {planKindLabel} from "./planFormat"
+import {isActionRecord} from "./todayModel"
 
 type ActionKind = "new" | "choose" | "theme"
 type Result = {
@@ -19,6 +21,10 @@ type Result = {
   action?: ActionKind
   record?: SnapshotRecord
   oldVersion?: boolean
+}
+
+function recordKindTag(r: SnapshotRecord): string {
+  return planKindLabel(r) || (isActionRecord(r) ? "行动" : r.kind)
 }
 
 function toggleMode() {
@@ -63,7 +69,7 @@ export function buildPaletteResults(query: string, book: Snapshot | null): Resul
         out.push({
           id: `record:${r.key}`, lane: "档案记录", label: headingOf(r), icon: SHELL_ITEMS.find(i => i.id === r.kind)?.icon ?? FolderSearch,
           kind: "record", record: r, oldVersion: !latest.has(r.key),
-          description: `${r.kind} · v${r.version}${latest.has(r.key) ? "" : "（旧版）"}${statusOf(r) ? " · " + statusOf(r) : ""}${r.when ? " · " + r.when : ""}`,
+          description: `${recordKindTag(r)} · v${r.version}${latest.has(r.key) ? "" : "（旧版）"}${statusOf(r) ? " · " + statusOf(r) : ""}${r.when ? " · " + r.when : ""}`,
         })
       }
     }
@@ -86,7 +92,7 @@ export function buildPaletteResults(query: string, book: Snapshot | null): Resul
     for (const r of recent) {
       out.push({
         id: `record:${r.key}`, lane: "档案记录", label: headingOf(r), icon: SHELL_ITEMS.find(i => i.id === r.kind)?.icon ?? FolderSearch,
-        kind: "record", record: r, description: `${r.kind}${r.when ? " · " + r.when : ""} · ${r.created.slice(0, 10)}`,
+        kind: "record", record: r, description: `${recordKindTag(r)}${r.when ? " · " + r.when : ""} · ${r.created.slice(0, 10)}`,
       })
     }
   }

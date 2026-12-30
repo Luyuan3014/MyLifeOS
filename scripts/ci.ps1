@@ -145,7 +145,7 @@ function Get-CiStageSet([string]$Root, [string]$PwshExe, [string]$ReportDir, [st
                 foreach ($testName in @('ci-package.test.ps1', 'protection.test.ps1', 'version-release.test.ps1', 'publish-release.test.ps1')) {
                     Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot "scripts\tests\$testName")) $filterRoot
                 }
-                foreach ($uiTest in @('shell.test.mjs', 'todayModel.test.mjs', 'archiveSelfTest.mjs', 'workViewSelfTest.mjs', 'jobMatchSelfTest.mjs', 'resumeSelfTest.mjs', 'aiSelfTest.mjs')) {
+                foreach ($uiTest in @('shell.test.mjs', 'todayModel.test.mjs', 'archiveSelfTest.mjs', 'workViewSelfTest.mjs', 'jobMatchSelfTest.mjs', 'resumeSelfTest.mjs', 'planSelfTest.mjs', 'planUiSelfTest.mjs', 'aiSelfTest.mjs')) {
                     Invoke-NativeStep $nodeExe @((Join-Path $filterRoot "ui\$uiTest")) $filterRoot
                 }
             }).GetNewClosure()

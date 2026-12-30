@@ -152,12 +152,13 @@ EXPORTS
     $callsPath = Join-Path $harness 'calls.log'
     $calls = if (Test-Path -LiteralPath $callsPath) { @(Get-Content -LiteralPath $callsPath -Encoding utf8) } else { @() }
     $callSet = @($calls)
-    $rejectedIds = @('bad-unknown', 'bad-body-type', 'bad-prev-type', 'bad-link-type', 'bad-nul', 'bad-extra', 'big-body', 'reenter-second', 'wrong-origin-1', 'bad-preview-params', 'bad-export-params')
-    $expectedIds = @('ok-choose-1', 'reordered-1', 'big-snapshot-1', 'over64-snapshot-1', 'after-big-save', 'trap-choose-1', 'trap-save-1', 'after-trap-1', 'double-respond-1', 'reenter-first')
+    $rejectedIds = @('bad-unknown', 'bad-body-type', 'bad-prev-type', 'bad-link-type', 'bad-nul', 'bad-extra', 'big-body', 'reenter-second', 'wrong-origin-1', 'bad-preview-params', 'bad-export-params', 'bad-plan-empty', 'bad-plan-uid', 'bad-plan-upper-uid', 'bad-plan-extra-item', 'bad-plan-confirmed-type', 'bad-plan-missing-links', 'bad-plan-top-extra', 'bad-plan-item-id', 'bad-refresh-params')
+    $expectedIds = @('ok-choose-1', 'reordered-1', 'big-snapshot-1', 'over64-snapshot-1', 'after-big-save', 'trap-choose-1', 'trap-save-1', 'trap-plan-save-1', 'ok-plan-1', 'ok-refresh-1', 'after-trap-1', 'double-respond-1', 'reenter-first')
     $doubleRc = if (Test-Path -LiteralPath (Join-Path $harness 'double_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'double_rc.txt') -Raw).Trim() } else { 0 }
     $bigRc = if (Test-Path -LiteralPath (Join-Path $harness 'big_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'big_rc.txt') -Raw).Trim() } else { -99 }
     $over64Rc = if (Test-Path -LiteralPath (Join-Path $harness 'over64_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'over64_rc.txt') -Raw).Trim() } else { -99 }
     $trapWrites = if (Test-Path -LiteralPath (Join-Path $harness 'trap_writes.bin')) { (Get-Item -LiteralPath (Join-Path $harness 'trap_writes.bin')).Length } else { 0 }
+    $trapPlanWrites = if (Test-Path -LiteralPath (Join-Path $harness 'trap_plan_writes.bin')) { (Get-Item -LiteralPath (Join-Path $harness 'trap_plan_writes.bin')).Length } else { 0 }
 
     $checks = [ordered]@{
         normalChooseOk = [bool]$report.normalChooseOk
@@ -179,6 +180,12 @@ EXPORTS
         afterBigSaveOk = [bool]$report.afterBigSaveOk
         trapChooseFallback = [bool]$report.trapChooseFallback
         trapSaveFallback = [bool]$report.trapSaveFallback
+        planSaveValidOk = [bool]$report.planSaveValidOk
+        refreshValidOk = [bool]$report.refreshValidOk
+        planBadRejected = [bool]$report.planBadRejected
+        refreshBadRejected = [bool]$report.refreshBadRejected
+        trapPlanSaveFallback = [bool]$report.trapPlanSaveFallback
+        trapPlanSaveSingleSideEffect = ($trapPlanWrites -eq 1)
         afterTrapWorks = [bool]$report.afterTrapWorks
         reenterFirstOk = [bool]$report.reenterFirstOk
         reenterSecondBusy = [bool]$report.reenterSecondBusy

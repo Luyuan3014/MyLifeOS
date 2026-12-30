@@ -1,0 +1,418 @@
+namespace mylifeos.core
+
+pub const PLAN_GOAL_HEADER: str = "【MyLifeOS 规划目标 v1】"
+pub const PLAN_PROJECT_HEADER: str = "【MyLifeOS 规划项目 v1】"
+pub const MILESTONE_HEADER: str = "【MyLifeOS 里程碑 v1】"
+pub const PLAN_ACTION_HEADER: str = "【MyLifeOS 今日行动 v1】"
+pub const PLAN_STATUSES: [str; 3] = ["进行中", "已完成", "已归档"]
+pub const MAX_PLAN_TITLE_BYTES: u64 = 512u64
+pub const MAX_PLAN_FIELD_BYTES: u64 = 4096u64
+pub const MAX_PLAN_WHEN_BYTES: u64 = 1024u64
+pub const MAX_PLAN_LINKS: u64 = 256u64
+
+priv const TITLE_P: str = "- 标题："
+priv const STATUS_P: str = "- 状态："
+priv const PROGRESS_P: str = "- 进度："
+priv const PARENT_P: str = "- 上级："
+priv const NOTE_P: str = "- 说明："
+priv const RESULT_P: str = "- 结果："
+priv const COND_P: str = "- 达成条件："
+priv const FOCUS_P: str = "- 重点："
+priv const NEXT_P: str = "- 下一步："
+priv const REVIEW_P: str = "- 回看："
+
+@derive(Eq)
+pub struct PlanGoalDraft {
+    pub title: str,
+    pub status: str = "进行中",
+    pub progress: u64 = 0u64,
+    pub note: str = "",
+    pub result: str = "",
+}
+
+@derive(Eq)
+pub struct PlanProjectDraft {
+    pub title: str,
+    pub status: str = "进行中",
+    pub progress: u64 = 0u64,
+    pub parent_key: str = "-",
+    pub note: str = "",
+    pub result: str = "",
+}
+
+@derive(Eq)
+pub struct PlanMilestoneDraft {
+    pub title: str,
+    pub status: str = "进行中",
+    pub progress: u64 = 0u64,
+    pub condition_text: str = "",
+    pub result: str = "",
+    pub parent_key: str = "-",
+}
+
+@derive(Eq)
+pub struct PlanActionDraft {
+    pub focus: str,
+    pub step: str,
+    pub status: str = "进行中",
+    pub review: str = "",
+}
+
+priv fn plan_invalid(message: str) -> ArchiveError {
+    ArchiveError { kind: ArchiveErrorKind.Invalid, message: message.clone() }
+}
+
+priv fn has_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0u8 { return true }
+    }
+    false
+}
+
+pub fn is_plan_uid(s: str) -> bool {
+    if s.len() != 16u64 { return false }
+    for i in 0..16u64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn has_str(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle { return true }
+    }
+    false
+}
+
+priv fn clean_field(label: str, raw: str, max_bytes: u64, allow_empty: bool) -> str fails { ArchiveError } {
+    if raw.contains("\n") || raw.contains("\r") || has_nul(raw) {
+        fail plan_invalid("${label} 只能填写单行文字，不能换行或包含 NUL。")
+    }
+    let v = unicode_trim(raw)
+    if !allow_empty && v.len() == 0u64 {
+        fail plan_invalid("${label} 不能为空。")
+    }
+    if v.len() > max_bytes {
+        fail plan_invalid("${label} 过长（上限 ${max_bytes} 字节）。")
+    }
+    v
+}
+
+priv fn field_opt(label: str, line: str, prefix: str, max_bytes: u64, allow_empty: bool) -> Option<str> {
+    if !line.starts_with(prefix) { return .None }
+    let raw = line[prefix.len()..]
+    let r = try clean_field(label, raw, max_bytes, allow_empty)
+    match r {
+        .Ok(v) => if v == raw { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn status_ok(s: str) -> bool {
+    s == "进行中" || s == "已完成" || s == "已归档"
+}
+
+priv fn progress_opt(line: str) -> Option<u64> {
+    if !line.starts_with(PROGRESS_P) { return .None }
+    let raw = line[PROGRESS_P.len()..]
+    let n_opt = parse_strict_u64(raw)
+    match n_opt {
+        .Some(n) => if n <= 100u64 { .Some(n) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn parent_opt(line: str) -> Option<str> {
+    if !line.starts_with(PARENT_P) { return .None }
+    let raw = line[PARENT_P.len()..]
+    if raw == "-" { return .Some("-") }
+    if parse_exact_key(raw) is .None { return .None }
+    .Some(raw.clone())
+}
+
+priv fn exact_plan_lines(body: str, count: u64) -> Option<Vec<str>> {
+    let raw = normalize_newlines(body).split("\n")
+    if raw.len() < count { return .None }
+    let out: Vec<str> = []
+    for i in 0..count {
+        if unicode_trim(raw[i]).len() == 0u64 { return .None }
+        out.push(raw[i].clone())
+    }
+    for j in count..raw.len() {
+        if raw[j].len() != 0u64 { return .None }
+    }
+    .Some(out)
+}
+
+priv fn header_exact(body: str, header: str) -> bool {
+    if !body.starts_with(header) { return false }
+    if body.len() == header.len() { return true }
+    let b = body.byte(header.len())
+    b == 10u8 || b == 13u8
+}
+
+pub fn is_plan_goal_body(body: str) -> bool {
+    header_exact(body, PLAN_GOAL_HEADER)
+}
+
+pub fn is_plan_project_body(body: str) -> bool {
+    header_exact(body, PLAN_PROJECT_HEADER)
+}
+
+pub fn is_milestone_body(body: str) -> bool {
+    header_exact(body, MILESTONE_HEADER)
+}
+
+pub fn is_plan_action_body(body: str) -> bool {
+    header_exact(body, PLAN_ACTION_HEADER)
+}
+
+pub fn is_plan_record(r: Record) -> bool {
+    (r.kind == "目标" && is_plan_goal_body(r.body)) ||
+        (r.kind == "项目" && (is_plan_project_body(r.body) || is_milestone_body(r.body)))
+}
+
+pub fn is_project_container(r: Record) -> bool {
+    if r.kind != "项目" { return false }
+    if is_achievement_record(r) || is_milestone_body(r.body) || header_exact(r.body, PLAN_ACTION_HEADER) { return false }
+    true
+}
+
+pub fn format_plan_goal_body(d: PlanGoalDraft) -> str fails { ArchiveError } {
+    let title = clean_field("标题", d.title, MAX_PLAN_TITLE_BYTES, false)?
+    if !status_ok(d.status) { fail plan_invalid("目标状态只能是进行中、已完成或已归档。") }
+    if d.progress > 100u64 { fail plan_invalid("目标进度须为 0 至 100 的整数。") }
+    let note = clean_field("说明", d.note, MAX_PLAN_FIELD_BYTES, true)?
+    let result = clean_field("结果", d.result, MAX_PLAN_FIELD_BYTES, true)?
+    std.text.join([PLAN_GOAL_HEADER, "${TITLE_P}${title}", "${STATUS_P}${d.status}", "${PROGRESS_P}${d.progress}", "${NOTE_P}${note}", "${RESULT_P}${result}"], "\n")
+}
+
+pub fn parse_plan_goal_body(body: str) -> Option<PlanGoalDraft> {
+    if !is_plan_goal_body(body) { return .None }
+    let .Some(lines) = exact_plan_lines(body, 6u64) else { return .None }
+    if lines[0] != PLAN_GOAL_HEADER { return .None }
+    let .Some(title) = field_opt("标题", lines[1], TITLE_P, MAX_PLAN_TITLE_BYTES, false) else { return .None }
+    let .Some(st) = field_opt("状态", lines[2], STATUS_P, 16u64, false) else { return .None }
+    if !status_ok(st) { return .None }
+    let .Some(progress) = progress_opt(lines[3]) else { return .None }
+    let .Some(note) = field_opt("说明", lines[4], NOTE_P, MAX_PLAN_FIELD_BYTES, true) else { return .None }
+    let .Some(result) = field_opt("结果", lines[5], RESULT_P, MAX_PLAN_FIELD_BYTES, true) else { return .None }
+    let d = PlanGoalDraft { title, status: st, progress, note, result }
+    match try format_plan_goal_body(d) {
+        .Ok(s) => if s == std.text.join(lines, "\n") { .Some(d) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+pub fn validate_plan_goal_body(body: str) fails { ArchiveError } {
+    if parse_plan_goal_body(body) is .None {
+        fail plan_invalid("规划目标格式无效：首行须为「${PLAN_GOAL_HEADER}」，其后依次为「- 标题：」（非空单行、不超过 512 字节）、「- 状态：进行中或已完成或已归档」「- 进度：0 至 100 整数」「- 说明：」「- 结果：」（可空、每项不超过 4096 字节）。")
+    }
+}
+
+pub fn format_plan_project_body(d: PlanProjectDraft) -> str fails { ArchiveError } {
+    let title = clean_field("标题", d.title, MAX_PLAN_TITLE_BYTES, false)?
+    if !status_ok(d.status) { fail plan_invalid("项目状态只能是进行中、已完成或已归档。") }
+    if d.progress > 100u64 { fail plan_invalid("项目进度须为 0 至 100 的整数。") }
+    let pk = if d.parent_key.len() == 0u64 { "-" } else { d.parent_key.clone() }
+    if pk != "-" && parse_exact_key(pk) is .None {
+        fail plan_invalid("项目上级必须是精确版本编号或「-」。")
+    }
+    let note = clean_field("说明", d.note, MAX_PLAN_FIELD_BYTES, true)?
+    let result = clean_field("结果", d.result, MAX_PLAN_FIELD_BYTES, true)?
+    std.text.join([PLAN_PROJECT_HEADER, "${TITLE_P}${title}", "${STATUS_P}${d.status}", "${PROGRESS_P}${d.progress}", "${PARENT_P}${pk}", "${NOTE_P}${note}", "${RESULT_P}${result}"], "\n")
+}
+
+pub fn parse_plan_project_body(body: str) -> Option<PlanProjectDraft> {
+    if !is_plan_project_body(body) { return .None }
+    let .Some(lines) = exact_plan_lines(body, 7u64) else { return .None }
+    if lines[0] != PLAN_PROJECT_HEADER { return .None }
+    let .Some(title) = field_opt("标题", lines[1], TITLE_P, MAX_PLAN_TITLE_BYTES, false) else { return .None }
+    let .Some(st) = field_opt("状态", lines[2], STATUS_P, 16u64, false) else { return .None }
+    if !status_ok(st) { return .None }
+    let .Some(progress) = progress_opt(lines[3]) else { return .None }
+    let .Some(pk) = parent_opt(lines[4]) else { return .None }
+    let .Some(note) = field_opt("说明", lines[5], NOTE_P, MAX_PLAN_FIELD_BYTES, true) else { return .None }
+    let .Some(result) = field_opt("结果", lines[6], RESULT_P, MAX_PLAN_FIELD_BYTES, true) else { return .None }
+    let d = PlanProjectDraft { title, status: st, progress, parent_key: pk, note, result }
+    match try format_plan_project_body(d) {
+        .Ok(s) => if s == std.text.join(lines, "\n") { .Some(d) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+pub fn validate_plan_project_body(body: str) fails { ArchiveError } {
+    if parse_plan_project_body(body) is .None {
+        fail plan_invalid("规划项目格式无效：首行须为「${PLAN_PROJECT_HEADER}」，其后依次为「- 标题：」「- 状态：」「- 进度：」「- 上级：精确版本或 -」「- 说明：」「- 结果：」六行。")
+    }
+}
+
+pub fn format_plan_milestone_body(d: PlanMilestoneDraft) -> str fails { ArchiveError } {
+    let title = clean_field("标题", d.title, MAX_PLAN_TITLE_BYTES, false)?
+    if !status_ok(d.status) { fail plan_invalid("里程碑状态只能是进行中、已完成或已归档。") }
+    if d.progress > 100u64 { fail plan_invalid("里程碑进度须为 0 至 100 的整数。") }
+    let cond = clean_field("达成条件", d.condition_text, MAX_PLAN_FIELD_BYTES, false)?
+    let result = clean_field("结果", d.result, MAX_PLAN_FIELD_BYTES, true)?
+    if d.status == "已完成" && result.len() == 0u64 {
+        fail plan_invalid("里程碑标记为已完成时必须填写实际结果。")
+    }
+    let pk = if d.parent_key.len() == 0u64 { "-" } else { d.parent_key.clone() }
+    if pk != "-" && parse_exact_key(pk) is .None {
+        fail plan_invalid("里程碑上级必须是精确版本编号或「-」。")
+    }
+    std.text.join([MILESTONE_HEADER, "${TITLE_P}${title}", "${STATUS_P}${d.status}", "${PROGRESS_P}${d.progress}", "${COND_P}${cond}", "${RESULT_P}${result}", "${PARENT_P}${pk}"], "\n")
+}
+
+pub fn parse_plan_milestone_body(body: str) -> Option<PlanMilestoneDraft> {
+    if !is_milestone_body(body) { return .None }
+    let .Some(lines) = exact_plan_lines(body, 7u64) else { return .None }
+    if lines[0] != MILESTONE_HEADER { return .None }
+    let .Some(title) = field_opt("标题", lines[1], TITLE_P, MAX_PLAN_TITLE_BYTES, false) else { return .None }
+    let .Some(st) = field_opt("状态", lines[2], STATUS_P, 16u64, false) else { return .None }
+    if !status_ok(st) { return .None }
+    let .Some(progress) = progress_opt(lines[3]) else { return .None }
+    let .Some(cond) = field_opt("达成条件", lines[4], COND_P, MAX_PLAN_FIELD_BYTES, false) else { return .None }
+    let .Some(result) = field_opt("结果", lines[5], RESULT_P, MAX_PLAN_FIELD_BYTES, true) else { return .None }
+    let .Some(pk) = parent_opt(lines[6]) else { return .None }
+    let d = PlanMilestoneDraft { title, status: st, progress, condition_text: cond, result, parent_key: pk }
+    match try format_plan_milestone_body(d) {
+        .Ok(s) => if s == std.text.join(lines, "\n") { .Some(d) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+pub fn validate_plan_milestone_body(body: str) fails { ArchiveError } {
+    if parse_plan_milestone_body(body) is .None {
+        fail plan_invalid("里程碑格式无效：首行须为「${MILESTONE_HEADER}」，其后依次为「- 标题：」「- 状态：」「- 进度：」「- 达成条件：」（非空）「- 结果：」（已完成时非空）「- 上级：精确版本或 -」。")
+    }
+}
+
+pub fn format_plan_action_body(d: PlanActionDraft) -> str fails { ArchiveError } {
+    let focus = clean_field("重点", d.focus, MAX_PLAN_FIELD_BYTES, false)?
+    let step = clean_field("下一步", d.step, MAX_PLAN_FIELD_BYTES, false)?
+    if !status_ok(d.status) { fail plan_invalid("行动状态只能是进行中、已完成或已归档。") }
+    let review = clean_field("回看", d.review, MAX_PLAN_FIELD_BYTES, true)?
+    std.text.join([PLAN_ACTION_HEADER, "${FOCUS_P}${focus}", "${NEXT_P}${step}", "${STATUS_P}${d.status}", "${REVIEW_P}${review}"], "\n")
+}
+
+pub fn parse_plan_action_body(body: str) -> Option<PlanActionDraft> {
+    if !is_plan_action_body(body) { return .None }
+    let .Some(lines) = exact_plan_lines(body, 5u64) else { return .None }
+    if lines[0] != PLAN_ACTION_HEADER { return .None }
+    let .Some(focus) = field_opt("重点", lines[1], FOCUS_P, MAX_PLAN_FIELD_BYTES, false) else { return .None }
+    let .Some(step) = field_opt("下一步", lines[2], NEXT_P, MAX_PLAN_FIELD_BYTES, false) else { return .None }
+    let .Some(st) = field_opt("状态", lines[3], STATUS_P, 16u64, false) else { return .None }
+    if !status_ok(st) { return .None }
+    let .Some(review) = field_opt("回看", lines[4], REVIEW_P, MAX_PLAN_FIELD_BYTES, true) else { return .None }
+    let d = PlanActionDraft { focus, step, status: st, review }
+    match try format_plan_action_body(d) {
+        .Ok(s) => if s == std.text.join(lines, "\n") { .Some(d) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+pub fn validate_plan_action_body(body: str) fails { ArchiveError } {
+    if parse_plan_action_body(body) is .None {
+        fail plan_invalid("今日行动格式无效：首行须为「${PLAN_ACTION_HEADER}」，其后依次为「- 重点：」「- 下一步：」（非空单行）「- 状态：进行中、已完成或已归档」「- 回看：」共四行。")
+    }
+}
+
+pub fn validate_plan_when(when: str) fails { ArchiveError } {
+    if when.contains("\n") || when.contains("\r") || has_nul(when) {
+        fail plan_invalid("时间安排只能填写单行文字，不能换行或包含 NUL。")
+    }
+    let w = unicode_trim(when)
+    if w != when {
+        fail plan_invalid("时间安排首尾不能有多余空白。")
+    }
+    if w.len() > MAX_PLAN_WHEN_BYTES {
+        fail plan_invalid("时间安排过长（上限 ${MAX_PLAN_WHEN_BYTES} 字节）。")
+    }
+}
+
+pub fn plan_parent_of_body(body: str) -> str {
+    let ms = parse_plan_milestone_body(body)
+    if ms is .Some(m) {
+        return if m.parent_key == "-" { "" } else { m.parent_key.clone() }
+    }
+    let ps = parse_plan_project_body(body)
+    if ps is .Some(p) {
+        return if p.parent_key == "-" { "" } else { p.parent_key.clone() }
+    }
+    ""
+}
+
+priv fn validate_parent_chain(pk: str, self_uid: str, expected: str, links: Vec<str>, records: Vec<Record>) fails { ArchiveError } {
+    if pk.len() == 0u64 || pk == "-" { return }
+    if !has_str(links, pk) {
+        fail plan_invalid("上级 ${pk} 须同时列入记录的「关联」列表。")
+    }
+    if links.len() > MAX_PLAN_LINKS {
+        fail plan_invalid("关联记录最多 256 条。")
+    }
+    let idx = find_record_index(records, pk) ?? u64.MAX
+    if idx == u64.MAX {
+        fail plan_invalid("上级 ${pk} 在档案中不存在或尚未成功写入。")
+    }
+    let target = records[idx]
+    if target.uid == self_uid {
+        fail plan_invalid("上级不能指向本记录自身。")
+    }
+    if expected == "目标" {
+        if target.kind != "目标" {
+            fail plan_invalid("规划项目的上级必须指向「目标」记录（当前为「${target.kind}」）。")
+        }
+    } else if !is_project_container(target) {
+        fail plan_invalid("里程碑的上级必须指向普通项目或规划项目（不能是里程碑、行动或成果整理）。")
+    }
+    let visited: Vec<str> = []
+    let cur_key = pk.clone()
+    let steps = 0u64
+    while steps < 128u64 {
+        let ci = find_record_index(records, cur_key) ?? u64.MAX
+        if ci == u64.MAX { return }
+        let r = records[ci]
+        if r.uid == self_uid {
+            fail plan_invalid("上级关联会形成循环（指回本记录），已拒写。")
+        }
+        if has_str(visited, r.key()) {
+            fail plan_invalid("上级关联链本身存在循环，已拒写。")
+        }
+        visited.push(r.key())
+        let next_pk = plan_parent_of_body(r.body)
+        if next_pk.len() == 0u64 { return }
+        cur_key = next_pk
+        steps += 1u64
+    }
+    fail plan_invalid("上级层级超过 128 层上限，已拒写。")
+}
+
+pub fn validate_plan_for_save(kind: str, body: str, when: str, links: Vec<str>, records: Vec<Record>, self_uid: str) fails { ArchiveError } {
+    if links.len() > MAX_PLAN_LINKS {
+        fail plan_invalid("关联记录最多 256 条。")
+    }
+    if is_plan_goal_body(body) {
+        if kind != "目标" { fail plan_invalid("规划目标标记只能用于「目标」类型。") }
+        validate_plan_goal_body(body)?
+        validate_plan_when(when)?
+        return
+    }
+    if is_plan_project_body(body) {
+        if kind != "项目" { fail plan_invalid("规划项目标记只能用于「项目」类型。") }
+        validate_plan_project_body(body)?
+        validate_plan_when(when)?
+        validate_parent_chain(plan_parent_of_body(body), self_uid, "目标", links, records)?
+        return
+    }
+    if is_milestone_body(body) {
+        if kind != "项目" { fail plan_invalid("里程碑标记只能用于「项目」类型。") }
+        validate_plan_milestone_body(body)?
+        validate_plan_when(when)?
+        validate_parent_chain(plan_parent_of_body(body), self_uid, "项目", links, records)?
+        return
+    }
+    if kind == "项目" && is_plan_action_body(body) {
+        validate_plan_action_body(body)?
+    }
+}

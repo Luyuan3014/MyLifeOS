@@ -102,6 +102,26 @@ async function main() {
     out.trapChooseFallback = tc.got && tc.msg.ok === false && tc.msg.error === '桌面操作失败，请重试';
     const ts = await sendObj(saveObj('trap-save-1', '模拟写盘后 trap 的虚构正文'));
     out.trapSaveFallback = ts.got && ts.msg.ok === false && ts.msg.error === '无法确认保存结果，请保留正文并检查档案';
+    const goodPlanItem = {item_id: 'g1', uid: '1111111111111111', kind: '目标', when: '', state: '', body: '【MyLifeOS 规划目标 v1】\n- 标题：甲\n- 状态：进行中\n- 进度：0\n- 说明：\n- 结果：', links: []};
+    const okPlan = await sendObj({id: 'ok-plan-1', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [goodPlanItem]}});
+    out.planSaveValidOk = okPlan.got && okPlan.msg.ok === true;
+    const okRef = await sendObj({id: 'ok-refresh-1', method: 'refresh', params: {}});
+    out.refreshValidOk = okRef.got && okRef.msg.ok === true;
+    const badPlanResults = [
+      await sendObj({id: 'bad-plan-empty', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: []}}),
+      await sendObj({id: 'bad-plan-uid', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [{...goodPlanItem, uid: 'XYZ'}]}}),
+      await sendObj({id: 'bad-plan-upper-uid', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [{...goodPlanItem, uid: 'AAAAAAAAAAAAAAAA'}]}}),
+      await sendObj({id: 'bad-plan-extra-item', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [{...goodPlanItem, extra: 1}]}}),
+      await sendObj({id: 'bad-plan-confirmed-type', method: 'plan_save', params: {batch_id: 'b1', confirmed: 'true', items: [goodPlanItem]}}),
+      await sendObj({id: 'bad-plan-missing-links', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [{item_id: 'x', uid: '1111111111111111', kind: '目标', when: '', state: '', body: 'b'}]}}),
+      await sendObj({id: 'bad-plan-top-extra', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [goodPlanItem], extra: true}}),
+      await sendObj({id: 'bad-plan-item-id', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [{...goodPlanItem, item_id: 'bad id'}]}}),
+    ];
+    out.planBadRejected = badPlanResults.every(r => r.got && r.msg.ok === false);
+    const badRef = await sendObj({id: 'bad-refresh-params', method: 'refresh', params: {extra: 1}});
+    out.refreshBadRejected = badRef.got && badRef.msg.ok === false;
+    const tps = await sendObj({id: 'trap-plan-save-1', method: 'plan_save', params: {batch_id: 'b1', confirmed: true, items: [goodPlanItem]}});
+    out.trapPlanSaveFallback = tps.got && tps.msg.ok === false && tps.msg.error === '无法确认规划批次保存结果，请保留草稿并用原批次重试核对';
     const after1 = await sendObj(chooseObj('after-trap-1'));
     const after2 = await sendObj(saveObj('after-trap-2', 'trap 后正常请求'));
     out.afterTrapWorks = after1.got && after1.msg.ok === true && after2.got && after2.msg.ok === true;

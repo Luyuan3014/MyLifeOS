@@ -34,6 +34,9 @@ export type TodayProps = {
   book?: Snapshot | null
   all?: Record<string, SnapshotRecord>
   save: TodaySave
+  planBatch?: import("./planViewModel").PlanBatchFn
+  refreshArchive?: import("./planViewModel").PlanRefreshFn
+  onPlanLockChange?: (locked: boolean) => void
 }
 
 function VersionRow({ e, achievements, latestSet, nowMs, onOpen }: {
@@ -306,7 +309,7 @@ function MotionRow({ e, nowMs, latestSet, achievements, onOpen }: {
   )
 }
 
-export function Today({ now, rows = [], parts = [], edit, view, select, book, all, save }: TodayProps) {
+export function Today({ now, rows = [], parts = [], edit, view, select, book, all, save, planBatch, refreshArchive, onPlanLockChange }: TodayProps) {
   const safeRows = Array.isArray(rows) ? rows : []
   const safeAll = useMemo(() => {
     if (all && Object.keys(all).length > 0) return all
@@ -502,7 +505,7 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
         textareaRef={composerRef} onChange={updateComposer} onKeyDown={onComposerKeyDown}
         onAddAction={openActionDialog} onSaveExperience={saveExperience} onClearSource={clearSource}
         onOpenNotice={key => select(key)}
-        planner={<AiPlanner text={composerText} sourceKey={sourceKey ?? undefined} save={save} onSaved={onAiSaved} />} />
+        planner={<AiPlanner text={composerText} sourceKey={sourceKey ?? undefined} save={save} onSaved={onAiSaved} book={book} rows={safeRows} all={safeAll} planBatch={planBatch} refreshArchive={refreshArchive} onPlanLockChange={onPlanLockChange} onOpenPlan={() => view("规划")} onOpenKey={key => select(key)} />} />
 
       <RecentRecords items={recent} achievements={achievements} nowMs={nowMs}
         onOpen={select} onViewAll={() => view("全部")} onPick={pickRecent} />
