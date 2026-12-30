@@ -205,6 +205,250 @@ pub struct ExportOutcome {
     pub message: str = "",
 }
 
+@derive(std.Json, Eq)
+pub struct PlanSaveItemInput {
+    pub item_id: str
+    pub uid: str
+    pub kind: str
+    pub when: str = ""
+    pub state: str = ""
+    pub body: str
+    pub links: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct PlanItemOutcome {
+    pub item_id: str
+    pub ok: bool = false
+    pub reused: bool = false
+    pub key: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PlanSaveOutcome {
+    pub batch_id: str
+    pub snapshot: Snapshot
+    pub items: Vec<PlanItemOutcome> = []
+}
+
+priv fn plan_has_str(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle { return true }
+    }
+    false
+}
+
+priv fn plan_safe_token(s: str) -> bool {
+    if s.len() == 0u64 || s.len() > 64u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn plan_links_same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a {
+        if !plan_has_str(b, x) { return false }
+    }
+    true
+}
+
+priv fn plan_preflight_body(item: PlanSaveItemInput) -> Option<str> {
+    if item.state.len() != 0u64 {
+        return .Some("规划条目的 state 字段须留空（状态保存在正文）。")
+    }
+    if item.links.len() > mylifeos.core.MAX_PLAN_LINKS {
+        return .Some("关联记录不能超过 256 条。")
+    }
+    for j in 0..item.links.len() {
+        let k = item.links[j]
+        let ek = mylifeos.core.parse_exact_key(k)
+        if ek is .Some(e) {
+            if e.uid == item.uid { return .Some("不能关联本条目自身编号。") }
+        } else {
+            return .Some("关联编号不是合法的精确版本编号：${k}")
+        }
+        for m in j + 1u64..item.links.len() {
+            if item.links[m] == k { return .Some("关联列表存在重复编号：${k}") }
+        }
+    }
+    let wr = try mylifeos.core.validate_plan_when(item.when)
+    match wr {
+        .Err(e) => return .Some(e.message()),
+        .Ok(_) => (),
+    }
+    let br: Result<(), mylifeos.core.ArchiveError> =
+        if item.kind == "目标" {
+            if !mylifeos.core.is_plan_goal_body(item.body) {
+                return .Some("目标条目正文首行须为规划目标标记。")
+            }
+            try mylifeos.core.validate_plan_goal_body(item.body)
+        } else if item.kind == "项目" {
+            if mylifeos.core.is_milestone_body(item.body) {
+                try mylifeos.core.validate_plan_milestone_body(item.body)
+            } else if mylifeos.core.is_plan_project_body(item.body) {
+                try mylifeos.core.validate_plan_project_body(item.body)
+            } else if mylifeos.core.is_plan_action_body(item.body) {
+                try mylifeos.core.validate_plan_action_body(item.body)
+            } else {
+                return .Some("项目条目正文须使用规划项目、里程碑或今日行动规范首行标记。")
+            }
+        } else {
+            return .Some("规划批量保存仅接受「目标」或「项目」类型条目。")
+        }
+    match br {
+        .Err(e) => return .Some(e.message()),
+        .Ok(_) => (),
+    }
+    let pk = mylifeos.core.plan_parent_of_body(item.body)
+    if pk.len() > 0u64 && !plan_has_str(item.links, pk) {
+        return .Some("正文「上级」${pk} 未同时列入关联列表。")
+    }
+    .None
+}
+
+pub fn Session.save_plan(
+    mut s: Session,
+    batch_id: str,
+    items: Vec<PlanSaveItemInput>,
+    confirmed: bool,
+) -> Result<PlanSaveOutcome, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+    if !confirmed {
+        return .Err("未确认规划写入，已拒绝保存（未写入任何文件）。")
+    }
+    if !plan_safe_token(batch_id) {
+        return .Err("批次编号无效（1 至 64 位字母、数字或 . _ -），未写入任何文件。")
+    }
+    if items.len() == 0u64 || items.len() > 64u64 {
+        return .Err("规划批次条目数量须为 1 至 64 条，未写入任何文件。")
+    }
+    for i in 0..items.len() {
+        let item = items[i]
+        if !plan_safe_token(item.item_id) {
+            return .Err("批次内第 ${i + 1u64} 条的 item_id 无效，未写入任何文件。")
+        }
+        if !mylifeos.core.is_plan_uid(item.uid) {
+            return .Err("条目 ${item.item_id} 的 uid 须为 16 位小写十六进制，未写入任何文件。")
+        }
+        for j in i + 1u64..items.len() {
+            if items[j].item_id == item.item_id || items[j].uid == item.uid {
+                return .Err("批次内条目编号 item_id 或记录编号 uid 重复，未写入任何文件。")
+            }
+        }
+        let pre = plan_preflight_body(item)
+        if pre is .Some(msg) {
+            return .Err("条目 ${item.item_id} 校验失败：${msg}（整批未写入）")
+        }
+        for k in item.links {
+            let ku = k[0..16u64]
+            for j in 0..items.len() {
+                if items[j].uid == ku && j >= i {
+                    return .Err("条目 ${item.item_id} 关联了批次内未先写入的条目（须按目标→项目→里程碑→行动顺序排列），整批未写入。")
+                }
+            }
+        }
+    }
+
+    let book_opt = std.mem.take(mut s.book)
+    let book = match book_opt {
+        .Some(b) => b,
+        .None => return .Err("档案已变更，请先打开档案。"),
+    }
+    let init_reload = try book.reload()
+    match init_reload {
+        .Err(e) => {
+            s.book = .Some(book)
+            return .Err(e.message())
+        },
+        .Ok(_) => (),
+    }
+
+    let outcomes: Vec<PlanItemOutcome> = []
+    let failed_uids: Vec<str> = []
+    let last_key = ""
+    for i in 0..items.len() {
+        let item = items[i]
+        let dep_err = ""
+        for k in item.links {
+            let ku = k[0..16u64]
+            if plan_has_str(failed_uids, ku) {
+                dep_err = "依赖的批次条目（${k}）未成功写入，本项未写入。"
+                break
+            }
+        }
+        if dep_err.len() > 0u64 {
+            outcomes.push(PlanItemOutcome { item_id: item.item_id.clone(), ok: false, reused: false, key: "", error: dep_err.clone() })
+            failed_uids.push(item.uid.clone())
+            continue
+        }
+        let ex_idx = u64.MAX
+        for j in 0..book.records.len() {
+            if book.records[j].uid == item.uid && book.records[j].version == 1u64 {
+                ex_idx = j
+                break
+            }
+        }
+        if ex_idx != u64.MAX {
+            let ex = book.records[ex_idx]
+            let same = ex.kind == item.kind && ex.when == item.when && ex.state == item.state &&
+                ex.body == mylifeos.core.normalize_newlines(item.body) && plan_links_same(ex.links, item.links)
+            if same {
+                let k = ex.key()
+                last_key = k.clone()
+                outcomes.push(PlanItemOutcome { item_id: item.item_id.clone(), ok: true, reused: true, key: k, error: "" })
+            } else {
+                outcomes.push(PlanItemOutcome {
+                    item_id: item.item_id.clone(), ok: false, reused: false, key: "",
+                    error: "记录编号 ${item.uid} 已存在但内容不一致，未覆盖或重复写入。",
+                })
+                failed_uids.push(item.uid.clone())
+            }
+            continue
+        }
+        let sr: Result<mylifeos.core.Record, mylifeos.core.ArchiveError> =
+            try book.save_new_uid(item.body, item.kind, item.when, item.links, item.uid)
+        match sr {
+            .Ok(rec) => {
+                let k = rec.key()
+                last_key = k.clone()
+                outcomes.push(PlanItemOutcome { item_id: item.item_id.clone(), ok: true, reused: false, key: k, error: "" })
+            },
+            .Err(e) => {
+                outcomes.push(PlanItemOutcome { item_id: item.item_id.clone(), ok: false, reused: false, key: "", error: e.message() })
+                failed_uids.push(item.uid.clone())
+            },
+        }
+    }
+    let selected: Option<str> = if last_key.len() > 0u64 { .Some(last_key.clone()) } else { .None }
+    let snap = snapshot_of(book, selected)
+    s.book = .Some(book)
+    .Ok(PlanSaveOutcome { batch_id: batch_id.clone(), snapshot: snap, items: outcomes })
+}
+
+pub fn Session.refresh(mut s: Session) -> Result<Snapshot, str> needs { std.sys.Fs } {
+    let book_opt = std.mem.take(mut s.book)
+    let book = match book_opt {
+        .Some(b) => b,
+        .None => return .Err("请先打开档案。"),
+    }
+    let r = try book.reload()
+    match r {
+        .Ok(_) => {
+            let snap = snapshot_of(book, .None)
+            s.book = .Some(book)
+            .Ok(snap)
+        },
+        .Err(e) => {
+            s.book = .Some(book)
+            .Err(e.message())
+        },
+    }
+}
+
 pub fn Session.resume_preview(s: Session, draft: mylifeos.core.ResumeDraftInput) -> Option<mylifeos.core.ResumePreview> {
     if s.book is .Some(book) {
         let paths: Vec<str> = [book.root.clone(), s.app_root.clone()]

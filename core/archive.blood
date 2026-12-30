@@ -664,6 +664,33 @@ pub fn Archive.save(
     links: Vec<str>,
     previous: Option<Record>,
 ) -> Record needs { std.sys.Fs, std.sys.Clock, std.sys.Random, PublishNoReplace } fails { ArchiveError } {
+    a.save_internal(body, kind, when, state, links, previous, .None)?
+}
+
+pub fn Archive.save_new_uid(
+    mut a: Archive,
+    body: str,
+    kind: str,
+    when: str,
+    links: Vec<str>,
+    uid: str,
+) -> Record needs { std.sys.Fs, std.sys.Clock, std.sys.Random, PublishNoReplace } fails { ArchiveError } {
+    if !is_plan_uid(uid) {
+        fail invalid("指定的记录编号须为 16 位小写十六进制。")
+    }
+    a.save_internal(body, kind, when, "", links, .None, .Some(uid.clone()))?
+}
+
+priv fn Archive.save_internal(
+    mut a: Archive,
+    body: str,
+    kind: str,
+    when: str,
+    state: str,
+    links: Vec<str>,
+    previous: Option<Record>,
+    fixed_uid: Option<str>,
+) -> Record needs { std.sys.Fs, std.sys.Clock, std.sys.Random, PublishNoReplace } fails { ArchiveError } {
     a.reload()?
     ensure_record_capacity(a.records.len())?
     let uid: str = ""
@@ -679,24 +706,37 @@ pub fn Archive.save(
         uid = prev.uid.clone()
         version = prev.version + 1u64
     } else {
-        loop (attempt: u64 = 0u64) {
-            if attempt >= 16u64 {
-                fail invalid("无法生成唯一记录编号。")
+        if fixed_uid is .Some(fu) {
+            if latest_index(a.latest, fu) is .Some(_) {
+                fail ArchiveError { kind: ArchiveErrorKind.Conflict, message: "指定编号的记录已存在，无法覆盖。" }
             }
-            let rand = std.sys.Random.bytes(8u64) catch {
-                std.os.Errno { .. } => fail ArchiveError { kind: ArchiveErrorKind.Io, message: "无法生成记录编号。" },
-            }
-            let candidate = hex_lower(rand)
-            let file_used = std.sys.Fs.exists(join_path(a.root, "${candidate}.1.md")) catch {
+            let file_used = std.sys.Fs.exists(join_path(a.root, "${fu}.1.md")) catch {
                 std.sys.IoError { kind, .. } => fail map_io(kind, "检查记录编号失败。"),
             }
-            let used = file_used || latest_index(a.latest, candidate) is .Some(_)
-            if !used {
-                uid = candidate
-                version = 1u64
-                break
+            if file_used {
+                fail ArchiveError { kind: ArchiveErrorKind.Conflict, message: "目标版本已存在，无法覆盖。" }
             }
-            continue(attempt + 1u64)
+            uid = fu.clone()
+        } else {
+            loop (attempt: u64 = 0u64) {
+                if attempt >= 16u64 {
+                    fail invalid("无法生成唯一记录编号。")
+                }
+                let rand = std.sys.Random.bytes(8u64) catch {
+                    std.os.Errno { .. } => fail ArchiveError { kind: ArchiveErrorKind.Io, message: "无法生成记录编号。" },
+                }
+                let candidate = hex_lower(rand)
+                let file_used = std.sys.Fs.exists(join_path(a.root, "${candidate}.1.md")) catch {
+                    std.sys.IoError { kind, .. } => fail map_io(kind, "检查记录编号失败。"),
+                }
+                let used = file_used || latest_index(a.latest, candidate) is .Some(_)
+                if !used {
+                    uid = candidate
+                    version = 1u64
+                    break
+                }
+                continue(attempt + 1u64)
+            }
         }
     }
     let created = now_local_iso()?
@@ -714,6 +754,7 @@ pub fn Archive.save(
         validate_achievement_body(record.body)?
     }
     record.validate(a.records)?
+    validate_plan_for_save(record.kind, record.body, record.when, record.links, a.records, record.uid)?
     if record.kind == "求职" && is_job_jd_body(record.body) {
         validate_job_jd_body(record.body, record.links, a.records)?
     }

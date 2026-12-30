@@ -41,14 +41,17 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── achievement.blood       成果正文格式校验、数字与工时核对、缺口追问与成果快照模型
 │   ├── jobmatch.blood          岗位 JD 正文格式、严格解析与写入侧关联校验（复用求职记录与精确版本链接）
 │   ├── resume.blood            简历草稿格式与校验、条目证据/数字复核、隐私扫描、导出文本与路径边界
+│   ├── plan.blood                规划目标/项目/里程碑/行动首行标记正文格式、上级类型与循环校验、幂等 uid 校验
 │   ├── archive_tests.blood     档案核心测试（真文件系统 + MemFs + 属性）
 │   ├── achievement_tests.blood 证据与成果引擎测试（生命周期、隐私隔离、撤回/缺失、属性往返）
 │   ├── jobmatch_tests.blood    岗位 JD 格式、保存重开、非法拒写与旧库兼容测试
-│   └── resume_tests.blood      简历格式、数字/工时复核、内外分离隐私与导出目标路径测试
+│   ├── resume_tests.blood      简历格式、数字/工时复核、内外分离隐私与导出目标路径测试
+│   └── plan_tests.blood        规划正文往返、保存侧拒写、旧普通目标项目与成果/行动隔离测试（MemFs）
 ├── app/
-│   ├── session.blood           选档/保存会话编排与快照 JSON
+│   ├── session.blood           选档/保存会话编排与快照 JSON、规划批次幂等保存（`Session.save_plan`）与只读刷新（`Session.refresh`）
 │   ├── session_tests.blood     会话与界面桥接口测试
-│   └── resume_session_tests.blood 简历会话保存重开、预览一致性与真实导出落盘测试
+│   ├── resume_session_tests.blood 简历会话保存重开、预览一致性与真实导出落盘测试
+│   └── plan_session_tests.blood 规划批量保存/只读刷新、真实落盘重开、部分失败/I/O 失败与幂等重试测试
 ├── dll/
 │   ├── main.blood              核心 DLL 入口与 C 宿主适配
 │   └── package.blood           核心 DLL 包与 FFI 符号声明
@@ -104,8 +107,8 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) 及 ui/ 下视图组件 | 10 个中文视图与仪表盘带、列表详情、编辑与历史查看、Ctrl+K 本地查找、26 套深浅主题；桥请求类型、超时与选档不确定态保护 | 只读当前快照做展示与纯函数派生，不联网、不拼接文件路径或写盘；主题等界面偏好仅存 localStorage；选档不确定时阻止旧页面保存 |
 | 桌面宿主 [native/webview_host.c](native/webview_host.c)、[native/main.blood](native/main.blood) | WebView2 初始化与本地资源映射、系统目录/确认/另存文件对话框（`mylifeos_host_save_file`）、请求边界校验（含 `resume_preview`、`export_resume` 参数）、响应 UTF-16 转换与投递、失败兜底；从 EXE 同目录加载核心 DLL | 不写业务规则；不信任页面传入路径；另存对话框只在本人确认导出后弹出，宿主不自行写导出文件；禁用 DevTools、外部导航、新窗口、通用自动填充与密码保存；缺失 Runtime 显示中文错误与微软官方链接 |
 | AI 原生桥 [native/ai_bridge.c](native/ai_bridge.c)、[native/ai_bridge.h](native/ai_bridge.h) | 仅由 C 宿主拦截 `ai_config`、`ai_configure`、`ai_chat`、`ai_cancel`；单条 Windows 通用凭据原子保存地址、模型与密钥；WinHTTP 工作线程执行 OpenAI 兼容请求，分块回传原始响应体 Base64，支持取消、超时、并发与关窗清理 | 不经过 Blood 核心、不改档案格式；网页仍不能直接联网；只允许 https 或 http 回环地址，拒绝重定向、URL 凭据、查询/片段、头注入与非法参数；密钥不回传、不记录、不进入错误文本；未确认、配置不匹配或切换地址未重填密钥时不发起请求 |
-| 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、`Session.resume_preview` / `Session.export_resume` 复核与导出编排（`ExportDialog` 服务）、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000；简历导出只在重新复核通过且与预览一致、路径校验通过后用无覆盖发布写出，不写档案记录文件 |
-| 档案核心 [core/archive.blood](core/archive.blood)、[main.blood](main.blood) | `Archive` 载入/保存/检索、`Record` 解析校验、路径隔离、版本/关联/复核与无覆盖原子发布 | 持有格式与写入不变量；不依赖界面、WebView2 或 AI；Blood 包仅声明 `.Fs/.Clock/.Random` |
+| 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、`Session.save_plan` 规划批次预检与幂等逐项写入、`Session.refresh` 只读重读、`Session.resume_preview` / `Session.export_resume` 复核与导出编排（`ExportDialog` 服务）、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000；规划批次预检失败零文件写入，执行期部分失败逐项如实返回且已写文件不删除；`refresh` 不改盘；简历导出只在重新复核通过且与预览一致、路径校验通过后用无覆盖发布写出，不写档案记录文件 |
+| 档案核心 [core/archive.blood](core/archive.blood)、[plan.blood](core/plan.blood)、[main.blood](main.blood) | `Archive` 载入/保存/检索、`Archive.save_new_uid`（规划批次显式 16 位十六进制 `uid` 版本 1 写入）、`Record` 解析校验、规划正文与上级关系写入侧校验、路径隔离、版本/关联/复核与无覆盖原子发布 | 持有格式与写入不变量；不依赖界面、WebView2 或 AI；规划格式校验只在 `save`/`save_new_uid` 写入路径执行，不阻塞 `open`/`reload` 读取旧文件；Blood 包仅声明 `.Fs/.Clock/.Random` |
 | 私人档案 [第 1 版格式](档案格式.md) | UTF-8 Markdown 文件、格式说明和可选附件 | 文件是原始依据；界面快照、统计结果及未来的索引都应能从档案重建；第 1 版格式保持不变 |
 
 **打开与切换。** 先校验用户选择的路径和实际解析路径，拒绝相同目录、双向嵌套、指回软件目录的联接点或符号链接，以及 Git 仓库内的档案目录。空目录需确认后才写入格式说明。非空目录需通过格式和引用校验。选档先构造候选会话与快照，仅在快照成功投递到页面后才提交；取消或打开失败保留原会话，不回退到软件目录。若页面侧选档超时、响应不确定或收到迟到响应，保存会被阻止，直到重新成功选档。
@@ -113,6 +116,8 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 **读取与检索。** 当前会话把选中档案的全部记录版本送到本机界面内存。常规列表按每条记录的最新版展示，历史查看和证据链接可以定位旧版。应用只展示附件引用，不自动打开附件。将来如需按需加载，只改变读取方式，保留文件语义。响应大小不设人为 64 MiB 上限，仅受 Windows UTF-16 转换 API 有符号 int 范围与可用内存限制。
 
 **写入与修订。** 保存前重新校验目录、重读档案，检查修订依据仍为同类型的最新版本，并在写盘前拒绝超过 10000 个记录版本的档案。写完同目录唯一临时文件并落盘后，通过无覆盖 Win32 原子改名发布，目标已存在时拒绝覆盖。遇到路径失效、格式异常、引用缺失或版本冲突时停止写入并提示用户。修订只追加新版本。请求 JSON 上限 16 MiB、单条正文上限 8 MiB、关联最多 256 条；投递失败或 trap 时保存返回结果不确定提示。
+
+**规划批次保存与只读刷新（会话层）。** `Session.save_plan(batch_id, items, confirmed)` 先要求 `confirmed == true` 并对整批做静态预检（批次号、`item_id`/`uid` 合法且不重复、1–64 条、`state` 为空、规划目标/规划项目/里程碑/行动正文格式、`when` 单行长度、`links` 精确键格式且不重复非自身、`- 上级` 已列入 `links`、批次内引用顺序为父先于子）；任一预检失败返回 `Err`，`s.book` 与磁盘完全不变。通过后先 `reload` 一次保证内存快照反映当前磁盘，再按顺序逐项调用 `Archive.save_new_uid` 写 `<uid>.1.md`：已存在同 `uid` 第 1 版且内容/链接集合一致时直接复用并返回 `reused: true` 和真实 `key`，内容不一致则该项 `ok: false` 不覆盖；单项失败捕获为 `PlanItemOutcome` 而不中断循环，后续 `links` 引用本批失败 `uid` 的条目跳过并记依赖未写入，独立项继续保存。所有返回路径都把 `book` 放回 `s.book`（循环内只用 `try ... Result` 捕获、不用提前返回的 `?`），最后返回含完整快照与各条真实精确键的 `PlanSaveOutcome`。`Session.refresh` 只做 `book.reload()`（复核路径与目录 `root_id`）并返回 `Snapshot`，不写任何文件。规划条目不使用 `Record.state`（保持非判断 `state == ""`），状态、进度、条件与结果全部在带固定首行标记的正文里；第 1 版档案说明首行不变，无标记的普通目标/项目正文照旧读写。
 
 **桥与信任边界。** 页面运行在 `https://app.mylifeos.local` 的本地虚拟主机映射下（`DENY_CORS`），CSP 禁止外部连接、内联脚本与表单提交。宿主仅接受该 origin 的消息，校验 UTF-8、NUL、字段类型与长度上限，拒绝重入和重复响应；档案校验与写盘由 Blood 核心负责。档案与简历操作使用 `choose`、`save`、`resume_preview`、`export_resume`，页面不能指定任意文件路径。AI 配置和对话由下述原生 AI 桥单独处理。
 
