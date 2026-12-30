@@ -212,3 +212,135 @@ test("headingOf 对严格行动记录显示本人填写的重点，其他记录�
   assert.equal(headingOf(fakeRecord({ kind: "经历", body: actionBody })), "【MyLifeOS 今日行动 v1】")
   assert.equal(headingOf(fakeRecord({ kind: "项目", body: "【MyLifeOS 今日行动 v1】\n- 重点：缺字段" })), "【MyLifeOS 今日行动 v1】")
 })
+
+test("Today 首页渲染：单一输入、空提醒隐藏、真实待复核可达、统计折叠", () => {
+  const todayOutfile = join(temp, "today.cjs")
+  esbuild.buildSync({
+    stdin: {
+      contents: `
+        export {createElement} from "react"
+        export {renderToStaticMarkup} from "react-dom/server"
+        export {Today} from "./today.tsx"
+        export {newActionSeed, actionSeedClearsComposer} from "./todayActions.tsx"
+      `,
+      resolveDir: uiDir,
+      loader: "tsx",
+    },
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    jsx: "automatic",
+    outfile: todayOutfile,
+    logLevel: "silent",
+  })
+  const hadWindow = "window" in globalThis
+  const previousWindow = globalThis.window
+  if (!hadWindow) globalThis.window = { addEventListener() {}, removeEventListener() {} }
+  let todayModule
+  try { todayModule = require(todayOutfile) }
+  finally {
+    if (!hadWindow) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+  const { createElement, renderToStaticMarkup, Today, newActionSeed, actionSeedClearsComposer } = todayModule
+  const localIso = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min, 0, 0).toISOString()
+  const record = (o = {}) => ({
+    uid: o.uid || "u1", version: o.version ?? 1, kind: o.kind || "经历",
+    created: o.created || localIso(2026, 12, 30, 9, 0), when: o.when || "",
+    state: o.state || "", links: o.links || [], body: o.body || "虚构正文",
+    key: o.key || `${o.uid || "u1"}.${o.version ?? 1}`, review: o.review || false,
+  })
+  const actionBody = (focus, next, status, review = "") =>
+    `【MyLifeOS 今日行动 v1】\n- 重点：${focus}\n- 下一步：${next}\n- 状态：${status}\n- 回看：${review}`
+  const props = (rows, allRecords = rows) => {
+    const all = Object.fromEntries(allRecords.map(r => [r.key, r]))
+    return {
+      now: new Date(2026, 11, 30, 10, 0),
+      rows,
+      parts: [],
+      edit() {}, view() {}, select() {},
+      save: async () => ({ ok: true, key: null }),
+      book: {
+        folder: "D:/虚构/首页测试", kinds: ["经历", "求职", "项目", "判断", "目标"],
+        states: [], records: allRecords, latest: rows.map(r => r.key), selected: null, achievements: [],
+      },
+      all,
+    }
+  }
+
+  const empty = renderToStaticMarkup(createElement(Today, props([])))
+  assert.ok(empty.includes('data-today-composer'))
+  assert.ok(empty.includes('id="today-composer-input"'))
+  assert.ok(empty.includes('加入今日'))
+  assert.ok(empty.includes('记一句经历'))
+  assert.ok(empty.includes('data-ai-planner'))
+  assert.ok(empty.includes('data-ai-settings'))
+  assert.ok(empty.includes('AI 帮我想第一步'))
+  assert.ok(empty.includes('AI 设置'))
+  const actionRow = empty.match(/<div class="today-composer-actions"[^>]*>([\s\S]*?)<\/div>/)?.[1] || ""
+  for (const label of ["AI 帮我想第一步", "AI 设置", "加入今日", "记一句经历"]) assert.ok(actionRow.includes(label), `操作行缺少 ${label}`)
+  assert.ok(actionRow.includes('data-today-add') && actionRow.includes('data-today-experience'))
+  assert.ok(actionRow.includes('title="回车加入今日，Shift+回车换行"'), "快捷键提示改为图标 title")
+  assert.ok(!empty.includes('<form'), "首页输入区不包 form，避免与 AI 弹层嵌套")
+  const heroCopy = empty.match(/<div class="today-hero-copy">([\s\S]*?)<\/div>/)?.[1] || ""
+  assert.ok(!heroCopy.includes('<p'), "首页不再重复副标题")
+  assert.ok(!empty.includes('data-today-actions'))
+  assert.ok(!empty.includes('data-today-recent'))
+  assert.ok(!empty.includes('data-today-notes'))
+  assert.ok(!empty.includes('today-review-trigger'))
+
+  const experience = record({ uid: "e1", key: "e1.1", created: localIso(2026, 12, 30, 9, 20), body: "和同事对齐首页评审\n先做离线流程" })
+  const job = record({ uid: "j1", key: "j1.1", kind: "求职", created: localIso(2026, 12, 29, 16, 40), body: "投递产品经理岗位" })
+  const active = record({
+    uid: "a1", key: "a1.1", kind: "项目", created: localIso(2026, 12, 30, 9, 45), links: ["j1.1", "e1.1"],
+    body: actionBody("把求职材料改到能投出去", "改完第一条项目经历", "进行中"),
+  })
+  const activeHtml = renderToStaticMarkup(createElement(Today, props([experience, job, active])))
+  assert.ok(activeHtml.includes('今天先推进这一件'))
+  assert.ok(activeHtml.includes('完成并回看'))
+  assert.ok(activeHtml.includes('接着做'))
+  assert.ok(activeHtml.includes('j1.1') && activeHtml.includes('e1.1'), "行动展示精确版本依据")
+  assert.ok(activeHtml.includes('统计与旧活动'))
+  const statsTag = activeHtml.match(/<details[^>]*data-today-notes[^>]*>/)?.[0] || ""
+  assert.ok(statsTag.includes("today-more"), "统计与旧活动入口存在")
+  assert.ok(!/\sopen(?:=|\s|>)/.test(statsTag), "统计与旧活动默认折叠")
+  assert.ok(!activeHtml.includes('today-review-trigger'), "无真实待复核时不显示入口")
+  assert.ok(!activeHtml.includes('data-section="stale"'), "空长期提醒不渲染")
+  assert.ok(!activeHtml.includes('<form'))
+
+  const historicalDone = record({
+    uid: "a2", key: "a2.1", kind: "项目", created: localIso(2026, 12, 29, 9, 0),
+    body: actionBody("整理旧作品集", "补两张图", "已完成", "已经补完两张图"),
+  })
+  const doneHtml = renderToStaticMarkup(createElement(Today, props([experience, historicalDone])))
+  assert.ok(doneHtml.includes('没有进行中的行动'))
+  assert.ok(!doneHtml.includes('今天的行动已完成'), "历史已完成不能冒充今天已完成")
+  assert.ok(doneHtml.includes('继续下一步'))
+
+  const resume = record({
+    uid: "r1", key: "r1.1", kind: "求职", created: localIso(2026, 12, 30, 9, 30),
+    body: "【MyLifeOS 简历草稿 v1】\n- 简历标题：产品简历\n- 目标岗位：产品经理\n- 来源岗位：0123456789abcdef.1\n- 要求：推动落地\n- 条目：完成流程梳理\n- 备注：内部私人备注不可发送\n- 核对：已核对\n- 依据：0123456789abcdef.1",
+  })
+  const structuredHtml = renderToStaticMarkup(createElement(Today, props([experience, resume])))
+  assert.ok(!structuredHtml.includes('内部私人备注'), "简历内部备注不进入首页续做")
+  assert.ok(!structuredHtml.includes('0123456789abcdef.1'), "结构化关联编号不进入首页续做")
+  assert.ok(actionSeedClearsComposer(newActionSeed({ focus: "来自输入", fromComposer: true })))
+  assert.ok(!actionSeedClearsComposer(newActionSeed({ focus: "编辑其他行动" })))
+
+  const oldExperience = record({ uid: "e2", version: 1, key: "e2.1", created: localIso(2026, 12, 28, 9, 0), body: "旧版经历" })
+  const newExperience = record({ uid: "e2", version: 2, key: "e2.2", created: localIso(2026, 12, 30, 9, 0), body: "新版经历" })
+  const staleJudgment = record({
+    uid: "j2", key: "j2.1", kind: "判断", created: localIso(2026, 12, 29, 9, 0),
+    state: "已确认", review: true, links: ["e2.1"], body: "我适合做流程产品",
+  })
+  const reviewHtml = renderToStaticMarkup(createElement(Today, props([newExperience, staleJudgment], [oldExperience, newExperience, staleJudgment])))
+  assert.ok(reviewHtml.includes('today-review-trigger'))
+  assert.ok(reviewHtml.includes('aria-controls="today-review-panel"'))
+  assert.ok(reviewHtml.includes('待处理 1'))
+
+  const staleGoal = record({ uid: "g1", key: "g1.1", kind: "目标", created: localIso(2026, 12, 10, 9, 0), body: "保持每周两次运动" })
+  const staleHtml = renderToStaticMarkup(createElement(Today, props([staleGoal, experience])))
+  assert.ok(staleHtml.includes('data-section="stale"'))
+  assert.ok(staleHtml.includes('长期未更新提醒'))
+  assert.ok(/<details[^>]*data-today-notes[^>]*>/.test(staleHtml))
+})

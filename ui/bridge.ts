@@ -1,3 +1,5 @@
+import { createAiStreamDecoder, validateChatPrompt, type AiStreamDecoder } from "./aiModel"
+
 export type SaveValues = {
   kind: string
   when: string
@@ -145,13 +147,20 @@ export type ChooseResult = Snapshot | null | BridgeError
 export type SaveResult = Snapshot | BridgeError
 export type ResumePreviewResult = ResumePreview | BridgeError
 export type ExportResumeResult = ExportOutcome | BridgeError
-export type BridgeMethod = "choose" | "save" | "resume_preview" | "export_resume"
+export type AiConfig = {baseUrl: string; model: string; hasKey: boolean}
+export type AiConfigResult = AiConfig | BridgeError
+export type AiChatParams = {baseUrl: string; model: string; prompt: string; confirmed: true}
+export type AiChatOutcome = {ok: true; content: string} | {cancelled: true} | BridgeError
+export type AiChatHandlers = {onText?: (text: string) => void; onId?: (id: string) => void}
+export type AiCancelResult = true | BridgeError
+export type BridgeMethod = "choose" | "save" | "resume_preview" | "export_resume" | "ai_config" | "ai_configure" | "ai_chat" | "ai_cancel"
 
 type Pending = {
   method: BridgeMethod
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: number
+  stream?: {decoder: AiStreamDecoder; onText?: (text: string) => void; lastText: string}
 }
 
 type WebViewHost = {
@@ -159,7 +168,7 @@ type WebViewHost = {
   addEventListener: (type: string, listener: (event: {data: unknown}) => void) => void
 }
 
-type BridgeResponse = {id?: unknown; ok?: unknown; data?: unknown; error?: unknown}
+type BridgeResponse = {id?: unknown; ok?: unknown; data?: unknown; error?: unknown; chunk?: unknown}
 
 declare global {
   interface Window {
@@ -217,6 +226,12 @@ function isExportOutcome(value: unknown): value is ExportOutcome {
     typeof o.path === "string" && typeof o.bytes === "number" && typeof o.message === "string"
 }
 
+function isAiConfig(value: unknown): value is AiConfig {
+  if (!value || typeof value !== "object") return false
+  const c = value as Record<string, unknown>
+  return typeof c.baseUrl === "string" && typeof c.model === "string" && typeof c.hasKey === "boolean"
+}
+
 function errorText(value: unknown, fallback: string): string {
   return typeof value === "string" && value ? value : fallback
 }
@@ -245,8 +260,26 @@ if (host?.addEventListener) {
       }
       return
     }
+    if (entry.method === "ai_chat") {
+      onAiChatMessage(id, entry, response)
+      return
+    }
     clearTimeout(entry.timer)
     pending.delete(id)
+    if (entry.method === "ai_config" || entry.method === "ai_configure") {
+      const resolve = entry.resolve as (value: AiConfigResult) => void
+      if (response.ok === true && isAiConfig(response.data)) resolve(response.data)
+      else if (response.ok === false) resolve({error: errorText(response.error, "AI 配置操作失败，请重试。")})
+      else resolve({error: entry.method === "ai_config" ? "未能读取 AI 配置，请重试。" : "未能确认配置保存结果，请重试。"})
+      return
+    }
+    if (entry.method === "ai_cancel") {
+      const resolve = entry.resolve as (value: AiCancelResult) => void
+      if (response.ok === true && response.data === true) resolve(true)
+      else if (response.ok === false) resolve({error: errorText(response.error, "停止请求失败。")})
+      else resolve({error: "未能确认停止请求。"})
+      return
+    }
     if (entry.method === "choose") {
       const resolve = entry.resolve as (value: ChooseResult) => void
       if (response.ok === true) {
@@ -294,6 +327,58 @@ if (host?.addEventListener) {
   })
 }
 
+function cancelNativeRequest(requestId: string) {
+  void request<AiCancelResult>("ai_cancel", {requestId}, 15000).catch(() => {})
+}
+
+function pushAiText(stream: NonNullable<Pending["stream"]>, finalContent?: string) {
+  const latest = finalContent === undefined ? stream.decoder.text() : finalContent
+  if (latest === stream.lastText) return
+  stream.lastText = latest
+  try { stream.onText?.(latest) } catch { /* 界面回调失败不影响流处理 */ }
+}
+
+function onAiChatMessage(id: string, entry: Pending, response: BridgeResponse) {
+  const stream = entry.stream!
+  const resolve = entry.resolve as (value: AiChatOutcome) => void
+  if (response.ok !== true && response.ok !== false) {
+    if (typeof response.chunk !== "string") {
+      clearTimeout(entry.timer)
+      pending.delete(id)
+      cancelNativeRequest(id)
+      resolve({error: "AI 返回格式无法识别，请重试。"})
+      return
+    }
+    const fed = stream.decoder.push(response.chunk)
+    if (fed.error) {
+      clearTimeout(entry.timer)
+      pending.delete(id)
+      cancelNativeRequest(id)
+      resolve({error: fed.error})
+      return
+    }
+    pushAiText(stream)
+    return
+  }
+  clearTimeout(entry.timer)
+  pending.delete(id)
+  if (response.ok === false) {
+    resolve({error: errorText(response.error, "AI 请求失败，请重试。")})
+    return
+  }
+  if (response.data !== true) {
+    resolve({error: "AI 返回格式无法识别，请重试。"})
+    return
+  }
+  const result = stream.decoder.finish()
+  if ("error" in result) {
+    resolve({error: result.error})
+    return
+  }
+  pushAiText(stream, result.content)
+  resolve({ok: true, content: result.content})
+}
+
 window.addEventListener("pagehide", () => cleanup("窗口已关闭。"))
 window.addEventListener("beforeunload", () => cleanup("窗口已关闭。"))
 
@@ -337,5 +422,50 @@ export const bridge = {
   exportResume: (draft: ResumeDraftInput, expectedText: string, confirmed: boolean): Promise<ExportResumeResult> => {
     if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
     return request<ExportResumeResult>("export_resume", {draft, expected_text: expectedText, confirmed}, 300000)
+  },
+  aiConfig: (): Promise<AiConfigResult> => request<AiConfigResult>("ai_config", {}, 15000),
+  aiConfigure: (baseUrl: string, model: string, apiKey: string | null): Promise<AiConfigResult> =>
+    request<AiConfigResult>("ai_configure", {baseUrl, model, apiKey}, 30000),
+  aiChat: (params: AiChatParams, handlers?: AiChatHandlers): Promise<AiChatOutcome> => {
+    if (!params || params.confirmed !== true) return Promise.resolve({error: "需要本人明确确认后才能发送。"})
+    if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
+    const invalid = validateChatPrompt(params.prompt)
+    if (invalid) return Promise.resolve({error: invalid})
+    if (!available || !host) return Promise.reject(new Error("桌面桥不可用。"))
+    const id = `req-${++nextId}`
+    handlers?.onId?.(id)
+    const decoder = createAiStreamDecoder()
+    const outgoing = {baseUrl: params.baseUrl, model: params.model, prompt: params.prompt, confirmed: true}
+    return new Promise<AiChatOutcome>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        if (!pending.has(id)) return
+        pending.delete(id)
+        cancelNativeRequest(id)
+        reject(new Error("AI 请求超时，请重试。"))
+      }, 300000)
+      pending.set(id, {
+        method: "ai_chat", resolve: (value: unknown) => resolve(value as AiChatOutcome), reject, timer,
+        stream: {decoder, onText: handlers?.onText, lastText: ""},
+      })
+      try {
+        host.postMessage(JSON.stringify({id, method: "ai_chat", params: outgoing}))
+      } catch (error) {
+        clearTimeout(timer)
+        pending.delete(id)
+        reject(error instanceof Error ? error : new Error("无法发送请求。"))
+      }
+    })
+  },
+  aiCancel: (requestId: string): Promise<AiCancelResult> => {
+    const entry = pending.get(requestId)
+    if (entry && entry.method === "ai_chat") {
+      clearTimeout(entry.timer)
+      pending.delete(requestId)
+      const resolve = entry.resolve as (value: AiChatOutcome) => void
+      resolve({cancelled: true})
+    }
+    if (!available || !host) return Promise.resolve({error: "桌面桥不可用。"})
+    return request<AiCancelResult>("ai_cancel", {requestId}, 15000)
+      .catch(error => ({error: error instanceof Error && error.message ? error.message : "停止请求发送失败。"}))
   },
 }
