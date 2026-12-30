@@ -10,12 +10,12 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $SetupRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$BloodVersionPin = '0.0.26'
+$BloodVersionPin = '0.0.28'
 $LlvmVersionPin = '23.1.7'
 $NodeVersionPin = '24.24.0'
-$BloodZipSha256 = '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb'
-$BloodSumsSha256 = '52d9e93dadad7a858957e3ec37fc831cbd6251f8b777c04eb5026dcd41285f61'
-$BloodInstallerSha256 = '1c80c4dfb0140b60b75ca2821d3651321e045806b4325b7913be9db40be9d156'
+$BloodZipSha256 = '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b'
+$BloodSumsSha256 = '4aeba791cf32f29ca111e3b9774d04d0cbb91a7f79244fd4e271384c8a890150'
+$BloodInstallerSha256 = 'f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af'
 $NodeZipSha256 = '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'
 $LlvmMsiSha256 = 'cd0b22824b56c238f1049d87d62e849469b1cc8e8101b594e1d96d66d12ddbac'
 $WebViewBootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'

@@ -1,6 +1,6 @@
 # MyLifeOS · Blood 迁移实施方案
 
-> **当前完成状态（2026-12-29，Phase 3 已完成）**：本方案已按第 9 节完成迁移与验收，旧入口、旧依赖、开发期差分脚本与 `work/` 临时物已清理。当前可运行入口为 `dist/MyLifeOS.exe`，必须与同目录 `webview_core.dll`、`档案格式.md`、`ui/dist/`、`manifest.json` 整体复制；构建、测试、离线运行与限制见 [README](README.md)，当前架构见 [ARCHITECTURE](ARCHITECTURE.md)。下文为**原方案历史记录**，保留原正文以追溯决策；与当前发布/工作区不一致处，以本状态块、README 与 ARCHITECTURE 为准。
+> **当前完成状态（2026-12-29，Phase 3 已完成；2026-12-30 工具链升级至 Blood 0.0.28）**：本方案已按第 9 节完成迁移与验收，旧入口、旧依赖、开发期差分脚本与 `work/` 临时物已清理。当前可运行入口为 `dist/MyLifeOS.exe`，必须与同目录 `webview_core.dll`、`档案格式.md`、`ui/dist/`、`manifest.json` 整体复制；构建、测试、离线运行与限制见 [README](README.md)，当前架构见 [ARCHITECTURE](ARCHITECTURE.md)。下文为**原方案历史记录**，保留原正文以追溯决策；与当前发布/工作区不一致处，以本状态块、README 与 ARCHITECTURE 为准。
 >
 > **已批准差异与实际落地**：
 > - 已批准采用同目录 Blood 核心 DLL：`MyLifeOS.exe` 从自身目录加载 `webview_core.dll`（取代早期单 exe 内嵌核心的设想）；`dll/package.blood` 构建核心 DLL，`native/package.blood` 构建宿主 EXE。

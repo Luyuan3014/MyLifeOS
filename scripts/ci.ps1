@@ -124,7 +124,7 @@ function Get-CiStageSet([string]$Root, [string]$PwshExe, [string]$ReportDir, [st
         [ordered]@{
             name = 'core-tests'
             run = ({
-                $bloodExe = if ($env:BLOOD_EXE) { $env:BLOOD_EXE } else { Join-Path $env:LOCALAPPDATA 'Blood\toolchains\v0.0.26\bin\blood.exe' }
+                $bloodExe = if ($env:BLOOD_EXE) { $env:BLOOD_EXE } else { Join-Path $env:LOCALAPPDATA 'Blood\toolchains\v0.0.28\bin\blood.exe' }
                 $env:BLOOD_OFFLINE = '1'
                 $env:BLOOD_TOOLCHAIN_AUTO = '0'
                 Invoke-NativeStep $bloodExe @('check', '--offline') $filterRoot

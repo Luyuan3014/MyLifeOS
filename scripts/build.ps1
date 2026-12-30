@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $LlvmVersion = '23.1.7'
-$BloodVersion = '0.0.26'
+$BloodVersion = '0.0.28'
 function Get-BloodPackageVersion([string]$Package) {
     $text = Get-Content -LiteralPath (Join-Path $Root $Package) -Raw -Encoding utf8
     if ($text -notmatch '(?m)^\s*version:\s*"(\d+\.\d+\.\d+)"\s*$') {

@@ -1,6 +1,6 @@
 # MyLifeOS
 
-**本地个人档案 · Pulse 界面**　｜　Windows · Blood 0.0.26 · WebView2
+**本地个人档案 · Pulse 界面**　｜　Windows · Blood 0.0.28 · WebView2
 
 从 [GitHub Releases](https://github.com/Luyuan3014/MyLifeOS/releases/latest) 下载 Windows x64 便携 ZIP，完整解压到独立的程序目录，运行 `MyLifeOS.exe`。需要 Windows 10/11 和 WebView2 Runtime。升级前关闭旧程序，保留原档案目录，解压新版本后重新选档。
 
@@ -33,7 +33,7 @@ MyLifeOS 是面向个人的长期私人档案与决策助手。让今天记下�
 - Node.js 与 npm（仅用于构建前端）。
 - LLVM Clang 16+ 工具链：`clang`、`lld-link`、`llvm-ar`、`llvm-dlltool`、`llvm-readobj`，可在 `PATH` 中，也可通过 `LLVM_BIN` 指向工具目录。
 - Visual Studio C++ Build Tools（MSVC 工具链）与 Windows SDK（Blood 链接 UCRT 与 Windows 库需要）。
-- Blood `0.0.26` 并排安装于 `%LOCALAPPDATA%\Blood\toolchains\v0.0.26\bin\blood.exe`；构建脚本会精确核对版本。
+- Blood `0.0.28` 并排安装于 `%LOCALAPPDATA%\Blood\toolchains\v0.0.28\bin\blood.exe`；构建脚本会精确核对版本。
 - 系统已安装 Microsoft Edge WebView2 Evergreen Runtime。缺失时程序会显示中文错误与微软官方安装链接：<https://developer.microsoft.com/microsoft-edge/webview2/>。
 - WebView2 编译 SDK 固定为 `1.0.4443.33`。缓存为空时，`scripts/build.ps1` 会从指定的 NuGet 地址下载并核对固定 SHA-256，哈希不符立即停止；无需手工准备 SDK。
 
@@ -51,7 +51,7 @@ pwsh -NoProfile -File scripts/setup-windows.ps1 -CheckOnly
 - **LLVM 全工具集**：必须同一目录具备 `clang`、`lld-link`、`llvm-ar`、`llvm-dlltool`、`llvm-readobj`（Clang 16+）。依次检查 `LLVM_BIN`（显式指定不完整时报错）、本机并排 `23.1.7`、`C:\Program Files\LLVM\bin`（GitHub 托管 runner 已预装完整 LLVM）、VS 自带 LLVM 与 `PATH`。全部缺失时才下载固定 `LLVM 23.1.7` 官方 MSI（核对固定 SHA-256），用 `msiexec /a` 解包到 `%LOCALAPPDATA%\Programs\LLVM\23.1.7`，不做系统级 MSI 注册。
 - **MSVC 与 Windows SDK**：用 `vswhere` 核对 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`，并检查 Windows SDK `um/x64`、`ucrt/x64` 库与头文件；缺失时用官方 VS Build Tools 引导程序（先校验微软 Authenticode 签名）安装 `VCTools` 工作负载。
 - **WebView2 Runtime**：按微软官方方式读取注册表 `pv` 版本；缺失时下载官方 Evergreen Bootstrapper（`LinkId=2124703`，校验微软签名）执行 `/silent /install`。编译用 WebView2 SDK `1.0.4443.33` 仍由 `scripts/build.ps1` 下载并核对固定 SHA-256。
-- **Blood `0.0.26`**：复用 `BLOOD_EXE` 指定路径、`%LOCALAPPDATA%\Blood\toolchains\v0.0.26` 或 `%LOCALAPPDATA%\Programs\Blood` 下版本精确匹配的 `blood.exe`；缺失时下载官方 `blood-0.0.26-windows-x86_64.zip`、`SHA256SUMS.txt` 和固定标签的 `install.ps1`，先自行核对三者固定 SHA-256，再交给官方安装器用 `-ArchivePath -ChecksumsPath -ExpectedSha256 -NoPathUpdate` 校验并排安装到默认目录。安装器的 stdout/`Write-Host` 输出只汇入阶段日志，不混入安装函数返回值；安装器退出码非零即原样报错中止。`scripts/build.ps1` 支持 `BLOOD_EXE` 覆盖可执行文件路径（仍强制校验 `0.0.26` 版本），并在 `manifest.json` 的 `toolchain.llvm` 记录实际 Clang 版本。
+- **Blood `0.0.28`**：复用 `BLOOD_EXE` 指定路径、`%LOCALAPPDATA%\Blood\toolchains\v0.0.28` 或 `%LOCALAPPDATA%\Programs\Blood` 下版本精确匹配的 `blood.exe`；缺失时下载官方 `blood-0.0.28-windows-x86_64.zip`、`SHA256SUMS.txt` 和固定标签的 `install.ps1`，先自行核对三者固定 SHA-256，再交给官方安装器用 `-ArchivePath -ChecksumsPath -ExpectedSha256 -NoPathUpdate` 校验并排安装到默认目录。安装器的 stdout/`Write-Host` 输出只汇入阶段日志，不混入安装函数返回值；安装器退出码非零即原样报错中止。`scripts/build.ps1` 支持 `BLOOD_EXE` 覆盖可执行文件路径（仍强制校验 `0.0.28` 版本），并在 `manifest.json` 的 `toolchain.llvm` 记录实际 Clang 版本。
 - **离线 `verify` 依赖与冷启动证明**：显式设置 `BLOOD_PKG_CACHE`（默认 `%LOCALAPPDATA%\blood\cache\v1\pkgs`，含包内容、Git mirror 与 `.tag`/`.ws` 收据）后，先尝试 `blood pkg fetch --offline`；空缓存时按 `package.lock` 固定 commit 与 BLAKE3 哈希在线执行一次 `blood pkg fetch`，随后设置 `BLOOD_OFFLINE=1` 并在全新临时 `BLOOD_CACHE_DIR` 下运行 `blood test --offline --frozen --list`（仅解析与列出测试、不执行测试），证明后续离线检查无需网络。可通过 `-PkgCacheDir` 指定缓存目录。
 
 已有不完整安装目录保护：当 LLVM 或 Node 因找不到可复用安装而进入补装分支时，只要默认目标路径已存在（目录、普通文件、悬空链接或重解析点），脚本在下载和复制之前就直接报错退出，绝不递归删除或覆盖该路径。请使用者备份并手工处理该残留目录后重试，或改用 `LLVM_BIN` / `PATH` 指定已有完整安装。Blood 的版本升级仍交给官方安装器按固定哈希原子并排升级，不手工删除安装目录。
@@ -119,7 +119,7 @@ pwsh -NoProfile -File scripts/sync-version.ps1 -Check
 
 ```powershell
 npm --prefix ui run typecheck
-$env:Path = "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin;$env:LOCALAPPDATA\Programs\LLVM\23.1.7\bin;$env:Path"
+$env:Path = "$env:LOCALAPPDATA\Blood\toolchains\v0.0.28\bin;$env:LOCALAPPDATA\Programs\LLVM\23.1.7\bin;$env:Path"
 $env:BLOOD_TOOLCHAIN_AUTO = '0'
 $env:BLOOD_OFFLINE = '1'
 blood test
@@ -128,7 +128,7 @@ pwsh -File scripts/verify-bridge.ps1
 
 `ci.ps1` 的 `self-tests` 阶段还会运行前端纯模型与渲染自测（`ui/shell.test.mjs`、`todayModel.test.mjs`、`archiveSelfTest.mjs`、`workViewSelfTest.mjs`、`jobMatchSelfTest.mjs`、`resumeSelfTest.mjs`、`planSelfTest.mjs`、`planUiSelfTest.mjs`、`aiSelfTest.mjs`），可单独用 `node ui/<文件名>` 离线复跑；其中岗位匹配与简历自测覆盖格式与 Blood 的一致性、本地拆解与匹配、编辑重置核对、预览新鲜度与隐私确认门槛及内外区域隔离渲染，AI 自测用假 WebView 宿主覆盖配置/密钥规则、流式解码、取消、预览确认与单条行动写回，不联网。
 
-`blood test` 在仓库根目录运行（构建完成后可运行；覆盖档案核心、会话编排、并发发布、junction 与属性测试）。Blood 按并排方式安装且安装器未修改 `PATH`，直接执行 `blood test` 前需在当前 PowerShell 会话中把 Blood 与 LLVM 的 `bin` 目录加入 `PATH`（否则直接执行会找不到 `blood`；上面的 LLVM 路径是默认示例；实际安装位置不同时改成对应目录，或使用绝对路径调用 `& "$env:LOCALAPPDATA\Blood\toolchains\v0.0.26\bin\blood.exe" test --offline`，但链接仍需要会话内可找到 `clang`/`lld-link`）。`scripts/build.ps1` 会自动探测 LLVM 与 Blood，不修改全局设置。`scripts/verify-bridge.ps1` 是基于 PowerShell 7、Node 与 LLVM 的桥回归：以生产 EXE 配合临时模拟核心 DLL 检查 WebView2 桥与恶意消息、验证 `ui/bridge.ts` 的选档不确定态、并用真实核心 DLL 检查回包失败回滚与大快照响应；不修改 `dist`。测试只使用临时目录和虚构材料。
+`blood test` 在仓库根目录运行（构建完成后可运行；覆盖档案核心、会话编排、并发发布、junction 与属性测试）。Blood 按并排方式安装且安装器未修改 `PATH`，直接执行 `blood test` 前需在当前 PowerShell 会话中把 Blood 与 LLVM 的 `bin` 目录加入 `PATH`（否则直接执行会找不到 `blood`；上面的 LLVM 路径是默认示例；实际安装位置不同时改成对应目录，或使用绝对路径调用 `& "$env:LOCALAPPDATA\Blood\toolchains\v0.0.28\bin\blood.exe" test --offline`，但链接仍需要会话内可找到 `clang`/`lld-link`）。`scripts/build.ps1` 会自动探测 LLVM 与 Blood，不修改全局设置。`scripts/verify-bridge.ps1` 是基于 PowerShell 7、Node 与 LLVM 的桥回归：以生产 EXE 配合临时模拟核心 DLL 检查 WebView2 桥与恶意消息、验证 `ui/bridge.ts` 的选档不确定态、并用真实核心 DLL 检查回包失败回滚与大快照响应；不修改 `dist`。测试只使用临时目录和虚构材料。
 
 ### 本地与云端统一 CI 验收
 

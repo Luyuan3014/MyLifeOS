@@ -66,7 +66,7 @@ try {
     if ($LASTEXITCODE -ne 0) { Write-Host $ccOut }
     Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $fakeBlood)) '编译假 blood.exe'
     Assert-True (-not (Test-BloodExecutable $fakeBlood)) '错误版本 blood 必须被拒绝'
-    Assert-Throws { Resolve-BloodExecutable $fakeBlood } '0.0.26' '显式 BLOOD_EXE 版本不符'
+    Assert-Throws { Resolve-BloodExecutable $fakeBlood } '0.0.28' '显式 BLOOD_EXE 版本不符'
 
     $setupPath = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'scripts\setup-windows.ps1'
     $summaryPath = Join-Path $work 'summary.json'
@@ -95,9 +95,9 @@ try {
         if ($Url.EndsWith('install.ps1')) {
             $fakeLines = @(
                 'param([string]$Version, [string]$ArchivePath, [string]$ChecksumsPath, [string]$ExpectedSha256, [string]$InstallRoot, [switch]$NoPathUpdate, [switch]$SkipDoctor)',
-                'if ($Version -ne "0.0.26" -or -not $NoPathUpdate -or $ExpectedSha256.Length -ne 64) { [Console]::Error.WriteLine("bad args"); exit 7 }',
+                'if ($Version -ne "0.0.28" -or -not $NoPathUpdate -or $ExpectedSha256.Length -ne 64) { [Console]::Error.WriteLine("bad args"); exit 7 }',
                 'Write-Output "Verified SHA-256 (blood zip)"',
-                'Write-Host "Staged smoke check passed: blood 0.0.26"',
+                'Write-Host "Staged smoke check passed: blood 0.0.28"',
                 '[pscustomobject]@{ note = "installer pipeline object" }',
                 'if ($env:MYLIFEOS_TEST_INSTALL_MODE -eq "fail23") { [Console]::Out.WriteLine("installer failed mid-way"); exit 23 }',
                 'New-Item -ItemType Directory -Path (Join-Path $InstallRoot "bin") -Force | Out-Null',
@@ -117,7 +117,7 @@ try {
         $scratch1 = Join-Path $work 'blood-scratch-ok'
         New-Item -ItemType Directory -Path $scratch1 -Force | Out-Null
         $out1 = Install-BloodToolchain $scratch1
-        $expectedBloodPath = Join-Path $env:LOCALAPPDATA 'Blood\toolchains\v0.0.26\bin\blood.exe'
+        $expectedBloodPath = Join-Path $env:LOCALAPPDATA 'Blood\toolchains\v0.0.28\bin\blood.exe'
         Assert-True ($out1 -is [string] -and $out1 -ceq $expectedBloodPath) "返回值必须是单个安装路径字符串（不得混入 stdout/Host/对象），实际：$($out1 -join ' | ')"
         Assert-True (Test-Path -LiteralPath $expectedBloodPath -PathType Leaf) '假安装器已在隔离目录产出目标文件'
 
