@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
-import { Crosshair, Plus, X } from "lucide-react"
+import { ArrowRight, BookOpen, Crosshair, Plus, X } from "lucide-react"
 import { Capsule, Dot, Section, SectionHead, tint } from "./pulse/marks"
 import type { AchievementView, SaveValues, SnapshotRecord } from "./bridge"
 import { Expander } from "./todayCharts"
@@ -11,6 +11,64 @@ import {
 
 export type TodaySaveResult = { ok: boolean; key?: string | null; error?: string }
 export type TodaySave = (values: SaveValues, previous?: string | null) => Promise<TodaySaveResult>
+
+export function QuickCapture({ save, select }: { save: TodaySave; select: (key: string) => void }) {
+  const [text, setText] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [savedKey, setSavedKey] = useState<string | null>(null)
+  const pending = useRef(false)
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (pending.current) return
+    const body = text.trim()
+    if (!body) { setError("写一句话再保存。"); setSavedKey(null); return }
+    pending.current = true
+    setBusy(true)
+    setError("")
+    setSavedKey(null)
+    try {
+      const res = await save({ kind: "经历", when: "", state: "", body, links: [] }, null)
+      if (res.ok) {
+        setText("")
+        setSavedKey(res.key ?? null)
+      } else {
+        setError(res.error || "保存失败，请重试。")
+      }
+    } catch {
+      setError("无法确认保存结果，请保留输入并检查档案。")
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Section name="quick-capture" accent="var(--series-6)">
+      <SectionHead title="一句话记经历" icon={BookOpen} accent="var(--series-6)" meta="只写正文 · 回车保存" />
+      <form onSubmit={submit} className="flex flex-col sm:flex-row gap-2 min-w-0">
+        <label className="sr-only" htmlFor="today-quick-experience">一句话记经历</label>
+        <input id="today-quick-experience" name="body" value={text} disabled={busy}
+          onChange={e => { setText(e.target.value); if (error) setError(""); if (savedKey) setSavedKey(null) }}
+          placeholder="刚才做了什么？写一句话即可保存为经历" className="flex-1 min-w-0" autoComplete="off" />
+        <button type="submit" className="action primary shrink-0" disabled={busy || !text.trim()}>
+          {busy ? "保存中…" : "保存为经历"}
+        </button>
+      </form>
+      {error && <p role="alert" className="m-0 text-xs text-flare break-words">{error}</p>}
+      {savedKey && !error && (
+        <p className="m-0 text-xs text-ash">
+          已保存为经历 ·{" "}
+          <button type="button" className="font-semibold text-glow hover:text-halo cursor-pointer" onClick={() => select(savedKey)}>
+            打开这条记录<ArrowRight size={11} className="inline ml-0.5" />
+          </button>
+        </p>
+      )}
+      <p className="m-0 text-[11px] text-pewter leading-snug">只填正文；保存失败会保留输入。</p>
+    </Section>
+  )
+}
 
 type ActionSeed = {
   previousKey: string | null

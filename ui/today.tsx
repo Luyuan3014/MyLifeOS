@@ -12,7 +12,7 @@ import { PageHeader } from "./pulse/chrome"
 import { Capsule, Dot, Section, SectionHead, SegmentBar, tint, type Part } from "./pulse/marks"
 import type { AchievementView, Snapshot, SnapshotRecord } from "./bridge"
 import { TodayDayRing, WeekBars, Expander } from "./todayCharts"
-import { ActionCenter, type TodaySave } from "./todayActions"
+import { ActionCenter, QuickCapture, type TodaySave } from "./todayActions"
 import {
   kindColor, kindLabel, agoLabel, localDayKey, localClockLabel, localDateTimeLabel, recordTitle, hourBucketsForDay,
   collectVersionEvents, buildWeekDays, buildReviewItems, buildFocusItems, buildArchiveParts, isAchievementRecord, buildActionItems,
@@ -395,6 +395,7 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
         <ActionCenter rows={safeRows} all={safeAll} achievements={achievements} active={actionItems.active} done={actionItems.done}
           save={save} select={select} todayKey={todayKey} />
         <div className="flex flex-col gap-4 min-w-0">
+          <QuickCapture save={save} select={select} />
           <Section name="review" accent={reviewAccent}>
             <SectionHead title="待处理判断与成果" icon={ListChecks} accent={reviewAccent} meta={review.length ? `${review.length} 项` : undefined} />
             {review.length === 0
@@ -570,6 +571,7 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
           <li>档案分布每个编号只计最新版一次（「项目」包含成果整理记录）；保存活动按每一次版本保存计数，历史版本也可点开原文。</li>
           <li>「重点与缘由」按保存时间取最近的目标与决策，不代排优先级；待处理判断与成果状态直接采用本地 Blood 核对结果。全部指标离线计算，无示例数据。</li>
           <li>「今日重点与下一步」状态由本人选择，不按日期或文字猜测完成；未完成行动跨日保留，修订保留旧版。关联依据指向精确版本，依据有新版时保留旧引用并标「旧版」。</li>
+          <li>「一句话记经历」只保存正文；提交失败会保留输入。</li>
         </ul>
       </details>
     </div>
