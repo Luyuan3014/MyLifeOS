@@ -237,6 +237,8 @@ try {
         New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $TestRepoRoot $rel) -Destination $dst -Force
     }
+    # 复制件由本测试固定到使用的 0.2.1，避免跟随仓库当前产品版本漂移
+    Invoke-VersionSync -RootDir $gr -Version '0.2.1' -Check $false | Out-Null
     [void](Invoke-PubGit $gr @('init', '-q'))
     [void](Invoke-PubGit $gr @('config', 'user.name', 'PubFixture'))
     [void](Invoke-PubGit $gr @('config', 'user.email', 'pub@example.invalid'))
