@@ -179,6 +179,8 @@ export function AiPlanner({text, sourceKey, save, onSaved, triggerLabel = "AI å¸
   }
 
   function resetFlow() {
+    propsRef.current = {text, sourceKey}
+    setDraftText(text); setOriginKey(sourceKey)
     confirmedRef.current = null
     setStreamText(""); setStreamError(""); setStopped(false)
     setSuggestion(null); setFocus(""); setNext(""); setSaveError(""); setSavedKey(null)
@@ -191,13 +193,13 @@ export function AiPlanner({text, sourceKey, save, onSaved, triggerLabel = "AI å¸
   function openStart() {
     resetFlow()
     setOpen(true)
-    setStep(draftText.trim() ? "preview" : "input")
+    setStep(text.trim() ? "preview" : "input")
     void loadConfig()
   }
 
   function openSettings() {
     resetFlow()
-    setReturnStep(draftText.trim() ? "preview" : "input")
+    setReturnStep(text.trim() ? "preview" : "input")
     setOpen(true)
     setStep("settings")
     void loadConfig()
@@ -279,10 +281,9 @@ export function AiPlanner({text, sourceKey, save, onSaved, triggerLabel = "AI å¸
       if ("error" in res) { setStreamError(res.error); setStep("error"); return }
       const parsed = parseAiSuggestion(res.content)
       if ("error" in parsed) { setStreamError(parsed.error); setStep("error"); return }
+      resetBatchSessionState()
       setSuggestion(parsed.suggestion); setFocus(parsed.suggestion.focus); setNext(parsed.suggestion.next)
       setReviewItems(createReviewItemsFromSuggestion(parsed.suggestion))
-      setReviewOpen(defaultFullPlan || Boolean(parsed.suggestion.goal || parsed.suggestion.project || parsed.suggestion.milestone))
-      resetBatchSessionState()
       setReviewOpen(defaultFullPlan || Boolean(parsed.suggestion.goal || parsed.suggestion.project || parsed.suggestion.milestone))
       batchIdRef.current = "b-" + generatePlanUid()
       setStep("result")
