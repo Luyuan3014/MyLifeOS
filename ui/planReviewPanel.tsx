@@ -8,7 +8,7 @@ import { parsePlanActionBody, planDisplayTitle, planKindLabel } from "./planForm
 import { effectiveParentKeyForBatchItem, isMilestoneRecordLike, isProjectContainerRecord } from "./planModel"
 import {
   SLOT_LABEL, REVIEW_SLOT_ORDER, batchProgressSummary, canEditBatchItem, isBatchInteractionLocked,
-  chainParentKeyForReviewSlot, type BatchItemProgress, type PlanReviewItem, type ReviewSlot,
+  syncProgressWithReviewModes, chainParentKeyForReviewSlot, type BatchItemProgress, type PlanReviewItem, type ReviewSlot,
 } from "./planReview"
 
 export interface PlanReviewPanelProps {
@@ -20,6 +20,7 @@ export interface PlanReviewPanelProps {
   reviewItems: PlanReviewItem[]
   batchItems: PlanSaveItemInput[]
   progress: BatchItemProgress[]
+  batchAttempted?: boolean
   saving: boolean
   confirmedChecked: boolean
   error: string
@@ -217,13 +218,21 @@ export function PlanReviewPanel(props: PlanReviewPanelProps) {
     ...props,
     hasError: Boolean(props.error),
   }
-  const hasUnknown = progress.some(p => p.phase === "unknown")
-  const summary = batchProgressSummary(progress)
+  const trackedProgress = syncProgressWithReviewModes(reviewItems, progress)
+  for (const it of reviewItems) {
+    if (it.mode === "new" && !trackedProgress.some(p => p.itemId === it.itemId)) {
+      trackedProgress.push({ itemId: it.itemId, uid: it.uid, phase: "unsent", key: "", reused: false, error: "" })
+    }
+  }
+  const hasUnknown = trackedProgress.some(p => p.phase === "unknown")
+  const summary = batchProgressSummary(trackedProgress)
   const newCount = reviewItems.filter(i => i.mode === "new").length
-  const progressById = new Map(progress.map(p => [p.itemId, p]))
-  const completedSlots = new Map(progress.filter(p => p.phase === "saved").map(p => [p.itemId, p.key]))
+  const progressById = new Map(trackedProgress.map(p => [p.itemId, p]))
+  const batchWasAttempted = props.batchAttempted ?? progress.length > 0
+  const completedSlots = new Map(trackedProgress.filter(p => p.phase === "saved").map(p => [p.itemId, p.key]))
   const orderedReview = REVIEW_SLOT_ORDER.map(s => reviewItems.find(i => i.slot === s)).filter((x): x is PlanReviewItem => Boolean(x))
-  const pendingCount = progress.filter(p => p.phase !== "saved").length
+  const pendingCount = trackedProgress.filter(p => p.phase !== "saved").length
+  const settledNoPending = batchWasAttempted && pendingCount === 0
   const quietBtn = "action !min-h-[34px] !px-2.5 text-xs"
 
   return (
@@ -314,22 +323,24 @@ export function PlanReviewPanel(props: PlanReviewPanelProps) {
           ) : (
             <div className="rounded-md border border-[color:var(--line-2)] p-2.5 text-xs flex flex-col gap-1.5 min-w-0" data-plan-result-summary>
               <p className="m-0 font-semibold flex items-center gap-1.5 text-bone">
-                {summary.allSaved ? <CheckCircle2 size={14} className="text-glow" aria-hidden /> : <AlertTriangle size={14} className="text-flare" aria-hidden />}
-                {summary.allSaved ? "所选新建条目均已确认写入" : "批次已处理：部分项尚未写入"}
+                {settledNoPending ? <CheckCircle2 size={14} className="text-glow" aria-hidden /> : <AlertTriangle size={14} className="text-flare" aria-hidden />}
+                {settledNoPending
+                  ? (summary.saved > 0 ? "规划批次已收尾（无剩余待写入项）" : "剩余草稿已全部跳过或关联已有（未写入新条目）")
+                  : "批次已处理：部分项尚未写入"}
               </p>
               <p className="m-0 text-ash">
-                已写入/复用成功 {summary.saved} 项（其中复用已有 {summary.reused} 项） · 未写入失败 {summary.failed} 项 · 未执行 {summary.unsent} 项 · 合计 {summary.total} 项
+                已写入/复用成功 {summary.saved} 项（其中复用已有 {summary.reused} 项） · 未写入失败 {summary.failed} 项 · 未执行 {summary.unsent} 项 · 计入跟踪合计 {summary.total} 项
               </p>
-              {summary.allSaved
-                ? <p className="m-0 text-pewter">以上精确版本键均由核心真实返回并经快照核对。重新打开档案后仍可在「规划」页管理与追溯。</p>
-                : <p className="m-0 text-pewter">已成功写入的版本保留在档案中（系统不物理删除、不回滚）；下方失败项可继续修改、改为「跳过」后重试，已写项会自动跳过不重复。</p>}
+              {settledNoPending
+                ? <p className="m-0 text-pewter">{summary.saved > 0 ? "已确认写入的精确版本均保留在档案中；剩余未写入项已改为跳过或关联已有，不再计入失败或待写。重新打开档案后仍可管理与追溯。" : "本次没有向档案写入新版本（所有剩余草稿均已改为跳过或关联已有），档案与今日输入保持不变。"}</p>
+                : <p className="m-0 text-pewter">已成功写入的版本保留且冻结不重复（系统不物理删除、不回滚）；下方未写入项可修改、改为「跳过」或「关联已有」，随后须重新「预览并确认重试」并勾选本人确认后才写入。</p>}
             </div>
           )}
 
           <div className="flex flex-col gap-2.5">
             {orderedReview.map(it => (
               <SlotCard key={it.slot} item={it} rows={props.rows} all={props.all} saving={saving} anyUnknown={false}
-                progressItem={progressById.get(it.itemId)} batchAttempted={progress.length > 0}
+                progressItem={progressById.get(it.itemId)} batchAttempted={batchWasAttempted}
                 onUpdate={props.onUpdate} onOpenKey={props.onOpenKey} />
             ))}
           </div>
@@ -350,9 +361,9 @@ export function PlanReviewPanel(props: PlanReviewPanelProps) {
                 只读核对磁盘
               </button>
               <button type="button" className={quietBtn} onClick={props.onClose} disabled={saving}>关闭</button>
-              {!summary.allSaved && (
-                <button type="button" className="action primary" onClick={props.onRetryEdited} disabled={saving || pendingCount === 0} data-plan-retry-edited>
-                  <RotateCcw size={14} aria-hidden />{saving ? "重试中…" : `重试/补写未写入项（${pendingCount}）`}
+              {pendingCount > 0 && (
+                <button type="button" className="action primary" onClick={props.onRetryEdited} disabled={saving} data-plan-retry-edited>
+                  <RotateCcw size={14} aria-hidden />{saving ? "处理中…" : `预览并确认重试（${pendingCount}）`}
                 </button>
               )}
             </div>

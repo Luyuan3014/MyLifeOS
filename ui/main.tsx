@@ -12,7 +12,8 @@ import {ArchiveViews} from "./archiveViews"
 import {WorkViews} from "./workViews"
 import {PlanPage} from "./planView"
 import {mergeSelectedLinksPreserveOrder} from "./planModel"
-import {canChangeArchiveOrTab, canStartPlanWrite, type PlanBatchFn, type PlanRefreshFn} from "./planViewModel"
+import {canChangeArchiveOrTab, canStartPlanWrite, shouldApplyRefreshSnapshot, type PlanBatchFn, type PlanRefreshFn} from "./planViewModel"
+import {validatePlanBatchOutcomeMatch} from "./planReview"
 import type {PlanSaveItemInput, PlanSaveResult} from "./bridge"
 import {AppHeader} from "./AppHeader"
 import {CommandPalette} from "./CommandPalette"
@@ -324,6 +325,8 @@ function App() {
   const savingRef = useRef(0)
   const choosingRef = useRef(false)
   const archiveToken = useRef(0)
+  const dataVersionRef = useRef(0)
+  const refreshingRef = useRef(false)
   const [ready, enable] = useState(bridge.available)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [navLocked, setNavLockedState] = useState(false)
@@ -381,6 +384,10 @@ function App() {
     bumpJump(n => n + 1)
   }, [])
   const edit = useCallback((next: Draft = {}) => setDraft(next), [])
+  const applySnapshot = useCallback((next: Snapshot) => {
+    dataVersionRef.current += 1
+    load(next)
+  }, [])
   const saveToday = useCallback(async (values: SaveValues, previous: string | null = null): Promise<{ ok: true; key: string | null } | { ok: false; error: string }> => {
     if (!book) return { ok: false, error: "请先打开档案。" }
     if (!canStartPlanWrite({savingCount: savingRef.current, choosing: busy || choosingRef.current})) return { ok: false, error: "正在切换档案或已有保存正在进行，请稍候再保存。" }
@@ -391,7 +398,7 @@ function App() {
       const result = await bridge.save(values, previous)
       if (token !== archiveToken.current) return { ok: false, error: "档案已切换，未应用这次保存结果。" }
       if ("error" in result) return { ok: false, error: result.error }
-      load(result)
+      applySnapshot(result)
       return { ok: true, key: result.selected ?? null }
     } catch {
       return { ok: false, error: "无法确认保存结果，请保留输入并检查档案。" }
@@ -399,7 +406,7 @@ function App() {
       savingRef.current -= 1
       setActiveSaves(n => Math.max(0, n - 1))
     }
-  }, [book, busy])
+  }, [book, busy, applySnapshot])
   const planBatchSave = useCallback(async (input: {batchId: string; items: PlanSaveItemInput[]; confirmed: boolean}): Promise<PlanSaveResult> => {
     if (!book) return {error: "请先打开档案。"}
     if (!canStartPlanWrite({savingCount: savingRef.current, choosing: busy || choosingRef.current})) {
@@ -411,7 +418,11 @@ function App() {
     try {
       const result = await bridge.planSave(input)
       if (token !== archiveToken.current) return {error: "档案已切换，未应用这次保存结果，请在新档案中重新核对。", uncertain: true}
-      if (!("error" in result)) load(result.snapshot)
+      if (!("error" in result)) {
+        const mismatch = validatePlanBatchOutcomeMatch(input.batchId, input.items, result)
+        if (mismatch) return {error: `规划批次返回未通过核对（${mismatch}），结果不确定，未加载该快照；请用原条目重试核对。`, uncertain: true}
+        applySnapshot(result.snapshot)
+      }
       return result
     } catch {
       return {error: "无法确认规划批次保存结果，请保留草稿并用原条目重试核对。", uncertain: true}
@@ -419,14 +430,33 @@ function App() {
       savingRef.current = Math.max(0, savingRef.current - 1)
       setActiveSaves(n => Math.max(0, n - 1))
     }
-  }, [book, busy])
+  }, [book, busy, applySnapshot])
 
   const refreshArchive = useCallback(async () => {
     if (!book) return {error: "请先打开档案。"}
-    const snap = await bridge.refresh()
-    if (!("error" in snap)) load(snap)
-    return snap
-  }, [book])
+    if (refreshingRef.current) return {error: "正在执行只读刷新，请稍候再试。"}
+    if (choosingRef.current || savingRef.current > 0) return {error: "正在切换档案或保存进行中，请稍后再刷新。"}
+    const tokenAtStart = archiveToken.current
+    const versionAtStart = dataVersionRef.current
+    refreshingRef.current = true
+    try {
+      const snap = await bridge.refresh()
+      if ("error" in snap) return snap
+      if (!shouldApplyRefreshSnapshot({
+        tokenAtStart, tokenNow: archiveToken.current,
+        versionAtStart, versionNow: dataVersionRef.current,
+        savingCount: savingRef.current, choosing: choosingRef.current,
+      })) {
+        return {error: "只读刷新期间档案已切换、有并发保存或新快照更新，已丢弃过期刷新结果，未覆盖当前界面；请重新只读核对。"}
+      }
+      applySnapshot(snap)
+      return snap
+    } catch {
+      return {error: "只读刷新请求失败，未改动当前界面。"}
+    } finally {
+      refreshingRef.current = false
+    }
+  }, [book, applySnapshot])
 
   const startAchievement = useCallback((key: string | null) => {
     setAchSeed(seedForNew(key, all))
@@ -443,7 +473,7 @@ function App() {
       else if ("error" in result) fail(result.error)
       else {
         archiveToken.current += 1
-        load(result)
+        applySnapshot(result)
         setBookEpoch(n => n + 1)
         setDraft(null)
         setAchSeed(null)
@@ -524,14 +554,14 @@ function App() {
       {draft && book && (
         <Editor original={draft} book={book} rows={rows} all={all} cancel={() => setDraft(null)}
           saved={result => {
-            load(result)
+            applySnapshot(result)
             setDraft(null)
             if (result.selected) select(result.selected)
           }} />
       )}
       {achSeed && book && (
         <AchievementEditor seed={achSeed} book={book} all={all} cancel={() => setAchSeed(null)}
-          saved={result => {load(result); setAchSeed(null)}} />
+          saved={result => {applySnapshot(result); setAchSeed(null)}} />
       )}
     </div>
   )

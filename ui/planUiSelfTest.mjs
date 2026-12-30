@@ -51,11 +51,27 @@ const {
   buildPlanIndex, classifyPlanRecord, newPlanForm, formFromRecord,
   NAV_GROUPS, SHELL_ITEMS, isLibraryTab, isWorkTab, buildPaletteResults, WorkViews, buildFocusItems, buildSuggestionPrompt,
   canStartPlanWrite, canChangeArchiveOrTab, planQuickActionDecision, toSinglePlanItem, orderFilteredPlanTree,
-  executePlanBatchAttempt, applyBatchUncertain, initBatchProgress, applyBatchOutcome,
+  executePlanBatchAttempt, applyBatchUncertain, initBatchProgress, applyBatchOutcome, validatePlanBatchOutcomeMatch, syncReviewActionDraft, syncProgressWithReviewModes, hasPendingNewReviewItems, batchActionSavedKey, isQuickPlanPathLocked, shouldApplyRefreshSnapshot,
   buildPendingRetryItems, createReviewItemsFromSuggestion, updateReviewItem, buildPlanBatchItems,
+  buildRetryReviewBatchItems, batchProgressSummary,
   PlanPage, PlanEditorDialog, PlanReviewPanel, reviewCandidatesForSlot, reviewItemStatusText, confirmItemParentDisplay, AiPlanner,
   renderToStaticMarkup, createElement: h,
 } = api
+
+function snapshotForOutcomes(outcomes, lookupItems) {
+  const records = []
+  for (const o of outcomes) {
+    if (!o.ok) continue
+    const it = lookupItems.find(i => i.item_id === o.item_id)
+    if (!it) continue
+    const version = Number((o.key || ".1").split(".")[1]) || 1
+    records.push({ uid: it.uid, version, kind: it.kind, created: "2026-12-30T12:00:00+08:00", when: it.when || "", state: it.state || "", links: [...(it.links || [])], body: it.body, key: o.key, review: false })
+  }
+  return { folder: "mock档案", kinds: [], states: [], records, latest: records.map(r => r.key), selected: null }
+}
+function outcomeWithSnapshot(batchId, outcomes, lookupItems) {
+  return { batch_id: batchId, snapshot: snapshotForOutcomes(outcomes, lookupItems), items: outcomes }
+}
 
 function formatActionSafe(focus, next, status = "进行中", review = "") {
   return `${PLAN_ACTION_HEADER}\n- 重点：${focus}\n- 下一步：${next}\n- 状态：${status}\n- 回看：${review}`
@@ -183,10 +199,7 @@ test("executePlanBatchAttempt：成功、部分失败重试、预检拒绝、超
   ]
   const calls = []
   // 1) 全成功：outcome 返回的真实 key 原样进入进度与 savedKeys
-  const okOut = {
-    batch_id: "b1", snapshot: null,
-    items: items.map(i => ({ item_id: i.item_id, ok: true, reused: false, key: `${i.uid}.1`, error: "" })),
-  }
+  const okOut = outcomeWithSnapshot("b1", items.map(i => ({ item_id: i.item_id, ok: true, reused: false, key: `${i.uid}.1`, error: "" })), items)
   const r1 = await executePlanBatchAttempt({ progress: [], items, batchId: "b1", send: async req => { calls.push(req); return okOut } })
   assert.equal(calls.length, 1)
   assert.equal(calls[0].confirmed, true)
@@ -197,13 +210,10 @@ test("executePlanBatchAttempt：成功、部分失败重试、预检拒绝、超
   // 2) 部分失败：goal 成功 project 失败 -> buildPendingRetryItems 只重试 project；重试后 savedKeys 只含新成功项
   const items2 = [...items.map(i => ({ ...i, uid: i.uid.replace(/a/g, "c") }))]
   items2[1] = { ...items2[1], uid: "dddddddddddddddd", body: formatPlanProjectBody({ title: "P2", status: "进行中", progress: 0, parentKey: `${items2[0].uid}.1`, note: "", result: "" }), links: [`${items2[0].uid}.1`] }
-  const partial = {
-    batch_id: "b2", snapshot: null,
-    items: [
-      { item_id: "goal", ok: true, reused: false, key: `${items2[0].uid}.1`, error: "" },
-      { item_id: "project", ok: false, reused: false, key: "", error: "模拟写盘失败" },
-    ],
-  }
+  const partial = outcomeWithSnapshot("b2", [
+    { item_id: "goal", ok: true, reused: false, key: `${items2[0].uid}.1`, error: "" },
+    { item_id: "project", ok: false, reused: false, key: "", error: "模拟写盘失败" },
+  ], items2)
   const p1 = await executePlanBatchAttempt({ progress: [], items: items2, batchId: "b2", send: async () => partial })
   assert.equal(p1.uncertain, false)
   assert.equal(p1.progress[0].phase, "saved")
@@ -214,7 +224,7 @@ test("executePlanBatchAttempt：成功、部分失败重试、预检拒绝、超
   let sentRetry = null
   const p2 = await executePlanBatchAttempt({
     progress: p1.progress, items: retryItems, batchId: "b2",
-    send: async req => { sentRetry = req; return { batch_id: "b2", snapshot: null, items: [{ item_id: "project", ok: true, reused: false, key: items2[1].uid + ".1", error: "" }] } },
+    send: async req => { sentRetry = req; return outcomeWithSnapshot("b2", [{ item_id: "project", ok: true, reused: false, key: items2[1].uid + ".1", error: "" }], items2) },
   })
   assert.deepEqual(sentRetry.items.map(i => i.item_id), ["project"])
   assert.deepEqual(p2.savedKeys, [items2[1].uid + ".1"], "重试 savedKeys 只含新成功项，不重复报告旧成功项")
@@ -245,7 +255,7 @@ test("executePlanBatchAttempt：成功、部分失败重试、预检拒绝、超
   assert.ok(rTrap.progress.every(p => p.phase === "unknown"))
   const rAfterTrap = await executePlanBatchAttempt({
     progress: rTrap.progress, items: buildPendingRetryItems(items, rTrap.progress), batchId: "b-trap",
-    send: async req => ({ batch_id: req.batchId, snapshot: null, items: req.items.map(i => ({ item_id: i.item_id, ok: true, reused: i.item_id === "goal", key: i.uid + ".1", error: "" })) }),
+    send: async req => outcomeWithSnapshot(req.batchId, req.items.map(i => ({ item_id: i.item_id, ok: true, reused: i.item_id === "goal", key: i.uid + ".1", error: "" })), items),
   })
   assert.ok(rAfterTrap.progress.every(p => p.phase === "saved"))
   assert.equal(rAfterTrap.progress[0].reused, true)
@@ -476,4 +486,258 @@ test("AI 确认页按重开语义显示行动实际父项并提示参考推断�
   assert.ok(taSrc.includes("mergeSelectedLinksPreserveOrder(seed.links, form.getAll"), "今日行动弹窗使用保序合并")
   assert.ok(mainSrc.includes("mergeSelectedLinksPreserveOrder(original.links, form.getAll"), "通用编辑器使用保序合并")
   assert.ok(!readFileSync(join(uiDir, "planView.tsx"), "utf8").includes("externalLocked"), "externalLocked 空函数已移除")
+})
+test("统一行动草稿与快捷锁定、仅行动确认写入才清理今日输入且来源冻结保留", () => {
+  const f = fixture()
+  const source = { goal: "G目标", project: "P项目", milestone: "M里程碑", focus: "AI原重点", next: "AI原下一步" }
+  let review = createReviewItemsFromSuggestion(source, { rand: deterministicRand(501) })
+  const synced = syncReviewActionDraft(review, "用户改过的重点", "用户改过的下一步")
+  const b = buildPlanBatchItems(synced, f.all, f.exp.key)
+  assert.equal(b.ok, true)
+  const actPayload = b.items.find(i => i.item_id === "action")
+  assert.equal(parsePlanActionBody(actPayload.body).focus, "用户改过的重点")
+  assert.equal(parsePlanActionBody(actPayload.body).next, "用户改过的下一步")
+
+  assert.equal(isQuickPlanPathLocked({saving: false, planSaving: false, reviewStep: "edit", batchAttempted: false}), false)
+  assert.equal(isQuickPlanPathLocked({saving: false, planSaving: false, reviewStep: "confirm", batchAttempted: false}), true, "进入写回确认时快捷路径锁定")
+  assert.equal(isQuickPlanPathLocked({saving: false, planSaving: false, reviewStep: "result", batchAttempted: true}), true, "已提交过批次后快捷路径仍锁定（即使剩余已全跳过）")
+  assert.equal(isQuickPlanPathLocked({saving: true, planSaving: false, reviewStep: "edit", batchAttempted: false}), true)
+
+  const okAct = { itemId: "action", uid: "1", phase: "saved", key: "1111111111111111.1", reused: false, error: "" }
+  assert.equal(batchActionSavedKey([okAct]), "1111111111111111.1")
+  assert.equal(batchActionSavedKey([{ ...okAct, phase: "failed" }]), null, "行动失败不清理今日输入")
+  assert.equal(batchActionSavedKey([{ ...okAct, phase: "unknown" }]), null, "行动结果不确定不清理今日输入")
+  assert.equal(batchActionSavedKey([]), null, "行动被跳过不清理今日输入")
+
+  // 模拟行动已保存而项目失败：行动成功后今日输入已清理（来源引用在 props 中已清空），但重试失败项仍用冻结的来源精确键
+  const first = buildPlanBatchItems(review, f.all, f.exp.key)
+  const progPartial = applyBatchOutcome(initBatchProgress(first.items), outcomeWithSnapshot("b", [
+    { item_id: "goal", ok: false, reused: false, key: "", error: "失败" },
+    { item_id: "project", ok: false, reused: false, key: "", error: "失败" },
+    { item_id: "milestone", ok: false, reused: false, key: "", error: "失败" },
+    { item_id: "action", ok: true, reused: false, key: first.items[3].uid + ".1", error: "" },
+  ], first.items), first.items.map(i => i.item_id))
+  const savedActKey = batchActionSavedKey(progPartial)
+  assert.ok(savedActKey)
+  const completed = new Map(progPartial.filter(p => p.phase === "saved").map(p => [p.itemId, p.key]))
+  const allAfter = { ...f.all }
+  allAfter[savedActKey] = { uid: first.items[3].uid, version: 1, key: savedActKey, kind: "行动", created: "2026-12-30T12:00:00+08:00", when: "", state: "", links: first.items[3].links, body: first.items[3].body, review: false }
+  // 用户修改失败目标后重走预览（传入冻结来源 f.exp.key 而非已清空的当前 originKey）
+  const edited = updateReviewItem(review, "goal", { title: "修改后重试的目标" })
+  const retryBuilt = buildRetryReviewBatchItems(edited, completed, allAfter, f.exp.key)
+  assert.equal(retryBuilt.ok, true)
+  assert.deepEqual(retryBuilt.items.map(i => i.item_id), ["goal", "project", "milestone"])
+  assert.ok(retryBuilt.items.every(i => i.links.includes(f.exp.key)), "失败项重试保留最初冻结的来源精确键")
+  assert.ok(!retryBuilt.items.some(i => i.item_id === "action"), "已保存行动不进入重试写入（冻结）")
+  const aSlot = retryBuilt.items.find(i => i.item_id === "goal")
+  assert.ok(aSlot.links.length >= 1)
+
+  // 源码契约：AiPlanner 顶部快捷输入与审阅 action 行双向同步，且快捷按钮受 quickLocked 控制，行动成功才调一次 onSaved
+  const aiSrc = readFileSync(join(uiDir, "AiPlanner.tsx"), "utf8")
+  assert.ok(aiSrc.includes('updateReviewItem(prev, "action", {title: value})') && aiSrc.includes('updateReviewItem(prev, "action", {step: value})'))
+  assert.ok(aiSrc.includes("setFocus(act.title); setNext(act.step)"))
+  assert.ok(aiSrc.includes("disabled={quickLocked}") && aiSrc.includes("data-quick-path-lock"))
+  assert.ok(aiSrc.includes("if (key && !actionCleanedRef.current)") && aiSrc.includes("onSavedRef.current()"))
+  assert.ok(aiSrc.includes("isQuickPlanPathLocked(") && aiSrc.includes("batchOriginRef.current"))
+})
+
+test("失败项改跳过或关联已有不再计入失败/待写、已保存冻结与全跳过干净收尾", () => {
+  const f = fixture()
+  const review = createReviewItemsFromSuggestion({ goal: "G", project: "P", milestone: "M", focus: "A", next: "B" }, { rand: deterministicRand(601) })
+  const batch = buildPlanBatchItems(review, f.all).items
+  const partialOut = outcomeWithSnapshot("b", [
+    { item_id: "goal", ok: true, reused: false, key: batch[0].uid + ".1", error: "" },
+    { item_id: "project", ok: false, reused: false, key: "", error: "P失败" },
+    { item_id: "milestone", ok: false, reused: false, key: "", error: "M失败" },
+    { item_id: "action", ok: false, reused: false, key: "", error: "A失败" },
+  ], batch)
+  const prog = applyBatchOutcome(initBatchProgress(batch), partialOut, batch.map(i => i.item_id))
+
+  // 修改处理方式：project 改 skip、milestone 改 existing、action 改 skip -> 非 saved 进度立即移除
+  let nextReview = updateReviewItem(review, "project", { mode: "skip" })
+  nextReview = updateReviewItem(nextReview, "milestone", { mode: "existing", existingKey: f.mile.key })
+  nextReview = updateReviewItem(nextReview, "action", { mode: "skip" })
+  const cleaned = syncProgressWithReviewModes(nextReview, prog)
+  assert.equal(cleaned.length, 1, "只剩已保存 goal 一项在跟踪进度中")
+  assert.equal(cleaned[0].itemId, "goal")
+  assert.equal(cleaned[0].phase, "saved")
+  assert.equal(batchProgressSummary(cleaned).failed, 0, "跳过项不再计入失败")
+  assert.equal(cleaned.filter(p => p.phase !== "saved").length, 0)
+  assert.equal(hasPendingNewReviewItems(nextReview, cleaned), false, "无剩余待写新建项")
+  const completedAfter = new Map(cleaned.filter(p => p.phase === "saved").map(p => [p.itemId, p.key]))
+  const editedRetryPayload = buildRetryReviewBatchItems(nextReview, completedAfter, f.all, f.exp.key)
+  assert.equal(editedRetryPayload.ok, false, "编辑重试构造器对零待写新建返回 ok:false 而不写盘")
+
+  // 已保存项即使外部误传 skip 模式仍被保护留在进度中
+  const malicious = nextReview.map(r => r.itemId === "goal" ? { ...r, mode: "skip" } : r)
+  assert.equal(syncProgressWithReviewModes(malicious, cleaned).length, 1, "saved 项进度不受 mode 变更清除")
+
+  // 全部跳过且 0 成功时：progress 清空，面板在 batchAttempted=true 下给出干净收尾文案、无重试按钮、关闭可用
+  const allSkipReview = nextReview.map(r => ({ ...r, mode: "skip" }))
+  const allFailedProg = prog.map(p => ({ ...p, phase: "failed", key: "", error: "失败" }))
+  const allSkipProg = syncProgressWithReviewModes(allSkipReview, allFailedProg)
+  assert.equal(allSkipProg.length, 0)
+  assert.equal(hasPendingNewReviewItems(allSkipReview, allSkipProg), false)
+  const baseProps = {
+    bookFolder: f.book.folder, all: f.all, rows: f.rows, step: "result", reviewItems: allSkipReview,
+    batchItems: batch, saving: false, confirmedChecked: false, error: "", notice: "",
+    onUpdate: () => {}, onGoConfirm: () => {}, onBackEdit: () => {}, onToggleConfirm: () => {},
+    onConfirmSave: () => {}, onRetryEdited: () => {}, onRefreshReconcile: () => {}, onRetryOriginal: () => {},
+    onDiscardDraft: () => {}, onOpenKey: () => {}, onClose: () => {},
+  }
+  const zeroHtml = plainHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, progress: [], batchAttempted: true })))
+  assert.ok(zeroHtml.includes("剩余草稿已全部跳过或关联已有"), "0 成功全跳过显示明确收尾标题")
+  assert.ok(!zeroHtml.includes("data-plan-retry-edited"), "全跳过无待写时不显示重试按钮")
+  assert.ok(zeroHtml.includes(">关闭</button>") && zeroHtml.includes("本次没有向档案写入新版本"))
+  assertNoNestedButtons(zeroHtml)
+
+  // 有部分已保存 + 其余全跳过的收尾显示
+  const oneSavedHtml = plainHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, progress: cleaned, reviewItems: nextReview, batchAttempted: true })))
+  assert.ok(oneSavedHtml.includes("规划批次已收尾（无剩余待写入项）") && oneSavedHtml.includes("未写入失败 0 项"))
+  assert.ok(!oneSavedHtml.includes("data-plan-retry-edited") && oneSavedHtml.includes(batch[0].uid + ".1"))
+
+  // 部分失败结果页重试按钮文案明确指向预览确认
+  const failHtml = plainHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, progress: prog, reviewItems: review, batchAttempted: true })))
+  assert.ok(failHtml.includes("预览并确认重试（3）") && failHtml.includes("data-plan-retry-edited"))
+
+  // retryPlanEdited 源码契约：重走预览确认并勾选确认，函数体内绝不直接调用 runPlanBatchItems；全跳过直接收尾
+  const aiSrc = readFileSync(join(uiDir, "AiPlanner.tsx"), "utf8")
+  const rStart = aiSrc.indexOf("  function retryPlanEdited() {")
+  const rEnd = aiSrc.indexOf("  function retryPlanOriginal()", rStart)
+  const rBody = aiSrc.slice(rStart, rEnd)
+  assert.ok(rStart >= 0 && rEnd > rStart)
+  assert.ok(rBody.includes('setReviewStep("confirm")') && rBody.includes("setConfirmedChecked(false)"))
+  assert.ok(!rBody.includes("runPlanBatchItems("), "retryPlanEdited 不得绕过确认直接写盘")
+  assert.ok(rBody.includes("hasPendingNewReviewItems"))
+  assert.ok(aiSrc.includes("batchAttempted={batchAttempted}"))
+})
+test("批次响应核对与 executePlanBatchAttempt：batch_id、逐项 ID、成功 key 与快照内容任一不符均转不确定且不报成功", async () => {
+  const items = [
+    { item_id: "goal", uid: "aaaaaaaaaaaaaaaa", kind: "目标", when: "2027-01-01", state: "", body: formatPlanGoalBody({ title: "核对G", status: "进行中", progress: 0, note: "", result: "" }), links: [] },
+    { item_id: "project", uid: "bbbbbbbbbbbbbbbb", kind: "项目", when: "", state: "", body: formatPlanProjectBody({ title: "核对P", status: "进行中", progress: 0, note: "", result: "", goalKey: "aaaaaaaaaaaaaaaa.1" }), links: ["aaaaaaaaaaaaaaaa.1", "cccccccccccccccc.3"] },
+  ]
+  const batchId = "batch-verify-1"
+  const goodOut = outcomeWithSnapshot(batchId, [
+    { item_id: "goal", ok: true, reused: false, key: "aaaaaaaaaaaaaaaa.1", error: "" },
+    { item_id: "project", ok: true, reused: false, key: "bbbbbbbbbbbbbbbb.1", error: "" },
+  ], items)
+  assert.equal(validatePlanBatchOutcomeMatch(batchId, items, goodOut), "", "合法批次响应通过核对")
+
+  const clone = () => JSON.parse(JSON.stringify(goodOut))
+  const cases = [
+    ["batch_id 不符", o => { o.batch_id = "batch-other" }],
+    ["缺少逐项 item_id", o => { o.items.pop() }],
+    ["多出未提交 item_id", o => { o.items[1].item_id = "rogue" }],
+    ["重复 item_id", o => { o.items[1].item_id = "goal" }],
+    ["失败项携带 key", o => { o.items[1] = { item_id: "project", ok: false, reused: false, key: "bbbbbbbbbbbbbbbb.1", error: "x" } }],
+    ["成功 key 不在快照 records", o => { o.items[1].key = "bbbbbbbbbbbbbbbb.2" }],
+    ["快照 rec.key 与 uid.version 不符", o => { o.snapshot.records[0].key = "aaaaaaaaaaaaaaaa.9" }],
+    ["快照 uid 与请求不符", o => { o.snapshot.records[0].uid = "dddddddddddddddd" }],
+    ["快照正文与请求不符", o => { o.snapshot.records[0].body = o.snapshot.records[0].body + "\n篡改" }],
+    ["快照 when 与请求不符", o => { o.snapshot.records[0].when = "2027-12-31" }],
+    ["快照 links 顺序颠倒", o => { o.snapshot.records[1].links.reverse() }],
+    ["快照 records 缺失", o => { delete o.snapshot.records }],
+  ]
+  for (const [name, mutate] of cases) {
+    const bad = clone()
+    mutate(bad)
+    assert.notEqual(validatePlanBatchOutcomeMatch(batchId, items, bad), "", `${name} 应被核对函数拒绝`)
+    const r = await executePlanBatchAttempt({ progress: initBatchProgress(items), items, batchId, send: async () => bad })
+    assert.equal(r.uncertain, true, `${name}：executePlanBatchAttempt 必须标 uncertain`)
+    assert.equal(r.rejected, false, `${name} 不能当整批零写入拒绝`)
+    assert.equal(r.result.uncertain, true, `${name}：返回结果改写为 uncertain`)
+    assert.ok(r.progress.every(p => p.phase === "unknown"), `${name}：不得把任何本次条目误报 saved`)
+    assert.deepEqual(r.savedKeys, [], `${name}：不返回 savedKeys`)
+  }
+
+  // 已 saved 的旧项在后续响应异常时仍保持冻结 saved
+  const preSaved = [{ itemId: "goal", uid: items[0].uid, phase: "saved", key: "aaaaaaaaaaaaaaaa.1", reused: false, error: "" }]
+  const retryItems = [items[1]]
+  const badForRetry = outcomeWithSnapshot(batchId, [{ item_id: "project", ok: true, reused: false, key: "bbbbbbbbbbbbbbbb.1", error: "" }], retryItems)
+  badForRetry.batch_id = "wrong"
+  const r2 = await executePlanBatchAttempt({ progress: preSaved, items: retryItems, batchId, send: async () => badForRetry })
+  assert.equal(r2.progress.find(p => p.itemId === "goal").phase, "saved")
+  assert.equal(r2.progress.find(p => p.itemId === "project").phase, "unknown")
+  assert.deepEqual(r2.savedKeys, [])
+
+  // 合法响应正常报 saved 并透传真实 key
+  const okRun = await executePlanBatchAttempt({ progress: initBatchProgress(items), items, batchId, send: async () => clone() })
+  assert.equal(okRun.uncertain, false)
+  assert.deepEqual(okRun.savedKeys, ["aaaaaaaaaaaaaaaa.1", "bbbbbbbbbbbbbbbb.1"])
+
+  // 静态契约：main.tsx 先核对 outcome 再 applySnapshot，不直接调用裸 load；refreshArchive 先过迟到门禁再应用快照
+  const mainSrc = readFileSync(join(uiDir, "main.tsx"), "utf8")
+  const ps = mainSrc.indexOf("const planBatchSave = useCallback(")
+  const pe = mainSrc.indexOf("const refreshArchive = useCallback(", ps)
+  const planSaveSrc = mainSrc.slice(ps, pe)
+  assert.ok(ps >= 0 && pe > ps)
+  const vIdx = planSaveSrc.indexOf("validatePlanBatchOutcomeMatch(input.batchId, input.items, result)")
+  const aIdx = planSaveSrc.indexOf("applySnapshot(result.snapshot)")
+  assert.ok(vIdx >= 0 && aIdx > vIdx, "planBatchSave 必须先核对再加载快照")
+  assert.ok(planSaveSrc.slice(vIdx, aIdx).includes("uncertain: true") && planSaveSrc.slice(vIdx, aIdx).includes("return {error:"), "核对失败分支返回 uncertain 且不加载快照")
+  assert.ok(!planSaveSrc.includes("load("), "planBatchSave 不直接调用裸 load")
+
+  const rf = mainSrc.indexOf("const refreshArchive = useCallback(")
+  const re = mainSrc.indexOf("const startAchievement", rf)
+  const rfSrc = mainSrc.slice(rf, re)
+  assert.ok(rfSrc.includes("refreshingRef.current") && rfSrc.includes("savingRef.current > 0"), "refreshArchive 前置拦截重入与保存中刷新")
+  const gIdx = rfSrc.indexOf("shouldApplyRefreshSnapshot({")
+  const raIdx = rfSrc.indexOf("applySnapshot(snap)")
+  assert.ok(gIdx >= 0 && raIdx > gIdx, "refreshArchive 先过门禁再 applySnapshot")
+  assert.ok(rfSrc.slice(gIdx, raIdx).includes("return {error:"), "过期刷新返回 error 而不把快照交给调用方")
+
+  // 只读刷新纯门禁：切档 token、并发快照 version、保存中、选档中均拒绝
+  const clean = { tokenAtStart: 2, tokenNow: 2, versionAtStart: 5, versionNow: 5, savingCount: 0, choosing: false }
+  assert.equal(shouldApplyRefreshSnapshot(clean), true)
+  assert.equal(shouldApplyRefreshSnapshot({ ...clean, tokenNow: 3 }), false)
+  assert.equal(shouldApplyRefreshSnapshot({ ...clean, versionNow: 6 }), false)
+  assert.equal(shouldApplyRefreshSnapshot({ ...clean, savingCount: 1 }), false)
+  assert.equal(shouldApplyRefreshSnapshot({ ...clean, choosing: true }), false)
+})
+
+test("跳过/关联已有在面板视图层不计失败或待写；改回新建恢复待写计数；关闭与返回修改不绕过锁定", () => {
+  const f = fixture()
+  const review = createReviewItemsFromSuggestion({ goal: "G", project: "P", milestone: "M", focus: "A", next: "B" }, { rand: deterministicRand(701) })
+  const batch = buildPlanBatchItems(review, f.all).items
+  const partialOut = outcomeWithSnapshot("b", [
+    { item_id: "goal", ok: true, reused: false, key: batch[0].uid + ".1", error: "" },
+    { item_id: "project", ok: false, reused: false, key: "", error: "P失败" },
+    { item_id: "milestone", ok: false, reused: false, key: "", error: "M失败" },
+    { item_id: "action", ok: false, reused: false, key: "", error: "A失败" },
+  ], batch)
+  const prog = applyBatchOutcome(initBatchProgress(batch), partialOut, batch.map(i => i.item_id))
+  const baseProps = {
+    bookFolder: f.book.folder, all: f.all, rows: f.rows, step: "result", batchItems: batch,
+    saving: false, confirmedChecked: false, error: "", notice: "",
+    onUpdate: () => {}, onGoConfirm: () => {}, onBackEdit: () => {}, onToggleConfirm: () => {},
+    onConfirmSave: () => {}, onRetryEdited: () => {}, onRefreshReconcile: () => {}, onRetryOriginal: () => {},
+    onDiscardDraft: () => {}, onOpenKey: () => {}, onClose: () => {},
+  }
+  // 即使父组件尚未清理 progress，视图层也不把 skip/existing 计为失败或待写
+  let mixed = updateReviewItem(review, "project", { mode: "skip" })
+  mixed = updateReviewItem(mixed, "milestone", { mode: "existing", existingKey: f.mile.key })
+  mixed = updateReviewItem(mixed, "action", { mode: "skip" })
+  const mixedHtml = plainHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, reviewItems: mixed, progress: prog, batchAttempted: true })))
+  assert.ok(mixedHtml.includes("规划批次已收尾（无剩余待写入项）") && mixedHtml.includes("未写入失败 0 项"), "未清理 progress 时视图层仍排除 skip/existing")
+  assert.ok(!mixedHtml.includes("data-plan-retry-edited"), "仅余 goal saved 与其他 skip/existing 时无重试按钮")
+
+  // 全部失败后 progress 被清空（全跳过），再把 project 改回新建：即使 progress 无该行也恢复待写计数与重试按钮
+  const allSkip = review.map(r => ({ ...r, mode: "skip" }))
+  const backToNew = updateReviewItem(allSkip, "project", { mode: "new" })
+  const backHtml = plainHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, reviewItems: backToNew, progress: [], batchAttempted: true })))
+  assert.ok(backHtml.includes("预览并确认重试（1）") && backHtml.includes("data-plan-retry-edited"), "改回新建恢复待写计数 1")
+  assert.ok(!backHtml.includes("剩余草稿已全部跳过或关联已有"), "有 mode=new 未保存项时不得显示全跳过收尾")
+
+  // 源码契约：closeDialog 不被 batchAttempted 永久锁死，有未写草稿先走显式确认；goInput 在确认/已提交后锁定；跳转先确认关闭成功
+  const aiSrc = readFileSync(join(uiDir, "AiPlanner.tsx"), "utf8")
+  const cStart = aiSrc.indexOf("  function closeDialog():")
+  const cEnd = aiSrc.indexOf("  function goInput()", cStart)
+  const cBody = aiSrc.slice(cStart, cEnd)
+  assert.ok(cStart >= 0 && cEnd > cStart)
+  assert.ok(cBody.includes("isBatchInteractionLocked(batchProgressRef.current, false)") && cBody.includes("return discardPlanDraft()"))
+  assert.ok(!cBody.includes("if (savingRef.current || planSavingRef.current || reviewStep === \"confirm\" || batchAttemptedRef.current"), "closeDialog 不得再被 batchAttempted 永久锁死")
+  const gBody = aiSrc.slice(cEnd, aiSrc.indexOf("  function submitInput", cEnd))
+  assert.ok(gBody.includes('reviewStep === "confirm"') && gBody.includes("batchAttemptedRef.current"))
+  assert.ok(aiSrc.includes("if (!reviewLocked && closeDialog())"), "onOpenKey / onOpenPlan 必须先确认 closeDialog 成功")
+  assert.ok(aiSrc.includes('onClick={goInput} disabled={saving || reviewLocked || reviewStep === "confirm" || batchAttempted}'))
 })

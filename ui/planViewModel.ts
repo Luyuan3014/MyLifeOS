@@ -62,3 +62,19 @@ export function orderFilteredPlanTree(filtered: PlanItemInfo[], idx: PlanIndex):
   for (const item of filtered) if (!visited.has(item.uid)) visit(item)
   return out
 }
+/** 快捷「只加今日」路径在写入中、确认页或已提交过规划批次后锁定，防止同一草稿重复新增行动。 */
+export function isQuickPlanPathLocked(g: { saving: boolean; planSaving: boolean; reviewStep: "edit" | "confirm" | "result"; batchAttempted: boolean }): boolean {
+  return g.saving || g.planSaving || g.reviewStep === "confirm" || g.batchAttempted
+}
+
+/** 只读刷新返回时核对档案令牌、快照版本与写入/选档状态：切档或并发保存后的迟到刷新不得覆盖当前界面。 */
+export function shouldApplyRefreshSnapshot(g: {
+  tokenAtStart: number
+  tokenNow: number
+  versionAtStart: number
+  versionNow: number
+  savingCount: number
+  choosing: boolean
+}): boolean {
+  return g.tokenAtStart === g.tokenNow && g.versionAtStart === g.versionNow && g.savingCount === 0 && !g.choosing
+}

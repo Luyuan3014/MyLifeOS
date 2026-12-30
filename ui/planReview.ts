@@ -291,6 +291,36 @@ export function buildRetryReviewBatchItems(
 
 // ── 批次执行结果与不确定/重试状态机（纯函数） ──
 
+/** 统一顶部快捷行动与完整规划 action 草稿：把 focus/next 同步进 action 行，其他行原样保留。 */
+export function syncReviewActionDraft(items: PlanReviewItem[], focus: string, next: string): PlanReviewItem[] {
+  return (items || []).map(it => it.slot === "action" ? { ...it, title: focus, step: next } : it)
+}
+
+/** 非 saved 进度项若已在审阅中改为跳过或关联已有，从失败/待写进度中移除；saved 项始终冻结保留。 */
+export function syncProgressWithReviewModes(reviewItems: PlanReviewItem[], progress: BatchItemProgress[]): BatchItemProgress[] {
+  return (progress || []).filter(p => {
+    if (p.phase === "saved") return true
+    const it = (reviewItems || []).find(r => r.itemId === p.itemId)
+    if (!it) return true
+    return it.mode === "new"
+  })
+}
+
+/** 是否仍存在未确认成功且处理方式为新建的草稿条目（全部为 false 表示剩余均已跳过/关联已有或已成功，可直接收尾不写）。 */
+export function hasPendingNewReviewItems(reviewItems: PlanReviewItem[], progress: BatchItemProgress[]): boolean {
+  return (reviewItems || []).some(it => {
+    if (it.mode !== "new") return false
+    const p = (progress || []).find(x => x.itemId === it.itemId)
+    return !p || p.phase !== "saved"
+  })
+}
+
+/** 批次中行动项确认写入成功的真实精确键；仅 saved 且 key 非空时返回，用于只在此刻触发一次今日输入清理。 */
+export function batchActionSavedKey(progress: BatchItemProgress[], actionItemId = "action"): string | null {
+  const p = (progress || []).find(x => x.itemId === actionItemId)
+  return p && p.phase === "saved" && p.key ? p.key : null
+}
+
 export type BatchItemPhase = "unsent" | "saved" | "failed" | "unknown"
 
 export interface BatchItemProgress {
@@ -388,6 +418,52 @@ export interface PlanBatchAttemptOutcome {
   savedKeys: string[]
 }
 
+/** 核对批次响应能否安全应用：batch_id 一致、逐项 item_id 集合与数量完全一致且不重复；每个成功 key 都在快照 records 中且 uid/内容/links 顺序与请求一致。 */
+export function validatePlanBatchOutcomeMatch(
+  batchId: string,
+  submittedItems: PlanSaveItemInput[],
+  outcome: PlanSaveOutcome,
+): string {
+  if (!outcome || typeof outcome !== "object") return "返回不是有效对象"
+  if (outcome.batch_id !== batchId) return `batch_id 不一致（请求 ${batchId}，返回 ${String(outcome.batch_id)}）`
+  const snap = outcome.snapshot
+  if (!snap || !Array.isArray(snap.records)) return "返回快照缺少 records 列表"
+  const reqList = Array.isArray(submittedItems) ? submittedItems : []
+  const retList = Array.isArray(outcome.items) ? outcome.items : []
+  if (retList.length !== reqList.length) return `逐项数量不一致（提交 ${reqList.length}，返回 ${retList.length}）`
+  const reqById = new Map<string, PlanSaveItemInput>()
+  for (const it of reqList) {
+    if (reqById.has(it.item_id)) return `提交包含重复 item_id：${it.item_id}`
+    reqById.set(it.item_id, it)
+  }
+  const recByKey = new Map<string, SnapshotRecord>()
+  for (const r of snap.records) if (r && typeof r.key === "string") recByKey.set(r.key, r)
+  const seenOut = new Set<string>()
+  for (const o of retList) {
+    if (seenOut.has(o.item_id)) return `返回包含重复 item_id：${o.item_id}`
+    seenOut.add(o.item_id)
+    const req = reqById.get(o.item_id)
+    if (!req) return `返回包含未提交的 item_id：${o.item_id}`
+    if (!o.ok) {
+      if (o.key) return `失败条目不应携带成功 key：${o.item_id}`
+      continue
+    }
+    if (!o.key) return `成功条目缺少 key：${o.item_id}`
+    const rec = recByKey.get(o.key)
+    if (!rec) return `成功条目 ${o.item_id} 的 key ${o.key} 不在返回快照 records 中`
+    if (rec.key !== `${rec.uid}.${rec.version}` || rec.uid !== req.uid) return `成功条目 ${o.item_id} 的 key 与 uid/version 或请求 uid 不一致`
+    const bodySame = (rec.body || "").replace(/\r\n?/g, "\n") === (req.body || "").replace(/\r\n?/g, "\n")
+    const ra = rec.links || []
+    const rb = req.links || []
+    const linksSame = ra.length === rb.length && ra.every((k, i) => k === rb[i])
+    if (rec.kind !== req.kind || (rec.when || "") !== (req.when || "") || (rec.state || "") !== (req.state || "") || !bodySame || !linksSame) {
+      return `成功条目 ${o.item_id} 在快照中的内容或 links 顺序与请求不一致`
+    }
+  }
+  for (const req of reqList) if (!seenOut.has(req.item_id)) return `提交条目 ${req.item_id} 在返回中缺失`
+  return ""
+}
+
 /** 共用异步批量执行器：防连点由外层 ref 与 App 门禁保证；这里统一合并进度、处理结果/拒绝/不确定与抛出异常，绝不自动重发。 */
 export async function executePlanBatchAttempt(input: {
   progress: BatchItemProgress[]
@@ -402,6 +478,10 @@ export async function executePlanBatchAttempt(input: {
     res = await input.send({ batchId: input.batchId, items: input.items, confirmed: true })
   } catch (e) {
     res = { error: e instanceof Error && e.message ? e.message : "规划保存结果无法确认，请核对或按原条目重试。", uncertain: true }
+  }
+  if (!("error" in res)) {
+    const mismatch = validatePlanBatchOutcomeMatch(input.batchId, input.items, res)
+    if (mismatch) res = { error: `规划批次返回核对失败（${mismatch}），结果按不确定处理，未采用不一致快照。`, uncertain: true }
   }
   if ("error" in res) {
     if (res.uncertain) {
