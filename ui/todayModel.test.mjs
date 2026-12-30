@@ -10,6 +10,7 @@ import {
   ACTION_HEADER, ACTION_STATUSES, localDayDiff, validateActionValues, formatActionBody, parseActionBody,
   isActionRecord, actionTitle, latestKeyMap, buildActionItems, buildRecentProgress, buildStaleReminders,
   RECENT_PROGRESS_DAYS, STALE_GOAL_DAYS, STALE_ACTION_DAYS,
+  buildRecentRecords, resolveHomeStage, HOME_HEADINGS,
 } from "./todayModel.ts"
 
 const localIso = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min, 0, 0).toISOString()
@@ -436,4 +437,37 @@ test("长期未更新提醒：目标与进行中行动按本地保存日期给�
   assert.equal(localDayDiff("2026-12-29", "2026-12-29"), 0)
   assert.equal(localDayDiff("2026-12-28", "2026-12-29"), 1)
   assert.ok(Number.isNaN(localDayDiff("bad", "2026-12-29")))
+})
+
+test("首页阶段：空库、少量记录、进行中与已完成状态自然切换", () => {
+  assert.equal(resolveHomeStage([], 0, 0), "empty")
+  assert.equal(resolveHomeStage([rec()], 0, 0), "ready")
+  assert.equal(resolveHomeStage([rec()], 1, 0), "active")
+  assert.equal(resolveHomeStage([rec()], 0, 1), "done")
+  assert.equal(resolveHomeStage([], 0, 1), "done")
+  assert.equal(HOME_HEADINGS.empty.title, "今天想推进什么？")
+  assert.equal(HOME_HEADINGS.active.title, "今天先推进这一件")
+  assert.equal(HOME_HEADINGS.done.title, "今天的行动已完成")
+  assert.ok(HOME_HEADINGS.ready.subtitle.includes("最近"))
+})
+
+test("最近记录续做：按最新版排序、排除行动记录并保留精确 key 与完整正文", () => {
+  const rows = [
+    rec({ uid: "e1", key: "e1.1", version: 1, created: localIso(2026, 12, 20, 9, 0), body: "旧版经历" }),
+    rec({ uid: "e1", key: "e1.2", version: 2, created: localIso(2026, 12, 29, 9, 0), body: "新版经历\n第二行" }),
+    rec({ uid: "j1", key: "j1.1", kind: "求职", created: localIso(2026, 12, 28, 9, 0), body: "投递产品经理" }),
+    rec({ uid: "bad", key: "bad.1", kind: "项目", created: "不是时间", body: "坏时间记录" }),
+    actionRec({ uid: "act", key: "act.1", created: localIso(2026, 12, 30, 9, 0) }),
+  ]
+  const items = buildRecentRecords(rows, 3)
+  assert.deepEqual(items.map(i => i.key), ["e1.2", "j1.1", "bad.1"])
+  assert.equal(items[0].title, "新版经历")
+  assert.equal(items[0].record.body, "新版经历\n第二行")
+  assert.equal(items[0].dayKey, "2026-12-29")
+  assert.equal(items[1].dayKey, "2026-12-28")
+  assert.equal(items[2].createdMs, 0)
+  assert.equal(items[2].dayKey, "")
+  assert.ok(!items.some(i => i.key === "act.1"))
+  assert.deepEqual(buildRecentRecords([], 4), [])
+  assert.equal(buildRecentRecords(rows, 0).length, 0)
 })

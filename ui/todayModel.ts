@@ -573,6 +573,53 @@ export interface ActionItem {
   links: ActionBasisLink[]
 }
 
+export type HomeStage = "empty" | "ready" | "active" | "done"
+
+export const HOME_HEADINGS: Record<HomeStage, { title: string; subtitle: string }> = {
+  empty: { title: "今天想推进什么？", subtitle: "写下一句话，记为经历，或拆成今天的下一步。" },
+  ready: { title: "今天想推进什么？", subtitle: "从一句话开始，也可以接着最近的一条记录继续。" },
+  active: { title: "今天先推进这一件", subtitle: "完成后记下回看；有变化时再修订。" },
+  done: { title: "今天的行动已完成", subtitle: "回看结果，或从这一步继续下一步。" },
+}
+
+export function resolveHomeStage(rows: SnapshotRecord[], activeCount: number, doneCount: number): HomeStage {
+  if (activeCount > 0) return "active"
+  if (doneCount > 0) return "done"
+  return rows.length > 0 ? "ready" : "empty"
+}
+
+export interface RecentRecordItem {
+  key: string
+  uid: string
+  kind: string
+  title: string
+  createdMs: number
+  dayKey: string
+  record: SnapshotRecord
+}
+
+/** 最新记录里可继续的条目：排除严格行动记录，保留精确 key 与完整正文供带入输入框。 */
+export function buildRecentRecords(rows: SnapshotRecord[], limit = 4): RecentRecordItem[] {
+  const createdMs = (r: SnapshotRecord) => {
+    const value = Date.parse(r.created)
+    return Number.isFinite(value) ? value : 0
+  }
+  const latest = [...latestRowsByUid(rows).values()].filter(r => !isActionRecord(r))
+  latest.sort((a, b) => createdMs(b) - createdMs(a) || b.version - a.version || a.key.localeCompare(b.key))
+  return latest.slice(0, Math.max(0, limit)).map(r => {
+    const ms = createdMs(r)
+    return {
+      key: r.key,
+      uid: r.uid,
+      kind: r.kind,
+      title: recordTitle(r),
+      createdMs: ms,
+      dayKey: ms ? localDayKey(new Date(ms)) : "",
+      record: r,
+    }
+  })
+}
+
 function latestRowsByUid(rows: SnapshotRecord[]): Map<string, SnapshotRecord> {
   const map = new Map<string, SnapshotRecord>()
   for (const r of rows || []) {
