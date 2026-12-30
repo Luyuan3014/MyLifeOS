@@ -398,3 +398,9 @@ function isRelevantMatch(matched: string[]): boolean {
 export function matchJobRequirements(draft: JobJdDraft, ctx: MatchContext): RequirementMatch[] {
   return draft.requirements.map((_, i) => matchRequirementAt(draft, i, ctx))
 }
+
+/** 未保存内容离开/切换保护：busy 时拒绝且不弹确认，未保存修改需本人确认，干净状态直接放行。 */
+export function canDiscardUnsaved(busy: boolean, dirty: boolean, confirmDiscard: () => boolean): boolean {
+  if (busy) return false
+  return dirty ? confirmDiscard() : true
+}

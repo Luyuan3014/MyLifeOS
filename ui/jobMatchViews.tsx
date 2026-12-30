@@ -4,10 +4,11 @@ import { Section, SectionHead, Capsule } from "./pulse/marks"
 import type { SaveValues, Snapshot, SnapshotRecord } from "./bridge"
 import {
   JOB_JD_HEADER, decomposeJdText, formatJobJdBody, isJobJdRecord, jdCheckAt, jdDraftLinks,
-  matchJobRequirements, parseJobJdBody, setRequirementKeys, setRequirementReviewed,
+  matchJobRequirements, parseJobJdBody, setRequirementKeys, setRequirementReviewed, canDiscardUnsaved,
   type JobJdDraft, type LinkedEvidenceView, type RequirementMatch, type RequirementStatus,
 } from "./jobMatchModel"
 import { GOOD, WARN, QUIET, kindColor, statusAccent, titleOf } from "./workViewModel"
+import { isPlainJobRecord } from "./resumeModel"
 
 export type SaveFn = (values: SaveValues, previous: string | null) => Promise<{ ok: true; key: string | null } | { ok: false; error: string }>
 
@@ -273,10 +274,13 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
   const ctx = useMemo(() => ({ rows, all, achievements: book.achievements || [] }), [rows, all, book])
   const matches = useMemo(() => draft ? matchJobRequirements(draft, ctx) : [], [draft, ctx])
 
-  const plainJobs = useMemo(() => rows.filter(r => r.kind === "求职" && !isJobJdRecord(r)), [rows])
+  const plainJobs = useMemo(() => rows.filter(isPlainJobRecord), [rows])
+
+  const guardDiscardWork = () => canDiscardUnsaved(busy, isDirty, () =>
+    window.confirm("当前有未保存的匹配调整，继续操作可能丢弃这些调整（已保存版本不受影响）。确定放弃并继续吗？"))
 
   const toggleKey = (reqIndex: number, key: string) => {
-    if (!draft || !displayRec) return
+    if (!draft || !displayRec || busy) return
     const cur = jdCheckAt(draft, reqIndex)
     const nextKeys = cur.keys.includes(key) ? cur.keys.filter(k => k !== key) : [...cur.keys, key]
     setWork({ key: displayRec.key, draft: setRequirementKeys(draft, reqIndex, nextKeys) })
@@ -284,7 +288,7 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
   }
 
   const switchLatest = (reqIndex: number, from: string, to: string) => {
-    if (!draft || !displayRec) return
+    if (!draft || !displayRec || busy) return
     const cur = jdCheckAt(draft, reqIndex)
     const nextKeys = cur.keys.map(k => k === from ? to : k).filter((k, idx, arr) => arr.indexOf(k) === idx)
     setWork({ key: displayRec.key, draft: setRequirementKeys(draft, reqIndex, nextKeys) })
@@ -292,7 +296,7 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
   }
 
   const removeKey = (reqIndex: number, key: string) => {
-    if (!draft || !displayRec) return
+    if (!draft || !displayRec || busy) return
     const cur = jdCheckAt(draft, reqIndex)
     setWork({ key: displayRec.key, draft: setRequirementKeys(draft, reqIndex, cur.keys.filter(k => k !== key)) })
   }
@@ -359,8 +363,8 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
         <div className="space-y-4 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <label className="flex items-center gap-1.5">目标岗位
-              <select aria-label="选择目标岗位 JD" className="!py-1.5 !px-2" value={selectedUid || ""}
-                onChange={e => { setPickedUid(e.target.value); setPickedKey(null); setWork(null); setPickerFor(null) }}>
+              <select aria-label="选择目标岗位 JD" className="!py-1.5 !px-2" value={selectedUid || ""} disabled={busy}
+                onChange={e => { if (!guardDiscardWork()) return; setPickedUid(e.target.value); setPickedKey(null); setWork(null); setPickerFor(null) }}>
                 {jdRows.map(r => {
                   const d = parseJobJdBody(r.body)
                   return <option key={r.key} value={r.uid}>{d ? d.title : "格式待修复 JD"} · 当前 v{r.version}</option>
@@ -369,20 +373,20 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
             </label>
             {displayRec && (
               <label className="flex items-center gap-1.5">版本
-                <select aria-label="JD 版本（重开历史）" className="!py-1.5 !px-2" value={displayRec.key}
-                  onChange={e => { setPickedKey(e.target.value); setWork(null) }}>
+                <select aria-label="JD 版本（重开历史）" className="!py-1.5 !px-2" value={displayRec.key} disabled={busy}
+                  onChange={e => { if (!guardDiscardWork()) return; setPickedKey(e.target.value); setWork(null) }}>
                   {[...versions].reverse().map(v => <option key={v.key} value={v.key}>v{v.version}{book.latest.includes(v.key) ? " · 当前最新" : " · 历史版本"}</option>)}
                 </select>
               </label>
             )}
             {displayRec && (
-              <button type="button" className="action !py-1.5 !px-2.5 !text-xs" onClick={() => select(displayRec.key)}>打开 JD 详情</button>
+              <button type="button" className="action !py-1.5 !px-2.5 !text-xs" onClick={() => { if (guardDiscardWork()) select(displayRec.key) }}>打开 JD 详情</button>
             )}
             {displayRec && parsed && (
               <button type="button" className="action !py-1.5 !px-2.5 !text-xs"
                 onClick={() => {
                   const targetPrev = book.latest.includes(displayRec.key) ? displayRec.key : (latestOfUid?.key ?? null)
-                  openEditorFor(targetPrev, `v${displayRec.version}`, displayRec.uid, displayRec.when, parsed)
+                  openEditorFor(targetPrev, `v${displayRec.version}${isDirty ? "（含未保存匹配调整）" : ""}`, displayRec.uid, displayRec.when, draft)
                 }}>
                 <SquarePen size={13} />校正 / 修订此 JD
               </button>
@@ -450,13 +454,13 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
                         <span className="font-semibold text-halo text-[14px] break-words flex-1 min-w-[160px]">{m.text}</span>
                         <div className="flex items-center gap-2">
                           {m.status !== "已支持" ? (
-                            <button type="button" className="action !py-1 !px-2.5 !text-xs" disabled={!m.linkedEvidence.some(e => e.usable)}
+                            <button type="button" className="action !py-1 !px-2.5 !text-xs" disabled={busy || !m.linkedEvidence.some(e => e.usable)}
                               title={!m.linkedEvidence.some(e => e.usable) ? "至少关联一条当前有效依据后才能确认支持；可先补证" : "本人确认此要求的匹配依据"}
                               onClick={() => displayRec && setWork({ key: displayRec.key, draft: setRequirementReviewed(draft!, m.reqIndex, true) })}>
                               <Check size={12} />确认匹配
                             </button>
                           ) : (
-                            <button type="button" className="action !py-1 !px-2.5 !text-xs"
+                            <button type="button" className="action !py-1 !px-2.5 !text-xs" disabled={busy}
                               onClick={() => displayRec && setWork({ key: displayRec.key, draft: setRequirementReviewed(draft!, m.reqIndex, false) })}>
                               改为待核实
                             </button>
@@ -554,6 +558,17 @@ export function JobMatchSection({ book, rows, all, select, edit, save, startAchi
         <JdEditorDialog seed={editorSeed} plainJobs={plainJobs} save={save}
           cancel={() => setEditorSeed(null)}
           saved={key => {
+            const prevUid = editorSeed.previousKey && all[editorSeed.previousKey] ? all[editorSeed.previousKey].uid : editorSeed.uid
+            const staysOnSameJob = !!displayRec && !!prevUid && prevUid === displayRec.uid
+            if (!staysOnSameJob && isDirty) {
+              const ok = canDiscardUnsaved(busy, isDirty, () =>
+                window.confirm("新保存的岗位已写入档案，但当前岗位仍有未保存的匹配调整。切换到新岗位将丢弃这些未保存调整，确定切换吗？"))
+              if (!ok) {
+                setEditorSeed(null)
+                setNotice("岗位 JD 已保存到档案；为保留当前未保存的匹配调整，已留在原岗位继续编辑。")
+                return
+              }
+            }
             setEditorSeed(null)
             setWork(null)
             if (key) setPickedKey(key)

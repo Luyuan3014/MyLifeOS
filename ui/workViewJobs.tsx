@@ -453,7 +453,7 @@ export function JobsView({ matches, rows, all, book, idx, select, edit, save, st
   )
   const resumeModal = resumeSeed ? (
     <ResumeWorkbenchDialog seed={resumeSeed} book={book} rows={rows} all={all}
-      select={key => { setResumeSeed(null); select(key) }} save={save} onPreview={resumePreview} onExport={resumeExport} onClose={() => setResumeSeed(null)} />
+      select={select} save={save} onPreview={resumePreview} onExport={resumeExport} onClose={() => setResumeSeed(null)} />
   ) : null
 
   if (allJobs.length === 0 && achievements.length === 0 && rows.filter(r => r.kind === "经历").length === 0) {

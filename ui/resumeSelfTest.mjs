@@ -13,7 +13,7 @@ const esbuild = require("esbuild")
 
 const entry = `
 export * from "./resumeModel"
-export { matchJobRequirements } from "./jobMatchModel"
+export { matchJobRequirements, canDiscardUnsaved, formatJobJdBody } from "./jobMatchModel"
 export { ResumeWorkbenchDialog } from "./resumeWorkbench"
 export { ResumePreviewPanel, canExportResume } from "./resumePreviewPanel"
 export { WorkViews } from "./workViews"
@@ -34,7 +34,7 @@ const {
   RESUME_HEADER, formatResumeBody, parseResumeBody, isResumeBody, isResumeRecord, resumeLinks, structuredResumeTitle,
   editResumeItemText, editResumeItemNote, setResumeItemConfirmed, setResumeItemLinks, switchResumeItemLink,
   moveResumeItem, addResumeItem, removeResumeItem, buildResumeSeedFromMatch,
-  matchJobRequirements, ResumeWorkbenchDialog, ResumePreviewPanel, canExportResume, WorkViews, createElement: h, renderToStaticMarkup,
+  formatJobJdBody, isPlainJobRecord, targetJdDropdownKey, canDiscardUnsaved, matchJobRequirements, ResumeWorkbenchDialog, ResumePreviewPanel, canExportResume, WorkViews, createElement: h, renderToStaticMarkup,
 } = api
 
 function rec({ uid, version = 1, kind, body = "", when = "", state = "", links = [], created = "2026-12-29T10:00:00", review = false }) {
@@ -280,4 +280,47 @@ test("SSR：工作台初始不自动预览/导出、展示精确旧链接与重�
   }))
   assert.ok(jHtml.includes("进入简历工作台") && jHtml.includes("简历工作台"))
   assertNoNestedButtons(jHtml)
+})
+test("简历全部离开路径共用关闭保护、busy 禁改禁切、重开同步目标下拉", () => {
+  let prompts = 0
+  const makeLeave = (busy, dirty, onSelect) => (target) => {
+    const ok = canDiscardUnsaved(busy, dirty, () => { prompts++; return false })
+    if (ok) onSelect(target)
+  }
+  const navigated = []
+  const leaveDirty = makeLeave(false, true, k => navigated.push(k))
+  leaveDirty("成果编号")
+  assert.deepEqual(navigated, [], "取消确认时不触发详情跳转，工作台内容保留")
+  assert.equal(prompts, 1)
+
+  const leaveBusy = makeLeave(true, true, k => navigated.push(k))
+  leaveBusy("另一编号")
+  assert.deepEqual(navigated, [], "busy 时不跳转也不丢弃")
+  assert.equal(prompts, 1, "busy 时不再弹确认")
+
+  const okLeave = canDiscardUnsaved(false, true, () => true)
+  assert.equal(okLeave, true)
+
+  const jdA = { key: "1111111111111111.3", uid: "1111111111111111" }
+  const jdB = { key: "2222222222222222.1", uid: "2222222222222222" }
+  const jds = [jdA, jdB]
+  assert.equal(targetJdDropdownKey(jdA.key, jds, null), jdA.key)
+  assert.equal(targetJdDropdownKey(jdB.uid + ".1", jds, null), jdB.key, "重开来源为 B 的草稿后下拉指向 B 而非 A")
+  assert.equal(targetJdDropdownKey(jdA.uid + ".1", jds, null), jdA.key, "来源为历史版本编号时也按 uid 对齐到对应岗位")
+  assert.equal(targetJdDropdownKey(jdB.uid + ".1", jds, jdA.key), jdA.key, "用户手动切换下拉时尊重手动选择")
+  assert.equal(targetJdDropdownKey("", jds, null), "", "无来源岗位时不回退到无关的第一份 JD")
+})
+
+test("普通求职正文提取排除简历草稿与岗位 JD，私人备注不进入拆解源", () => {
+  const normalJob = rec({ uid: "aaaa1111aaaa1111", kind: "求职", body: "普通求职进展：投递流程岗，完成初面。" })
+  const jdRec = rec({ uid: "bbbb1111bbbb1111", kind: "求职", body: formatJobJdBody({ title: "流程岗", requirements: ["梳理流程"], checks: [] }) })
+  const resumeRec = rec({
+    uid: "cccc1111cccc1111", kind: "求职",
+    body: formatResumeBody({
+      title: "个人简历", items: [{ requirement: "x", text: "编写清单", note: "私人备注 PRIVATE_RESUME_NOTE_99 林晓华", confirmed: true, links: [] }],
+    }),
+  })
+  assert.equal(isPlainJobRecord(normalJob), true)
+  assert.equal(isPlainJobRecord(jdRec), false)
+  assert.equal(isPlainJobRecord(resumeRec), false, "简历草稿不作为普通求职记录提取正文")
 })

@@ -1,5 +1,5 @@
 import type { ResumeDraftInput, ResumeDraftItemInput, SnapshotRecord } from "./bridge"
-import { isAchievementBodyText, inlineText, isExactKey, type JobJdDraft, type RequirementMatch } from "./jobMatchModel"
+import { isAchievementBodyText, inlineText, isExactKey, isJobJdBody, type JobJdDraft, type RequirementMatch } from "./jobMatchModel"
 
 export const RESUME_HEADER = "【MyLifeOS 简历草稿 v1】"
 export const MAX_RESUME_ITEMS = 128
@@ -31,6 +31,18 @@ export function isResumeBody(body: string): boolean {
 
 export function isResumeRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): boolean {
   return !!r && r.kind === "求职" && isResumeBody(r.body)
+}
+
+/** 普通求职记录：排除岗位 JD 与简历草稿，防止草稿私人备注混入 JD 拆解。 */
+export function isPlainJobRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): boolean {
+  return !!r && r.kind === "求职" && !isJobJdBody(r.body) && !isResumeBody(r.body)
+}
+
+/** 目标岗位下拉取值：优先用户手动选择的下拉项；否则按当前草稿来源 JD 编号对齐（重开草稿后自动同步）。 */
+export function targetJdDropdownKey(sourceKey: string, jds: ReadonlyArray<{ key: string; uid: string }>, overrideKey?: string | null): string {
+  if (overrideKey && jds.some(j => j.key === overrideKey)) return overrideKey
+  const uid = (sourceKey || "").slice(0, 16)
+  return jds.find(j => j.uid === uid)?.key ?? ""
 }
 
 function cleanField(label: string, raw: string, maxBytes: number, allowEmpty: boolean, replaceNl: boolean): string {

@@ -32,7 +32,7 @@ const {
   JOB_JD_HEADER, formatJobJdBody, parseJobJdBody, isJobJdBody, isJobJdRecord, decomposeJdText,
   extractRequirementTerms, matchJobRequirements, resolveLinkedEvidence, setRequirementKeys,
   setRequirementReviewed, jdDraftLinks, jdCheckAt, remapChecks, structuredJobTitle,
-  JobMatchSection, JdEditorDialog, WorkViews, createElement: h, renderToStaticMarkup,
+  canDiscardUnsaved, JobMatchSection, JdEditorDialog, WorkViews, createElement: h, renderToStaticMarkup,
 } = api
 
 function rec({ uid, version = 1, kind, body = "", when = "", state = "", links = [], created = "2026-12-29T10:00:00", review = false }) {
@@ -297,4 +297,23 @@ test("SSR：岗位编辑器含本地拆解与可校正条目输入、JD 重开�
     assert.ok(html.includes(needle), `editor missing ${needle}`)
   }
   assertNoNestedButtons(html)
+})
+test("未保存匹配离开/切换保护：busy 禁止且取消保留内容，校正沿用未保存调整", () => {
+  let asked = 0
+  const no = () => { asked++; return false }
+  assert.equal(canDiscardUnsaved(true, true, no), false)
+  assert.equal(canDiscardUnsaved(true, false, no), false)
+  assert.equal(asked, 0, "busy 时不弹确认也不执行离开")
+  assert.equal(canDiscardUnsaved(false, true, no), false, "用户取消则保留未保存内容")
+  assert.equal(asked, 1)
+  assert.equal(canDiscardUnsaved(false, true, () => true), true)
+  assert.equal(canDiscardUnsaved(false, false, no), true, "干净内容直接放行不弹确认")
+  assert.equal(asked, 1)
+
+  const work = {
+    title: "流程专员", requirements: ["编写检查清单", "数据分析"],
+    checks: [{ reqIndex: 1, reviewed: true, keys: ["1111111111111111.1"] }, { reqIndex: 2, reviewed: false, keys: ["2222222222222222.1"] }],
+  }
+  const afterEdit = remapChecks(work, ["编写检查清单", "数据分析（加 SQL）"])
+  assert.deepEqual(afterEdit, [{ reqIndex: 1, reviewed: true, keys: ["1111111111111111.1"] }])
 })
