@@ -1,0 +1,206 @@
+import {after, test} from "node:test"
+import assert from "node:assert/strict"
+import {createRequire} from "node:module"
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {dirname, join} from "node:path"
+import {fileURLToPath} from "node:url"
+
+const require = createRequire(import.meta.url)
+const esbuild = require("esbuild")
+const uiDir = dirname(fileURLToPath(import.meta.url))
+const temp = mkdtempSync(join(tmpdir(), "mylifeos-shell-test-"))
+const outfile = join(temp, "modules.cjs")
+esbuild.buildSync({
+  stdin: {
+    contents: `
+      export * from "./ThemePicker.tsx"
+      export * from "./shellNav.tsx"
+      export {buildPaletteResults} from "./CommandPalette.tsx"
+    `,
+    resolveDir: uiDir,
+    loader: "tsx",
+  },
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  outfile,
+  logLevel: "silent",
+})
+const mod = require(outfile)
+after(() => rmSync(temp, {recursive: true, force: true}))
+
+const {THEMES, readChoice, balancedColumns, lastRowSpan, stepInGrid,
+  searchLatest, versionsOf, fuzzyScore, recordMatchScore, buildPaletteResults} = mod
+
+const fakeRecord = (over) => ({
+  uid: "u1", version: 1, kind: "经历", created: "2026-12-20T09:30:00",
+  when: "2026年冬", state: "", links: [], body: "虚构标题\n虚构正文", key: "E1-1", review: false, ...over,
+})
+
+// WCAG contrast helpers for verifying the CSS token derivations below.
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+const channel = c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+const luminance = c => c.map(channel).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
+const ratio = (a, b) => {
+  const pair = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (pair[0] + 0.05) / (pair[1] + 0.05)
+}
+const mix = (a, b, weightA) => a.map((v, i) => v * weightA + b[i] * (1 - weightA))
+
+test("26 themes × 2 modes are embedded verbatim from the palette catalog", () => {
+  assert.equal(THEMES.length, 26)
+  assert.equal(new Set(THEMES.map(t => t.id)).size, 26)
+  const css = readFileSync(join(uiDir, "style.css"), "utf8")
+  assert.ok(!css.includes("__THEMES_"))
+  for (const t of THEMES) {
+    for (const mode of ["dark", "light"]) {
+      const selector = mode === "dark" && t.id === "halo"
+        ? ":root," + "\n" + 'html[data-theme="halo"][data-mode="dark"]'
+        : `html[data-theme="${t.id}"][data-mode="${mode}"]`
+      assert.ok(css.includes(selector), `missing selector ${t.id} ${mode}`)
+      const escapedId = t.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      const re = new RegExp(`html\\[data-theme="${escapedId}"\\]\\[data-mode="${mode}"\\]\\s*\\{([^}]+)\\}`)
+      const match = css.match(re)
+      assert.ok(match, `missing block ${t.id} ${mode}`)
+      const block = match[1]
+      const p = t[mode]
+      for (const key of ["abyss", "midnight", "navy", "lapis", "lead", "slate", "pewter", "ash", "bone", "halo", "hand", "flare", "warn", "glow"]) {
+        assert.ok(block.includes(`--${key}: ${p[key]};`), `${t.id} ${mode} ${key} palette mismatch`)
+      }
+      p.series.forEach((color, i) => assert.ok(block.includes(`--series-${i + 1}: ${color};`), `${t.id} series-${i + 1}`))
+    }
+  }
+})
+
+test("theme choice validation falls back safely and grid helpers match layout", () => {
+  assert.deepEqual(readChoice(null), {theme: "halo", mode: "dark"})
+  assert.deepEqual(readChoice("{bad"), {theme: "halo", mode: "dark"})
+  assert.deepEqual(readChoice(JSON.stringify({theme: "missing", mode: "light"})), {theme: "halo", mode: "light"})
+  assert.deepEqual(readChoice(JSON.stringify({theme: "nord", mode: "sepia"})), {theme: "nord", mode: "dark"})
+  assert.deepEqual(readChoice(JSON.stringify({theme: "flexoki", mode: "light"})), {theme: "flexoki", mode: "light"})
+
+  assert.equal(balancedColumns(9, 4), 3)
+  assert.equal(balancedColumns(8, 4), 4)
+  assert.equal(balancedColumns(9, 2), 2)
+  assert.equal(lastRowSpan(9, 2), 2)
+  assert.equal(lastRowSpan(8, 3), 1)
+  const boxes = [
+    {x: 0, y: 0, w: 100, h: 50}, {x: 110, y: 0, w: 100, h: 50},
+    {x: 0, y: 60, w: 100, h: 50}, {x: 110, y: 60, w: 100, h: 50},
+  ]
+  assert.equal(stepInGrid(boxes, 0, "right"), 1)
+  assert.equal(stepInGrid(boxes, 1, "down"), 3)
+  assert.equal(stepInGrid(boxes, 3, "left"), 2)
+  assert.equal(stepInGrid(boxes, 2, "up"), 0)
+  assert.equal(stepInGrid([], 0, "down"), -1)
+})
+
+test("theme picker card descriptions are concise Chinese and theme names stay unchanged", () => {
+  assert.equal(THEMES.length, 26)
+  for (const t of THEMES) {
+    assert.ok(/[\u4e00-\u9fff]/.test(t.blurb), `missing Chinese blurb for ${t.id}`)
+    assert.ok(t.blurb.length <= 22, `blurb too long for card: ${t.id} (${t.blurb.length})`)
+    assert.ok(!/[a-z]{4,}\s+[a-z]{4,}/i.test(t.blurb), `blurb still contains English prose: ${t.id} -> ${t.blurb}`)
+  }
+  assert.ok(THEMES.some(t => t.name === "Synthwave '84") && THEMES.some(t => t.name === "Tokyo Night"))
+})
+
+test("all 52 themes keep derived small text, badges and primary actions >= 4.5:1", () => {
+  const roles = ["hand", "flare", "warn", "glow"]
+  for (const t of THEMES) {
+    for (const mode of ["dark", "light"]) {
+      const p = t[mode]
+      const A = rgb(p.abyss), M = rgb(p.midnight), H = rgb(p.halo)
+      const surfaces = mode === "light"
+        ? [A, M, mix(A, M, 0.62), mix(rgb(p.navy), A, 0.7), mix(rgb(p.lapis), A, 0.5)]
+        : [A, M, mix(rgb(p.navy), A, 0.42), mix(mix(rgb(p.navy), A, 0.42), M, 0.55), mix(rgb(p.lapis), A, 0.5)]
+      const ink3 = mode === "light" ? rgb(p.ash) : mix(rgb(p.pewter), rgb(p.ash), 0.1)
+      const alarm = mode === "light" ? mix(rgb(p.flare), H, 0.65) : mix(rgb(p.flare), H, 0.5)
+      const warn = mode === "light" ? mix(rgb(p.warn), H, 0.65) : mix(rgb(p.warn), H, 0.5)
+      const link = mix(rgb(p.glow), H, 0.5)
+      for (const bg of surfaces) {
+        for (const [name, color] of [["ash", rgb(p.ash)], ["halo", H], ["ink-3", ink3], ["alarm", alarm], ["warn", warn], ["link", link], ...p.series.map((c, i) => [`kind-ink-${i + 1}`, mix(rgb(c), H, 0.4)])]) {
+          const value = ratio(color, bg)
+          assert.ok(value >= 4.5, `${t.id} ${mode} ${name} contrast ${value.toFixed(2)}`)
+        }
+        const focus = ratio(rgb(p.hand), bg)
+        assert.ok(focus >= 3, `${t.id} ${mode} focus ring ${focus.toFixed(2)}`)
+      }
+      assert.ok(ratio(A, rgb(p.hand)) >= 4.5, `${t.id} ${mode} primary action`)
+      for (const c of [p.hand, p.flare, p.warn, p.glow, ...p.series, ...roles.map(r => p[r])]) {
+        for (const base of [A, M]) {
+          const capBg = mix(rgb(c), base, 0.14)
+          const text = mix(rgb(c), H, 0.5)
+          assert.ok(ratio(text, capBg) >= 4.5, `${t.id} ${mode} capsule ${c} ${ratio(text, capBg).toFixed(2)}`)
+        }
+      }
+    }
+  }
+})
+
+test("local filter searches latest records while precise jump keeps historical versions", () => {
+  const v1 = fakeRecord({key: "E1-1", version: 1, body: "旧版项目复盘\n细节", created: "2026-12-19T10:00:00"})
+  const v2 = fakeRecord({key: "E1-2", version: 2, body: "新版项目复盘\n协作与结果", links: [v1.key], created: "2026-12-21T10:00:00"})
+  const person = fakeRecord({uid: "u2", kind: "人物", key: "P2-1", body: "一位合作者", state: "已确认"})
+  const judgement = fakeRecord({uid: "u3", kind: "判断", key: "J3-1", body: "需要复核的判断", review: true, state: "待确认"})
+  const rows = [v2, person, judgement]
+  const all = {[v1.key]: v1, [v2.key]: v2, [person.key]: person, [judgement.key]: judgement}
+
+  assert.deepEqual(searchLatest(rows, "经历", "项目").map(r => r.key), [v2.key])
+  assert.deepEqual(searchLatest(rows, "经历", "项目 2026年冬").map(r => r.key), [v2.key])
+  assert.deepEqual(searchLatest(rows, "经历", "合作者"), [])
+  assert.deepEqual(searchLatest(rows, "全部", "待复核").map(r => r.key), [judgement.key])
+  assert.deepEqual(versionsOf(v2, all).map(r => r.key), [v2.key, v1.key])
+  assert.equal(all[v1.key].body, v1.body)
+  assert.equal(versionsOf(undefined, all).length, 0)
+})
+
+test("global palette ranks pages, exact old keys and bodies offline", () => {
+  assert.ok(fuzzyScore("经历", "经历") > fuzzyScore("经", "经历"))
+  assert.equal(fuzzyScore("xyz", "经历"), 0)
+
+  const v1 = fakeRecord({key: "E100-1", version: 1, body: "第一次虚构记录"})
+  const v2 = fakeRecord({key: "E100-2", version: 2, body: "第二次虚构记录 流星雨"})
+  const project = fakeRecord({uid: "u9", kind: "项目", key: "PRJ9-1", body: "离线工具项目"})
+  const records = [v1, v2, project]
+  const book = {
+    folder: "D:/fake-vault", kinds: ["经历", "项目"], states: [], records,
+    latest: [v2.key, project.key], selected: null, achievements: [],
+  }
+  assert.equal(recordMatchScore(v1, v1.key), 160)
+  assert.ok(recordMatchScore(v1, v1.key) > recordMatchScore(v2, v1.key))
+
+  const emptyQuery = buildPaletteResults("", book)
+  assert.ok(emptyQuery.some(r => r.kind === "tab" && r.tab === "全部"))
+  assert.ok(emptyQuery.some(r => r.kind === "tab" && r.tab === "成果"))
+  assert.ok(emptyQuery.some(r => r.kind === "record" && r.record.key === v2.key))
+  assert.ok(!emptyQuery.some(r => r.kind === "record" && r.record.key === v1.key), "empty recents only show latest")
+
+  const exactOld = buildPaletteResults(v1.key, book)
+  assert.equal(exactOld.find(r => r.kind === "record")?.record.key, v1.key)
+  assert.equal(exactOld.find(r => r.kind === "record")?.oldVersion, true)
+
+  const byBody = buildPaletteResults("流星雨", book)
+  assert.ok(byBody.some(r => r.kind === "record" && r.record.key === v2.key))
+  assert.equal(buildPaletteResults("完全不存在zzz", book).length, 0)
+  assert.ok(buildPaletteResults("", null).some(r => r.action === "choose"))
+  assert.ok(!buildPaletteResults("", null).some(r => r.kind === "tab"))
+})
+
+test("main shell obeys integration contract and leaves CSP unchanged", () => {
+  const main = readFileSync(join(uiDir, "main.tsx"), "utf8")
+  assert.ok(main.includes('import {Today} from "./today"'))
+  assert.ok(!main.includes("function Today("))
+  assert.ok(main.includes('import {ArchiveViews} from "./archiveViews"'))
+  assert.ok(main.includes('import {WorkViews} from "./workViews"'))
+  assert.ok(main.includes("PageHeader") && main.includes("<ArchiveViews") && main.includes("<WorkViews"))
+  assert.ok(!readFileSync(join(uiDir, "style.css"), "utf8").includes("*, *::before, *::after { border-color"), "base border color must stay inside @layer base")
+  const html = readFileSync(join(uiDir, "index.html"), "utf8")
+  assert.ok(html.includes(`content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'"`))
+  const haloCss = readFileSync(join(uiDir, "pulse/halo.css"), "utf8")
+  assert.ok(haloCss.includes("--alarm-ink: color-mix(in srgb, var(--flare) 50%, var(--halo));"))
+  assert.ok(haloCss.includes("--alarm-ink: color-mix(in srgb, var(--flare) 65%, var(--halo));"))
+  assert.ok(haloCss.includes("--warn-ink: color-mix(in srgb, var(--warn) 65%, var(--halo));"))
+  assert.ok(haloCss.includes("--ink-3: color-mix(in srgb, var(--pewter) 10%, var(--ash));"))
+})

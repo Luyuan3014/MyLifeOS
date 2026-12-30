@@ -51,7 +51,7 @@ export function Capsule({ color, children, title, className, mark }: { color: st
       data-mark={mark ?? "pill"}
       title={title}
       className={"inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full px-2 py-px text-[12px] font-semibold leading-[18px] " + (className ?? "")}
-      style={{ color, backgroundColor: tint(color, 14), boxShadow: "inset 0 0 0 1px " + tint(color, 30) }}
+      style={{ color: `color-mix(in srgb, ${color} 50%, var(--halo))`, backgroundColor: tint(color, 14), boxShadow: "inset 0 0 0 1px " + tint(color, 34) }}
     >
       {children}
     </span>

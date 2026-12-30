@@ -145,7 +145,7 @@ export function HaloDial({
         <text x={C} y={C + 34} textAnchor="middle" fontSize={15} fontWeight={700} fill="var(--bone)" className="font-sans">{caption}</text>
       )}
       {sub && subLines(sub).map((line, i) => (
-        <text key={i} x={C} y={C + 56 + i * 19} textAnchor="middle" fontSize={14} fill="var(--pewter)" className="font-mono">{line}</text>
+        <text key={i} x={C} y={C + 56 + i * 19} textAnchor="middle" fontSize={14} fill="var(--ink-3)" className="font-mono">{line}</text>
       ))}
     </svg>
   );

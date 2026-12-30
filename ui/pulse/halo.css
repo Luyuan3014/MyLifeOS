@@ -194,7 +194,11 @@ html[data-theme="tokyo-night"][data-mode="dark"] {
 
     --ink-1: var(--halo);    /* primary text */
     --ink-2: var(--ash);     /* muted text */
-    --ink-3: var(--pewter);  /* faint labels (dimmest text allowed) */
+    --ink-3: color-mix(in srgb, var(--pewter) 10%, var(--ash));  /* faint labels, kept >= 4.5:1 */
+
+    --alarm-ink: color-mix(in srgb, var(--flare) 50%, var(--halo));
+    --warn-ink: color-mix(in srgb, var(--warn) 50%, var(--halo));
+    --link: color-mix(in srgb, var(--glow) 50%, var(--halo));
 
     --accent-blue: var(--halo);
     --accent-soft: var(--ash);
@@ -222,13 +226,32 @@ html[data-theme="tokyo-night"][data-mode="dark"] {
     --neon-blue: var(--halo);
     --radius: 0.5rem;
   }
+  html[data-mode="light"] {
+    --rim: color-mix(in srgb, #FFFFFF 92%, transparent);
+    --shadow-ink: color-mix(in srgb, var(--slate) 70%, var(--halo));
+    --vignette: transparent;
+    --room-field-strength: 0.4;
+    --glass-veil: transparent;
+    --header-bg: color-mix(in srgb, var(--abyss) 94%, transparent);
+    --raised-bg: color-mix(in srgb, var(--abyss) 98%, transparent);
+    --surface-1: color-mix(in srgb, var(--navy) 70%, transparent);
+    --surface-2: color-mix(in srgb, var(--abyss) 62%, transparent);
+    --surface-3: color-mix(in srgb, var(--lapis) 50%, transparent);
+    --line-1: color-mix(in srgb, var(--ash) 18%, transparent);
+    --line-2: color-mix(in srgb, var(--ash) 30%, transparent);
+    --glass-shadow: 0 1px 2px color-mix(in srgb, var(--shadow-ink) 14%, transparent), 0 10px 24px -16px color-mix(in srgb, var(--shadow-ink) 30%, transparent);
+    --field: var(--abyss);
+    --ink-3: var(--ash);
+    --alarm-ink: color-mix(in srgb, var(--flare) 65%, var(--halo));
+    --warn-ink: color-mix(in srgb, var(--warn) 65%, var(--halo));
+  }
 }
 @layer base {
   * {
     border-color: var(--line-1);
   }
   html, body {
-    overflow-x: hidden; /* Prevent horizontal scroll on mobile */
+    overflow-x: clip; /* Prevent horizontal scroll without breaking sticky headers */
   }
   /* The ground lives on html ONLY. body stays transparent so the room layers
      (fixed pseudo-elements at negative z-index) paint between ground and
@@ -340,3 +363,48 @@ html[data-theme="tokyo-night"][data-mode="dark"] {
   border-image: linear-gradient(90deg, color-mix(in srgb, var(--glow) 26%, transparent), color-mix(in srgb, var(--glow) 8%, transparent) 60%, transparent) 1;
   padding-bottom: 18px;
 }
+.halo-section {
+  position: relative;
+  border-top: 1px solid transparent;
+  border-image: linear-gradient(90deg, color-mix(in srgb, var(--glow) 34%, transparent) 0%, color-mix(in srgb, var(--glow) 12%, transparent) 55%, transparent 100%) 1;
+  padding-top: 14px;
+}
+.halo-section::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -1px;
+  width: 2px;
+  height: 9px;
+  background: var(--halo);
+  opacity: 0.85;
+}
+.glass-sheet { background: transparent; border: 0; box-shadow: none; }
+.pulse-page { counter-reset: pulse-section; }
+.glass-silver {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--halo) 6%, transparent) 0%, transparent 30%), var(--surface-3);
+  border: 1px solid var(--line-2);
+  border-top-color: var(--glass-edge-hover);
+  box-shadow: inset 0 1px 0 var(--glass-edge-hover), var(--glass-shadow);
+}
+.glass-hover { transition: background-color 200ms ease-out, border-color 200ms ease-out, box-shadow 250ms ease-out; }
+.glass-hover:hover {
+  background: linear-gradient(180deg, var(--glass-veil) 0%, transparent 40%), var(--surface-3);
+  border-color: var(--line-2);
+  border-top-color: var(--line-3);
+  box-shadow: inset 0 1px 0 var(--glass-edge-hover), var(--glass-shadow);
+}
+.halo-section.glass-hover:hover {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--glow) 4%, transparent), transparent 70%);
+  border-image: linear-gradient(90deg, var(--line-3) 0%, color-mix(in srgb, var(--glow) 20%, transparent) 60%, transparent 100%) 1;
+  box-shadow: none;
+}
+.pulse-app-header {
+  background: var(--header-bg);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--glow) 30%, transparent) 50%, transparent 100%) 1;
+  box-shadow: 0 12px 24px -20px color-mix(in srgb, var(--shadow-ink) 50%, transparent);
+}
+.page-enter { animation: none; }
