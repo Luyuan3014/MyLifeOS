@@ -14,7 +14,10 @@ const esbuild = require("esbuild")
 const entry = `
 export * from "./aiModel"
 export * from "./bridge"
+export { AiPlanner } from "./AiPlanner"
 export { formatActionBody, parseActionBody, validateActionValues, ACTION_HEADER } from "./todayModel"
+export { renderToStaticMarkup } from "react-dom/server"
+export { createElement } from "react"
 `
 const tmpDir = mkdtempSync(join(tmpdir(), "mylifeos-ai-test-"))
 const outfile = join(tmpDir, "bundle.cjs")
@@ -43,7 +46,7 @@ const {
   utf8ByteLength, buildSuggestionPrompt, validateChatPrompt, suggestionPromptError, normalizeAiBaseUrl,
   validateAiSettings, buildChatEndpoint, resolveAiConfigureKey, parseAiSuggestion, buildAdoptedAction,
   createAiStreamDecoder, bridge,
-  formatActionBody, parseActionBody, ACTION_HEADER,
+  formatActionBody, parseActionBody, ACTION_HEADER, AiPlanner, renderToStaticMarkup, createElement: h,
 } = api
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -67,6 +70,19 @@ function splitChunks(bytes, size) {
 }
 const sseEvent = obj => `data: ${JSON.stringify(obj)}\n\n`
 const delta = text => sseEvent({ choices: [{ delta: { content: text }, finish_reason: null }] })
+
+function assertNoNestedButtons(html) {
+  let depth = 0
+  for (const m of html.matchAll(/<\/?button\b[^>]*>/g)) {
+    const tag = m[0]
+    if (tag.startsWith("</")) depth--
+    else if (!tag.endsWith("/>")) {
+      depth++
+      assert.equal(depth, 1, `nested <button>: ${tag}`)
+    }
+  }
+  assert.equal(depth, 0)
+}
 
 test("ai_config / ai_configure：请求形状、结果校验、错误中文与 req-数字 连续", async () => {
   takePosted()
@@ -484,4 +500,20 @@ test("采纳写入：仅用 formatActionBody 生成一条今日行动并保留 s
   assert.equal(calls[0].values.kind, "项目")
   assert.deepEqual(calls[0].values.links, [sourceKey])
   for (const draft of ["换一份工作", "求职", "投出第一份"]) assert.ok(!calls[0].values.body.includes(draft))
+})
+
+test("AiPlanner 渲染：突出主按钮、低干扰设置入口、无嵌套按钮、默认不显示弹层", () => {
+  const save = async () => ({ ok: true, key: null })
+  const html = renderToStaticMarkup(h(AiPlanner, { text: "投简历", sourceKey: "0123456789abcdef.2", save, onSaved: () => {} }))
+  assert.ok(html.includes('data-section="ai-planner"'))
+  assert.ok(html.includes("AI 帮我想第一步"))
+  assert.ok(html.includes("AI 设置"))
+  assert.ok(html.includes("action primary"))
+  assert.ok(html.includes('aria-haspopup="dialog"'))
+  assert.ok(html.includes("不读取全库、档案路径或历史"))
+  assert.ok(!html.includes("<dialog"), "默认关闭时不应渲染弹层")
+  assertNoNestedButtons(html)
+  const empty = renderToStaticMarkup(h(AiPlanner, { text: "", save, onSaved: () => {} }))
+  assert.ok(empty.includes("AI 帮我想第一步"))
+  assertNoNestedButtons(empty)
 })
