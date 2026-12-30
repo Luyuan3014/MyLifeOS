@@ -53,6 +53,18 @@ internal object ShellHome {
             setPadding(dp(16), dp(4), dp(16), dp(24))
         }
 
+        val todayCard = ShellUi.card(context, 16, 16f, ShellTheme.SURFACE, ShellTheme.ACCENT)
+        todayCard.addView(ShellUi.text(context, "今日行动", 16f, ShellTheme.ACCENT, bold = true))
+        todayCard.addView(ShellUi.spacer(context, 6))
+        val toolsButtons = ShellUi.row(context)
+        toolsButtons.addView(
+            ShellUi.button(context, "规划管理") { showPlans(host) },
+            ShellUi.params(0, ViewGroup.LayoutParams.WRAP_CONTENT, end = dp(8)).apply { weight = 1f },
+        )
+        todayCard.addView(toolsButtons, ShellUi.params())
+        content.addView(todayCard, ShellUi.params(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        content.addView(ShellUi.spacer(context, 12))
+
         content.addView(
             ShellUi.button(context, "＋ 新建一条记录", primary = true) {
                 session.openEditor(ShellModel.newEditor())
