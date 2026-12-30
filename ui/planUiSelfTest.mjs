@@ -51,7 +51,7 @@ const {
   buildPlanIndex, classifyPlanRecord, newPlanForm, formFromRecord,
   NAV_GROUPS, SHELL_ITEMS, isLibraryTab, isWorkTab, buildPaletteResults, WorkViews, buildFocusItems, buildSuggestionPrompt,
   canStartPlanWrite, canChangeArchiveOrTab, planQuickActionDecision, toSinglePlanItem, orderFilteredPlanTree,
-  executePlanBatchAttempt, applyBatchUncertain, initBatchProgress, applyBatchOutcome, validatePlanBatchOutcomeMatch, syncReviewActionDraft, syncProgressWithReviewModes, hasPendingNewReviewItems, batchActionSavedKey, isQuickPlanPathLocked, shouldApplyRefreshSnapshot,
+  executePlanBatchAttempt, applyBatchUncertain, initBatchProgress, applyBatchOutcome, validatePlanBatchOutcomeMatch, reconcileBatchWithSnapshot, syncReviewActionDraft, syncProgressWithReviewModes, hasPendingNewReviewItems, batchActionSavedKey, isQuickPlanPathLocked, shouldApplyRefreshSnapshot,
   buildPendingRetryItems, createReviewItemsFromSuggestion, updateReviewItem, buildPlanBatchItems,
   buildRetryReviewBatchItems, batchProgressSummary,
   PlanPage, PlanEditorDialog, PlanReviewPanel, reviewCandidatesForSlot, reviewItemStatusText, confirmItemParentDisplay, AiPlanner,
@@ -740,4 +740,29 @@ test("跳过/关联已有在面板视图层不计失败或待写；改回新建�
   assert.ok(gBody.includes('reviewStep === "confirm"') && gBody.includes("batchAttemptedRef.current"))
   assert.ok(aiSrc.includes("if (!reviewLocked && closeDialog())"), "onOpenKey / onOpenPlan 必须先确认 closeDialog 成功")
   assert.ok(aiSrc.includes('onClick={goInput} disabled={saving || reviewLocked || reviewStep === "confirm" || batchAttempted}'))
+})
+test("响应核对严格成功键为请求 uid.1，只读 reconcile 同时核对一致 key 与 state", () => {
+  const items = [
+    { item_id: "goal", uid: "aaaaaaaaaaaaaaaa", kind: "目标", when: "", state: "", body: formatPlanGoalBody({ title: "K", status: "进行中", progress: 0, note: "", result: "" }), links: [] },
+  ]
+  // 成功 key 指向 uid.2：即使快照里恰好有这条 .2 记录也不接受（plan_save 只写/复用 <uid>.1）
+  const v2Rec = { uid: items[0].uid, version: 2, kind: items[0].kind, created: "2026-12-30T12:00:00+08:00", when: "", state: "", links: [], body: items[0].body, key: items[0].uid + ".2", review: false }
+  const outV2 = { batch_id: "b", snapshot: { folder: "m", kinds: [], states: [], records: [v2Rec], latest: [v2Rec.key], selected: null }, items: [{ item_id: "goal", ok: true, reused: true, key: v2Rec.key, error: "" }] }
+  assert.notEqual(validatePlanBatchOutcomeMatch("b", items, outV2), "", "成功 key 为 .2 即使快照有该记录也必须拒绝")
+
+  // 只读 reconcile：磁盘存在同 uid v1 但 key 字符串不精确或 state 与请求不一致时不得标 saved
+  const baseProg = [{ itemId: "goal", uid: items[0].uid, phase: "unknown", key: "", reused: false, error: "超时" }]
+  const badKeyRec = { uid: items[0].uid, version: 1, kind: items[0].kind, created: "2026-12-30T12:00:00+08:00", when: "", state: "", links: [], body: items[0].body, key: "bbbbbbbbbbbbbbbb.1", review: false }
+  const recBadKey = reconcileBatchWithSnapshot(baseProg, items, [badKeyRec])
+  assert.notEqual(recBadKey[0].phase, "saved", "reconcile 不得接受与请求 uid.1 不一致的 key")
+
+  const wrongStateRec = { ...badKeyRec, key: items[0].uid + ".1", state: "已完成" }
+  const recBadState = reconcileBatchWithSnapshot(baseProg, items, [wrongStateRec])
+  assert.notEqual(recBadState[0].phase, "saved", "reconcile 不得忽略 state 差异标 saved")
+
+  const exactRec = { ...wrongStateRec, state: "" }
+  const recOk = reconcileBatchWithSnapshot(baseProg, items, [exactRec])
+  assert.equal(recOk[0].phase, "saved")
+  assert.equal(recOk[0].key, items[0].uid + ".1", "核对一致后取真实精确版本键")
+
 })

@@ -385,7 +385,7 @@ export function reconcileBatchWithSnapshot(
       return { ...p, phase: "unsent", key: "", reused: false, error: p.phase === "unknown" ? "已核对磁盘，该条未写入，可安全重试。" : p.error }
     }
     const bodySame = (onDisk.body || "").replace(/\r\n?/g, "\n") === exp.body.replace(/\r\n?/g, "\n")
-    const match = onDisk.kind === exp.kind && (onDisk.when || "") === exp.when && bodySame && sameLinkOrder(onDisk.links || [], exp.links)
+    const match = onDisk.key === `${p.uid}.1` && onDisk.kind === exp.kind && (onDisk.when || "") === exp.when && (onDisk.state || "") === (exp.state || "") && bodySame && sameLinkOrder(onDisk.links || [], exp.links)
     if (match) return { ...p, phase: "saved", key: onDisk.key, reused: true, error: "" }
     return { ...p, phase: "failed", key: "", reused: false, error: `档案中已存在编号 ${p.uid} 的不同内容版本，未覆盖。` }
   })
@@ -449,6 +449,7 @@ export function validatePlanBatchOutcomeMatch(
       continue
     }
     if (!o.key) return `成功条目缺少 key：${o.item_id}`
+    if (o.key !== `${req.uid}.1`) return `成功条目 ${o.item_id} 的 key ${o.key} 不是请求 uid 的第 1 版 ${req.uid}.1`
     const rec = recByKey.get(o.key)
     if (!rec) return `成功条目 ${o.item_id} 的 key ${o.key} 不在返回快照 records 中`
     if (rec.key !== `${rec.uid}.${rec.version}` || rec.uid !== req.uid) return `成功条目 ${o.item_id} 的 key 与 uid/version 或请求 uid 不一致`
