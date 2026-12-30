@@ -428,6 +428,7 @@ export const bridge = {
     request<AiConfigResult>("ai_configure", {baseUrl, model, apiKey}, 30000),
   aiChat: (params: AiChatParams, handlers?: AiChatHandlers): Promise<AiChatOutcome> => {
     if (!params || params.confirmed !== true) return Promise.resolve({error: "需要本人明确确认后才能发送。"})
+    if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
     const invalid = validateChatPrompt(params.prompt)
     if (invalid) return Promise.resolve({error: invalid})
     if (!available || !host) return Promise.reject(new Error("桌面桥不可用。"))

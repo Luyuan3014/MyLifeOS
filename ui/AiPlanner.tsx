@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ArrowLeft, ArrowRight, KeyRound, RotateCcw, Settings, ShieldCheck, Sparkles, Square, Trash2, Wifi, X } from "lucide-react"
 import { bridge, type AiChatParams, type AiConfig, type SaveValues } from "./bridge"
-import { Section, SectionHead } from "./pulse/marks"
+import { SectionHead } from "./pulse/marks"
 import type { TodaySave } from "./todayActions"
 import { validateActionValues } from "./todayModel"
 import {
-  AI_TEST_PROMPT, buildAdoptedAction, buildChatEndpoint, buildSuggestionPrompt, normalizeAiBaseUrl, parseAiSuggestion,
-  resolveAiConfigureKey, suggestionPromptError, validateAiSettings, type AiSuggestion,
+  AI_TEST_PROMPT, aiConfigReady, aiSettingsDirty, buildAdoptedAction, buildChatEndpoint, buildSuggestionPrompt, normalizeAiBaseUrl,
+  parseAiSuggestion, resolveAiConfigureKey, sourceKeyForText, suggestionPromptError, validateAiSettings, type AiSuggestion,
 } from "./aiModel"
 
 type Step = "input" | "preview" | "streaming" | "result" | "error" | "saved" | "settings"
@@ -49,15 +49,14 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   const [settingsError, setSettingsError] = useState("")
   const [settingsNotice, setSettingsNotice] = useState("")
   const [test, setTest] = useState<TestState>(IDLE_TEST)
+  const configReady = aiConfigReady(config, configLoaded, configError)
+  const formDirty = aiSettingsDirty(config, baseUrlDraft, modelDraft, keyDraft, explicitNoKey)
 
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const runRef = useRef(0)
   const chatIdRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
-  const archiveRef = useRef(save)
-  const archiveEpochRef = useRef(0)
   const savingRef = useRef(false)
-  const justSavedRef = useRef(false)
   const configSeqRef = useRef(0)
   const confirmedRef = useRef<AiChatParams | null>(null)
   const propsRef = useRef({text, sourceKey})
@@ -76,7 +75,6 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     return () => {
       mountedRef.current = false
       runRef.current += 1
-      archiveEpochRef.current += 1
       configSeqRef.current += 1
       const id = chatIdRef.current
       chatIdRef.current = null
@@ -98,34 +96,10 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     if (id) void bridge.aiCancel(id).catch(() => {})
   }, [])
 
-  const resetAfterArchiveSwitch = useCallback(() => {
-    archiveEpochRef.current += 1
-    configSeqRef.current += 1
-    stopInFlight()
-    confirmedRef.current = null
-    justSavedRef.current = false
-    savingRef.current = false
-    setOpen(false)
-    setStep("input")
-    setDraftText(propsRef.current.text)
-    setOriginKey(propsRef.current.sourceKey)
-    setStreamText(""); setStreamError(""); setStopped(false)
-    setSuggestion(null); setFocus(""); setNext(""); setSaveError(""); setSavedKey(null); setSaving(false)
-    setConfig(null); setConfigLoaded(false); setConfigError("")
-    setBaseUrlDraft(""); setModelDraft(""); setKeyDraft(""); setExplicitNoKey(false)
-    setSettingsBusy(false); setSettingsError(""); setSettingsNotice(""); setTest(IDLE_TEST); setInputError("")
-  }, [stopInFlight])
-
-  // main.tsx 的 saveToday 在档案未切换时保持同一引用；引用变化即视为换档，阻断旧档的迟到响应。
-  useEffect(() => {
-    if (archiveRef.current === save) return
-    archiveRef.current = save
-    if (savingRef.current || justSavedRef.current) return
-    resetAfterArchiveSwitch()
-  }, [save, resetAfterArchiveSwitch])
-
   const loadConfig = useCallback(async () => {
     const seq = ++configSeqRef.current
+    setConfig(null)
+    setConfigLoaded(false)
     setConfigError("")
     try {
       const res = await bridge.aiConfig()
@@ -142,10 +116,10 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
 
   function resetFlow() {
     confirmedRef.current = null
-    justSavedRef.current = false
     setStreamText(""); setStreamError(""); setStopped(false)
     setSuggestion(null); setFocus(""); setNext(""); setSaveError(""); setSavedKey(null)
     setSettingsError(""); setSettingsNotice(""); setTest(IDLE_TEST); setInputError("")
+    setKeyDraft(""); setExplicitNoKey(false)
   }
 
   function openStart() {
@@ -181,11 +155,11 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     if (savingRef.current) return
     if (step === "streaming" || test.status === "running") stopInFlight()
     confirmedRef.current = null
-    justSavedRef.current = false
     setOpen(false)
     setStreamText(""); setStreamError(""); setStopped(false)
     setSuggestion(null); setSaveError(""); setSavedKey(null)
     setTest(IDLE_TEST); setSettingsError(""); setSettingsNotice(""); setInputError("")
+    setKeyDraft(""); setExplicitNoKey(false)
   }
 
   function goInput() {
@@ -203,8 +177,14 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     setStep("preview")
   }
 
+  function changeDraft(value: string) {
+    setDraftText(value)
+    if (inputError) setInputError("")
+    setOriginKey(prev => sourceKeyForText(prev, value, propsRef.current.text))
+  }
+
   function pickDirection(value: string) {
-    setDraftText(value); setInputError(""); confirmedRef.current = null
+    setDraftText(value); setOriginKey(undefined); setInputError(""); confirmedRef.current = null
     setStep("preview")
   }
 
@@ -236,7 +216,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   }
 
   function confirmSend() {
-    if (!config || !config.baseUrl || !config.model) return
+    if (!configReady || !config) return
     const invalid = suggestionPromptError(draftText)
     if (invalid) { setInputError(invalid); setStep("input"); return }
     const payload: AiChatParams = {baseUrl: config.baseUrl, model: config.model, prompt: buildSuggestionPrompt(draftText), confirmed: true}
@@ -245,7 +225,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
 
   function retry() {
     const payload = confirmedRef.current
-    if (!payload || !config || payload.baseUrl !== config.baseUrl || payload.model !== config.model) { setStep("preview"); return }
+    if (!configReady || !config || !payload || payload.baseUrl !== config.baseUrl || payload.model !== config.model) { setStep("preview"); return }
     void runSuggestion(payload)
   }
 
@@ -262,13 +242,12 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     if ("error" in valid) { setSettingsError(valid.error); setSettingsNotice(""); return }
     const key = resolveAiConfigureKey({saved: config, baseUrl: valid.baseUrl, model: valid.model, keyDraft, explicitNoKey})
     if ("error" in key) { setSettingsError(key.error); setSettingsNotice(""); return }
-    const epoch = archiveEpochRef.current
     const hadKey = !!config?.hasKey
     if (test.status === "running") stopInFlight()
     setTest(IDLE_TEST); setSettingsBusy(true); setSettingsError(""); setSettingsNotice("")
     try {
       const res = await bridge.aiConfigure(valid.baseUrl, valid.model, key.apiKey)
-      if (epoch !== archiveEpochRef.current || !mountedRef.current) return
+      if (!mountedRef.current) return
       if ("error" in res) { setSettingsError(res.error); return }
       setConfig(res); setConfigLoaded(true); setConfigError("")
       setBaseUrlDraft(res.baseUrl); setModelDraft(res.model); setKeyDraft(""); setExplicitNoKey(false)
@@ -277,20 +256,19 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
       const cleared = hadKey && key.apiKey === "" && !res.hasKey
       setSettingsNotice(cleared ? "已保存配置，并清除了已保存的密钥。" : res.hasKey ? "已保存配置，密钥已遮挡保存。" : "已保存配置（未保存密钥）。")
     } catch (error) {
-      if (epoch !== archiveEpochRef.current || !mountedRef.current) return
+      if (!mountedRef.current) return
       setSettingsError(error instanceof Error && error.message ? error.message : "无法确认配置保存结果，请重试。")
     } finally {
-      if (epoch === archiveEpochRef.current && mountedRef.current) setSettingsBusy(false)
+      if (mountedRef.current) setSettingsBusy(false)
     }
   }
 
   async function clearSavedKey() {
     if (!config || !config.hasKey || settingsBusy || test.status === "running") return
-    const epoch = archiveEpochRef.current
     setSettingsBusy(true); setSettingsError(""); setSettingsNotice("")
     try {
       const res = await bridge.aiConfigure(config.baseUrl, config.model, "")
-      if (epoch !== archiveEpochRef.current || !mountedRef.current) return
+      if (!mountedRef.current) return
       if ("error" in res) { setSettingsError(res.error); return }
       setConfig(res); setConfigLoaded(true); setConfigError("")
       setBaseUrlDraft(res.baseUrl); setModelDraft(res.model); setKeyDraft(""); setExplicitNoKey(false)
@@ -298,10 +276,10 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
       if (draftText.trim()) setReturnStep("preview")
       setSettingsNotice(res.hasKey ? "已保存配置，密钥仍处于保存状态。" : "已清除已保存的密钥。")
     } catch (error) {
-      if (epoch !== archiveEpochRef.current || !mountedRef.current) return
+      if (!mountedRef.current) return
       setSettingsError(error instanceof Error && error.message ? error.message : "无法确认清除结果，请重试。")
     } finally {
-      if (epoch === archiveEpochRef.current && mountedRef.current) setSettingsBusy(false)
+      if (mountedRef.current) setSettingsBusy(false)
     }
   }
 
@@ -311,7 +289,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   }
 
   async function startTest() {
-    if (!config || !config.baseUrl || !config.model || test.status === "running" || settingsBusy) return
+    if (!configReady || !config || formDirty || test.status === "running" || settingsBusy) return
     stopInFlight()
     const run = runRef.current
     setSettingsError(""); setSettingsNotice("")
@@ -343,25 +321,20 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     let values: SaveValues
     try { values = buildAdoptedAction({focus, next}, originKey) }
     catch (error) { setSaveError(error instanceof Error && error.message ? error.message : "内容校验失败，请检查后重试。"); return }
-    const epoch = archiveEpochRef.current
     savingRef.current = true
     setSaving(true); setSaveError("")
     try {
       const res = await save(values, null)
-      if (epoch !== archiveEpochRef.current || !mountedRef.current) return
-      if (!res.ok) {
-        if (archiveRef.current !== save) { resetAfterArchiveSwitch(); return }
-        setSaveError(res.error || "保存失败，请重试。"); return
-      }
-      justSavedRef.current = true
+      if (!mountedRef.current) return
+      if (!res.ok) { setSaveError(res.error || "保存失败，请重试。"); return }
       setSavedKey(res.key ?? null)
       setStep("saved")
       onSavedRef.current()
     } catch {
-      if (epoch !== archiveEpochRef.current || !mountedRef.current) return
+      if (!mountedRef.current) return
       setSaveError("无法确认保存结果，请保留内容并检查档案。")
     } finally {
-      if (epoch === archiveEpochRef.current && mountedRef.current) {
+      if (mountedRef.current) {
         savingRef.current = false
         setSaving(false)
       }
@@ -380,7 +353,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
         <SectionHead icon={Sparkles} accent="var(--series-5)" title="想推进什么？" actions={closeButton} />
         <form onSubmit={submitInput} className="flex flex-col gap-3 min-w-0">
           <label className="text-sm text-bone">想推进的事
-            <input autoFocus value={draftText} onChange={e => { setDraftText(e.target.value); if (inputError) setInputError("") }}
+            <input autoFocus value={draftText} onChange={e => changeDraft(e.target.value)}
               placeholder="比如，想换一份工作" className="mt-1 block w-full" autoComplete="off" />
           </label>
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -390,7 +363,6 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
             ))}
           </div>
           {inputError && <p role="alert" className="m-0 text-xs text-flare break-words">{inputError}</p>}
-          <p className="m-0 text-[11px] text-pewter leading-snug">只会发送你在这里确认的文字；不会读取全库、档案路径或历史。</p>
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" className={QUIET_BUTTON} onClick={enterSettings}><Settings size={14} aria-hidden /> AI 设置</button>
             <button type="submit" className="action primary">下一步：预览 <ArrowRight size={14} aria-hidden /></button>
@@ -403,32 +375,36 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   function renderPreview() {
     const prompt = buildSuggestionPrompt(draftText)
     const error = suggestionPromptError(draftText)
-    const ready = !!config && !!config.baseUrl && !!config.model
-    const endpoint = ready ? buildChatEndpoint(config!.baseUrl) : ""
+    const endpoint = configReady ? buildChatEndpoint(config!.baseUrl) : ""
     return (
       <div className="flex flex-col gap-3 min-w-0">
         <SectionHead icon={ShieldCheck} accent="var(--series-5)" title="发送前确认" actions={closeButton} />
-        <p className="m-0 text-xs text-ash leading-snug">确认后才会发起请求。以下是将发送给 AI 的完整内容：</p>
-        <pre data-ai-prompt className="m-0 rounded-md border border-[color:var(--line-2)] bg-[var(--surface-1)] p-3 text-xs leading-relaxed text-bone whitespace-pre-wrap break-words max-h-[220px] overflow-auto">{prompt}</pre>
-        <dl className="m-0 grid grid-cols-1 gap-1 text-xs min-w-0">
+        <div className="flex flex-col gap-1 min-w-0">
+          <span className="text-xs text-pewter">将发送这句话</span>
+          <p data-ai-user-text className="m-0 rounded-md border border-[color:var(--line-2)] bg-[var(--surface-1)] p-3 text-[15px] leading-relaxed text-halo whitespace-pre-wrap break-words">{draftText.trim()}</p>
+        </div>
+        <dl className="m-0 grid grid-cols-1 gap-1.5 text-sm min-w-0">
           <div className="flex flex-wrap gap-x-2 min-w-0"><dt className="text-pewter shrink-0">目标地址</dt><dd className="m-0 font-mono break-all text-bone">{endpoint || "—"}</dd></div>
-          <div className="flex flex-wrap gap-x-2 min-w-0"><dt className="text-pewter shrink-0">模型</dt><dd className="m-0 font-mono break-all text-bone">{config?.model || "—"}</dd></div>
-          <div className="flex flex-wrap gap-x-2 min-w-0"><dt className="text-pewter shrink-0">密钥</dt><dd className="m-0 text-bone">{ready ? (config!.hasKey ? "已保存（已遮挡，不会显示）" : "未保存（无密钥请求）") : "—"}</dd></div>
+          <div className="flex flex-wrap gap-x-2 min-w-0"><dt className="text-pewter shrink-0">模型</dt><dd className="m-0 font-mono break-all text-bone">{configReady ? config!.model : "—"}</dd></div>
+          <div className="flex flex-wrap gap-x-2 min-w-0"><dt className="text-pewter shrink-0">密钥</dt><dd className="m-0 text-bone">{configReady ? (config!.hasKey ? "已保存（已遮挡，不会显示）" : "未保存（无密钥请求）") : "—"}</dd></div>
         </dl>
         {configError && <p role="alert" className="m-0 text-xs text-flare break-words">{configError}</p>}
         {!configLoaded && !configError && <p className="m-0 text-xs text-ash">正在读取 AI 配置…</p>}
-        {configLoaded && !configError && !ready && (
+        {configLoaded && !configError && !configReady && (
           <div className="rounded-md border border-[color:var(--line-2)] p-2.5 flex flex-wrap items-center gap-2">
             <p className="m-0 text-xs text-warn flex-1 min-w-[160px]">还没有配置 AI 服务（接口地址与模型）。</p>
             <button type="button" className="action !min-h-[32px]" onClick={enterSettings}>打开 AI 设置</button>
           </div>
         )}
         {error && <p role="alert" className="m-0 text-xs text-flare break-words">{error}</p>}
-        <p className="m-0 text-[11px] text-pewter leading-snug">只发送以上内容；不读取全库、档案路径或历史。{originKey ? ` 采纳时会保留来源记录 ${originKey}。` : ""}</p>
+        <details className="rounded-md border border-[color:var(--line-2)] p-2.5 min-w-0">
+          <summary className="cursor-pointer select-none text-xs font-semibold text-ash hover:text-halo">查看固定指令与完整提示词</summary>
+          <pre data-ai-prompt className="m-0 mt-2 text-xs leading-relaxed text-bone whitespace-pre-wrap break-words max-h-[200px] overflow-auto">{prompt}</pre>
+        </details>
+        <p className="m-0 text-[11px] text-pewter leading-snug">只发送以上这句话和固定指令，不读取全库、档案路径或历史；确认后才会发送。{originKey ? ` 采纳时保留来源记录 ${originKey}。` : ""}</p>
         <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" className={QUIET_BUTTON} onClick={enterSettings}><Settings size={14} aria-hidden /> AI 设置</button>
           <button type="button" className="action" onClick={goInput}>返回修改</button>
-          <button type="button" className="action primary" onClick={confirmSend} disabled={!ready || !!error}>确认发送</button>
+          <button type="button" className="action primary" onClick={confirmSend} disabled={!configReady || !!error}>确认发送</button>
         </div>
       </div>
     )
@@ -451,8 +427,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     return (
       <div className="flex flex-col gap-3 min-w-0">
         <SectionHead icon={Sparkles} accent="var(--flare)" title={stopped ? "已停止" : "这次没有成功"} actions={closeButton} />
-        <p role="alert" className="m-0 text-sm text-flare break-words">{stopped ? "已停止生成，没有写入任何内容；你的输入仍然保留。" : (streamError || "AI 请求失败，请重试。")}</p>
-        <p className="m-0 text-[11px] text-pewter leading-snug">失败或停止都不会写入档案，也不会丢掉你填写的输入。</p>
+        <p role="alert" className="m-0 text-sm text-flare break-words">{stopped ? "已停止生成，没有写入任何内容；你的输入仍然保留。" : `${streamError || "AI 请求失败，请重试。"} 没有写入任何内容，你的输入仍然保留。`}</p>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={QUIET_BUTTON} onClick={enterSettings}><Settings size={14} aria-hidden /> AI 设置</button>
           <button type="button" className="action" onClick={goInput}>返回修改</button>
@@ -476,11 +451,9 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
           <label className="text-sm text-bone">下一步行动
             <input value={next} onChange={e => { setNext(e.target.value); if (saveError) setSaveError("") }} disabled={saving} className="mt-1 block w-full" />
           </label>
-          <details className="rounded-md border border-[color:var(--line-2)] p-2.5 min-w-0">
-            <summary className="cursor-pointer select-none text-xs font-semibold text-ash hover:text-halo">展开目标 / 项目 / 里程碑建议草稿（仅参考，不会写入）</summary>
-            {extras.length === 0 ? (
-              <p className="m-0 mt-2 text-xs text-ash">本次没有额外的目标、项目或里程碑建议。</p>
-            ) : (
+          {extras.length > 0 && (
+            <details className="rounded-md border border-[color:var(--line-2)] p-2.5 min-w-0">
+              <summary className="cursor-pointer select-none text-xs font-semibold text-ash hover:text-halo">展开目标 / 项目 / 里程碑建议草稿（仅参考，不会写入）</summary>
               <dl className="m-0 mt-2 flex flex-col gap-1.5 text-xs min-w-0">
                 {extras.map(item => (
                   <div key={item.label} className="flex flex-col gap-0.5 min-w-0">
@@ -489,12 +462,11 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
                   </div>
                 ))}
               </dl>
-            )}
-            <p className="m-0 mt-2 text-[11px] text-pewter leading-snug">这些只是建议草稿，本期不会写入档案，也不会保存成完整计划。</p>
-          </details>
+            </details>
+          )}
           {saveError && <p role="alert" className="m-0 text-xs text-flare break-words">{saveError}</p>}
           <p className="m-0 text-[11px] text-pewter leading-snug">
-            采纳后只会写入一条今日行动（状态：进行中）；AI 建议仅供参考，你可以直接修改上面的重点与下一步。
+            采纳后只写入一条今日行动（状态：进行中），不会保存完整计划；建议仅供参考，可直接修改上面的重点与下一步。
             {originKey ? <> 将保留来源记录 <span className="font-mono">{originKey}</span>。</> : null}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
@@ -524,7 +496,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
     const normalizedDraft = normalizeAiBaseUrl(baseUrlDraft)
     const addressChanged = !!config && normalizedDraft !== "" && config.baseUrl !== normalizedDraft
     const testRunning = test.status === "running"
-    const canTest = !!config && !!config.baseUrl && !!config.model && !settingsBusy && !testRunning
+    const canTest = configReady && !formDirty && !settingsBusy && !testRunning
     return (
       <div className="flex flex-col gap-3 min-w-0">
         <SectionHead icon={Settings} accent="var(--series-5)" title="AI 设置" actions={
@@ -537,7 +509,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
         {configError && <p role="alert" className="m-0 text-xs text-flare break-words">{configError}</p>}
         <form onSubmit={submitSettings} className="flex flex-col gap-3 min-w-0">
           <label className="text-sm text-bone">接口地址（含 /v1 等前缀）
-            <input value={baseUrlDraft} onChange={e => { setBaseUrlDraft(e.target.value); setExplicitNoKey(false) }} disabled={settingsBusy}
+            <input value={baseUrlDraft} onChange={e => { setBaseUrlDraft(e.target.value); setKeyDraft(""); setExplicitNoKey(false) }} disabled={settingsBusy}
               placeholder="https://api.example.com/v1" className="mt-1 block w-full font-mono" autoComplete="off" spellCheck={false} />
           </label>
           <label className="text-sm text-bone">模型
@@ -568,6 +540,7 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
           </div>
           {settingsError && <p role="alert" className="m-0 text-xs text-flare break-words">{settingsError}</p>}
           {settingsNotice && <p role="status" className="m-0 text-xs text-glow break-words">{settingsNotice}</p>}
+          {formDirty && <p className="m-0 text-[11px] text-warn">配置有未保存修改，保存后才能测试连接。</p>}
           <div className="flex flex-wrap justify-end gap-2">
             {testRunning ? (
               <button type="button" className="action" onClick={stopTest}><Square size={13} aria-hidden /> 停止测试</button>
@@ -594,17 +567,13 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
   }
 
   return (
-    <Section name="ai-planner" accent="var(--series-5)">
-      <SectionHead title="AI 帮我想第一步" icon={Sparkles} accent="var(--series-5)" meta="先预览，再确认" />
-      <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <button type="button" className="action primary" onClick={openStart} aria-haspopup="dialog">
-          <Sparkles size={15} aria-hidden /> AI 帮我想第一步
-        </button>
-        <button type="button" className={QUIET_BUTTON} onClick={openSettings} aria-haspopup="dialog">
-          <Settings size={14} aria-hidden /> AI 设置
-        </button>
-      </div>
-      <p className="m-0 text-[11px] text-pewter leading-snug">只发送你在弹层里确认的那句话与固定指令，不读取全库、档案路径或历史；采纳后只写入一条今日行动。</p>
+    <>
+      <button type="button" className="action primary" data-ai-planner onClick={openStart} aria-haspopup="dialog">
+        <Sparkles size={15} aria-hidden /> AI 帮我想第一步
+      </button>
+      <button type="button" className={QUIET_BUTTON} onClick={openSettings} aria-haspopup="dialog" aria-label="AI 设置">
+        <Settings size={14} aria-hidden /> AI 设置
+      </button>
       {open && (
         <dialog ref={dialogRef} className="glass-raised rounded-xl w-[640px] p-4 sm:p-6" aria-label="AI 帮我想第一步"
           onCancel={e => { e.preventDefault(); closeDialog() }}>
@@ -617,6 +586,6 @@ export function AiPlanner({text, sourceKey, save, onSaved}: {
           {step === "settings" && renderSettings()}
         </dialog>
       )}
-    </Section>
+    </>
   )
 }

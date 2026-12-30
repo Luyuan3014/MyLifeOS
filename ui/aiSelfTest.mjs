@@ -45,7 +45,7 @@ const {
   MAX_PROMPT_BYTES, MAX_RESPONSE_BYTES, AI_FIELD_LIMIT, AI_TEST_PROMPT, AI_SUGGESTION_INSTRUCTION,
   utf8ByteLength, buildSuggestionPrompt, validateChatPrompt, suggestionPromptError, normalizeAiBaseUrl,
   validateAiSettings, buildChatEndpoint, resolveAiConfigureKey, parseAiSuggestion, buildAdoptedAction,
-  createAiStreamDecoder, bridge,
+  aiConfigReady, aiSettingsDirty, sourceKeyForText, createAiStreamDecoder, bridge,
   formatActionBody, parseActionBody, ACTION_HEADER, AiPlanner, renderToStaticMarkup, createElement: h,
 } = api
 
@@ -145,7 +145,13 @@ test("配置密钥规则：同地址保留/替换/清除，地址变更必须重
   assert.match(movedResult.error, /接口地址已变更/)
   assert.deepEqual(resolveAiConfigureKey({ ...moved, explicitNoKey: true }), { ok: true, apiKey: "" })
   assert.deepEqual(resolveAiConfigureKey({ ...moved, keyDraft: "sk-fresh" }), { ok: true, apiKey: "sk-fresh" })
-  assert.deepEqual(resolveAiConfigureKey({ ...moved, keyDraft: "sk-fresh", explicitNoKey: true }), { ok: true, apiKey: "sk-fresh" })
+  assert.deepEqual(resolveAiConfigureKey({ ...moved, keyDraft: "sk-fresh", explicitNoKey: true }), { ok: true, apiKey: "" })
+  assert.deepEqual(resolveAiConfigureKey({ ...moved, keyDraft: "sk-old-draft", explicitNoKey: true }), { ok: true, apiKey: "" })
+
+  // 勾选不使用密钥时绝不发送草稿或旧密钥：同地址也以空串清除已保存密钥。
+  assert.deepEqual(resolveAiConfigureKey({ ...base, explicitNoKey: true }), { ok: true, apiKey: "" })
+  assert.deepEqual(resolveAiConfigureKey({ ...base, keyDraft: "sk-draft", explicitNoKey: true }), { ok: true, apiKey: "" })
+  assert.deepEqual(resolveAiConfigureKey({ ...base, saved: { ...saved, hasKey: false }, explicitNoKey: true }), { ok: true, apiKey: "" })
 
   assert.deepEqual(resolveAiConfigureKey({ ...base, saved: { ...saved, hasKey: false } }), { ok: true, apiKey: "" })
   const fresh = { ...base, saved: null }
@@ -157,6 +163,9 @@ test("配置密钥规则：同地址保留/替换/清除，地址变更必须重
 test("设置校验与请求地址：去尾斜线、仅 http/https、拒绝内嵌凭据与查询", () => {
   assert.deepEqual(validateAiSettings(" https://api.example.com/v1/// ", " demo-model "), { ok: true, baseUrl: "https://api.example.com/v1", model: "demo-model" })
   assert.deepEqual(validateAiSettings("http://localhost:8080/v1", "local-model"), { ok: true, baseUrl: "http://localhost:8080/v1", model: "local-model" })
+  assert.deepEqual(validateAiSettings("http://127.0.0.1:11434/v1", "local-model"), { ok: true, baseUrl: "http://127.0.0.1:11434/v1", model: "local-model" })
+  assert.deepEqual(validateAiSettings("http://127.0.0.2:11434/v1", "local-model"), { ok: true, baseUrl: "http://127.0.0.2:11434/v1", model: "local-model" })
+  assert.deepEqual(validateAiSettings("http://[::1]:8080/v1", "local-model"), { ok: true, baseUrl: "http://[::1]:8080/v1", model: "local-model" })
   assert.equal(buildChatEndpoint("https://api.example.com/v1/"), "https://api.example.com/v1/chat/completions")
   assert.equal(buildChatEndpoint("https://api.example.com/v1///"), "https://api.example.com/v1/chat/completions")
   assert.equal(normalizeAiBaseUrl("  https://api.example.com/v1//  "), "https://api.example.com/v1")
@@ -166,11 +175,36 @@ test("设置校验与请求地址：去尾斜线、仅 http/https、拒绝内嵌
     ["ftp://api.example.com/v1", "m"], ["not a url", "m"], ["https://user:pass@api.example.com/v1", "m"],
     ["https://api.example.com/v1?x=1", "m"], ["https://api.example.com/v1#frag", "m"], ["https://api example.com/v1", "m"],
     ["javascript:alert(1)", "m"], ["https://api.example.com/" + "a".repeat(2050), "m"], ["https://api.example.com/v1", "m".repeat(201)],
+    ["http://api.example.com/v1", "m"], ["http://192.168.1.10:8080/v1", "m"], ["http://localhost.evil.com/v1", "m"], ["http://127.0.0.1.evil.com/v1", "m"],
   ]) {
     const result = validateAiSettings(baseUrl, model)
     assert.equal(result.ok, false, `should reject: ${baseUrl} / ${model}`)
     assert.ok(typeof result.error === "string" && result.error.length > 0)
   }
+})
+
+test("配置就绪、表单未保存与来源引用：旧配置不可发送、脏表单不可测试、改写文字解除来源", () => {
+  const config = { baseUrl: "https://api.example.com/v1", model: "demo-model", hasKey: true }
+  assert.equal(aiConfigReady(config, true, ""), true)
+  assert.equal(aiConfigReady(config, false, ""), false, "配置未加载时不得使用旧配置")
+  assert.equal(aiConfigReady(config, true, "读取失败"), false, "配置读取失败时不得使用旧配置")
+  assert.equal(aiConfigReady(null, true, ""), false)
+  assert.equal(aiConfigReady({ baseUrl: "", model: "", hasKey: false }, true, ""), false)
+  assert.equal(aiConfigReady({ baseUrl: "https://api.example.com/v1", model: "", hasKey: false }, true, ""), false)
+  assert.equal(aiConfigReady({ baseUrl: "", model: "demo-model", hasKey: false }, true, ""), false)
+
+  assert.equal(aiSettingsDirty(config, "https://api.example.com/v1", "demo-model", "", false), false)
+  assert.equal(aiSettingsDirty(config, " https://api.example.com/v1/ ", " demo-model ", "   ", false), false)
+  assert.equal(aiSettingsDirty(config, "https://other.example.com/v1", "demo-model", "", false), true, "改地址未保存")
+  assert.equal(aiSettingsDirty(config, "https://api.example.com/v1", "other-model", "", false), true, "改模型未保存")
+  assert.equal(aiSettingsDirty(config, "https://api.example.com/v1", "demo-model", "sk-typed", false), true, "输入了未保存密钥")
+  assert.equal(aiSettingsDirty(config, "https://api.example.com/v1", "demo-model", "", true), true, "勾选无密钥未保存")
+  assert.equal(aiSettingsDirty(null, "https://api.example.com/v1", "demo-model", "", false), false)
+
+  assert.equal(sourceKeyForText("0123456789abcdef.2", "投简历", "投简历"), "0123456789abcdef.2")
+  assert.equal(sourceKeyForText("0123456789abcdef.2", "投简历吧", "投简历"), undefined)
+  assert.equal(sourceKeyForText("0123456789abcdef.2", "", "投简历"), undefined)
+  assert.equal(sourceKeyForText(undefined, "投简历", "投简历"), undefined)
 })
 
 test("提示词预览：精确包含用户文字与固定指令，16 KiB UTF-8 上限", () => {
@@ -238,6 +272,50 @@ test("流式解码：独立 Base64 分块跨 UTF-8 与事件边界，解析 SSE 
   const doneFirst = createAiStreamDecoder()
   assert.equal(doneFirst.push(b64Text("data: [DONE]\n\ndata: " + JSON.stringify({ choices: [{ delta: { content: "迟到" } }] }) + "\n\n")).error, null)
   assert.deepEqual(doneFirst.finish(), { ok: false, error: "AI 没有返回可用内容，请重试。" })
+})
+
+test("流式解码：首包只有 d/da/dat/data 等前缀碎片时不失败，逐字节 CRLF 与中文仍可解析", () => {
+  const expected = "重点：投递简历\n下一步：改一条项目经历"
+  const body = "data: " + JSON.stringify({ choices: [{ delta: { content: "重点：投递简历" }, finish_reason: null }] }) + "\n\n"
+    + "data: " + JSON.stringify({ choices: [{ delta: { content: "\n下一步：改一条项目经历" }, finish_reason: "stop" }] }) + "\n\n"
+    + "data: [DONE]\n\n"
+  for (const cut of [1, 2, 3, 4, 5, 6]) {
+    const decoder = createAiStreamDecoder()
+    const head = body.slice(0, cut)
+    const fed = decoder.push(b64Text(head))
+    assert.equal(fed.error, null, `首包 ${JSON.stringify(head)} 不应被判为格式错误`)
+    assert.equal(fed.text, "")
+    assert.equal(decoder.push(b64Text(body.slice(cut))).error, null)
+    assert.deepEqual(decoder.finish(), { ok: true, content: expected })
+  }
+  for (const field of ["event:", "id:", "retry:", ": keep-alive"]) {
+    for (const cut of [1, 2, Math.max(1, field.length - 1)]) {
+      const decoder = createAiStreamDecoder()
+      assert.equal(decoder.push(b64Text(field.slice(0, cut))).error, null, `${field} 前缀 ${cut}`)
+      assert.equal(decoder.push(b64Text(field.slice(cut) + "\n\n" + body)).error, null)
+      assert.deepEqual(decoder.finish(), { ok: true, content: expected })
+    }
+  }
+
+  // CRLF 与中文多字节字符逐字节分块（每块独立 Base64），含 \r 与 \n 被拆到不同分块的情况。
+  const crlf = "data: " + JSON.stringify({ choices: [{ delta: { content: "重点：投递简历" }, finish_reason: null }] }) + "\r\n\r\n"
+    + "data: " + JSON.stringify({ choices: [{ delta: { content: "\n下一步：改一条项目经历" }, finish_reason: "stop" }] }) + "\r\n\r\n"
+    + "data: [DONE]\r\n\r\n"
+  const bytes = bytesOf(crlf)
+  const decoder = createAiStreamDecoder()
+  const seen = []
+  for (let i = 0; i < bytes.length; i++) {
+    const fed = decoder.push(b64(Uint8Array.of(bytes[i])))
+    assert.equal(fed.error, null, `byte ${i} 不应失败`)
+    seen.push(fed.text)
+  }
+  assert.ok(seen.includes("重点：投递简历"), "逐字节分块应逐步给出增量文本")
+  assert.deepEqual(decoder.finish(), { ok: true, content: expected })
+
+  for (const bad of ["x", "xdata: {}", "<html>bad gateway</html>"]) {
+    const d = createAiStreamDecoder()
+    assert.equal(d.push(b64Text(bad)).error, "AI 返回格式无法识别，请重试。", bad)
+  }
 })
 
 test("普通 JSON 响应：choices[0].message.content 完整解析，错误对象拒收", () => {
@@ -502,18 +580,56 @@ test("采纳写入：仅用 formatActionBody 生成一条今日行动并保留 s
   for (const draft of ["换一份工作", "求职", "投出第一份"]) assert.ok(!calls[0].values.body.includes(draft))
 })
 
-test("AiPlanner 渲染：突出主按钮、低干扰设置入口、无嵌套按钮、默认不显示弹层", () => {
+test("AiPlanner 外部渲染：仅横向主按钮与低干扰设置按钮，无 Section、重复标题或常驻小字", () => {
   const save = async () => ({ ok: true, key: null })
   const html = renderToStaticMarkup(h(AiPlanner, { text: "投简历", sourceKey: "0123456789abcdef.2", save, onSaved: () => {} }))
-  assert.ok(html.includes('data-section="ai-planner"'))
+  assert.ok(html.startsWith("<button"), "外层不包容器，直接返回可放进操作行的按钮")
+  assert.equal((html.match(/<button\b/g) || []).length, 2, "关闭时只渲染两个按钮")
+  assert.ok(!html.includes("<section"), "外部不再渲染 Section 卡片")
+  assert.ok(!html.includes("data-section"))
+  assert.ok(!/<p[\s>]/.test(html), "外部不常驻说明小字")
+  assert.ok(!html.includes("先预览，再确认"))
+  assert.ok(!html.includes("不读取全库、档案路径或历史"), "隐私说明只在发送前确认层出现")
   assert.ok(html.includes("AI 帮我想第一步"))
   assert.ok(html.includes("AI 设置"))
   assert.ok(html.includes("action primary"))
+  assert.ok(html.includes('data-ai-planner'))
   assert.ok(html.includes('aria-haspopup="dialog"'))
-  assert.ok(html.includes("不读取全库、档案路径或历史"))
+  assert.ok(html.includes('aria-label="AI 设置"'), "设置按钮保留可访问名称")
   assert.ok(!html.includes("<dialog"), "默认关闭时不应渲染弹层")
   assertNoNestedButtons(html)
   const empty = renderToStaticMarkup(h(AiPlanner, { text: "", save, onSaved: () => {} }))
   assert.ok(empty.includes("AI 帮我想第一步"))
+  assert.equal((empty.match(/<button\b/g) || []).length, 2)
   assertNoNestedButtons(empty)
+})
+
+test("chooseUncertain 时阻止发起 ai_chat 且不发送宿主消息，重新选择有效档案后恢复", async () => {
+  takePosted()
+  const choose = bridge.choose()
+  await flush()
+  let reqs = takePosted()
+  assert.equal(reqs.length, 1)
+  assert.equal(reqs[0].method, "choose")
+  deliver({ id: reqs[0].id, ok: true, data: { folder: 123 } })
+  assert.deepEqual(await choose, { error: "未能确认档案状态，请重新选择档案文件夹。" })
+
+  const blocked = await bridge.aiChat({ baseUrl: "https://api.example.com/v1", model: "demo-model", prompt: "帮我想第一步", confirmed: true })
+  assert.deepEqual(blocked, { error: "档案状态不确定，请重新选择档案文件夹。" })
+  assert.equal(takePosted().length, 0, "档案状态不确定时不得向宿主发起 ai_chat")
+
+  const again = bridge.choose()
+  await flush()
+  reqs = takePosted()
+  assert.equal(reqs[0].method, "choose")
+  const snapshot = { folder: "C:/fake/archive", kinds: [], states: [], records: [], latest: [], selected: null }
+  deliver({ id: reqs[0].id, ok: true, data: snapshot })
+  assert.deepEqual(await again, snapshot)
+
+  const chat = bridge.aiChat({ baseUrl: "https://api.example.com/v1", model: "demo-model", prompt: "帮我想第一步", confirmed: true })
+  reqs = takePosted()
+  assert.equal(reqs.length, 1)
+  assert.equal(reqs[0].method, "ai_chat")
+  deliver({ id: reqs[0].id, ok: false, error: "测试用错误。" })
+  assert.deepEqual(await chat, { error: "测试用错误。" })
 })

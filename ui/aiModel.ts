@@ -53,11 +53,17 @@ export function validateAiSettings(baseUrlRaw: string, modelRaw: string): { ok: 
   let url: URL
   try { url = new URL(baseUrl) } catch { return { ok: false, error: "接口地址格式无效，请填写以 http:// 或 https:// 开头的完整地址。" } }
   if (url.protocol !== "https:" && url.protocol !== "http:") return { ok: false, error: "接口地址需以 http:// 或 https:// 开头。" }
+  if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) return { ok: false, error: "非本机地址请使用 https://；仅 localhost、127.0.0.1、::1 等回环地址允许 http://。" }
   if (url.username || url.password) return { ok: false, error: "接口地址不要包含账号或密码，密钥请填在密钥栏。" }
   if (url.search || url.hash) return { ok: false, error: "接口地址不要包含查询参数或锚点。" }
   if (!model) return { ok: false, error: "请填写模型名称。" }
   if (model.length > 200) return { ok: false, error: "模型名称过长。" }
   return { ok: true, baseUrl, model }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = (hostname || "").toLowerCase()
+  return host === "localhost" || host === "[::1]" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host)
 }
 
 export function buildChatEndpoint(baseUrl: string): string {
@@ -66,14 +72,32 @@ export function buildChatEndpoint(baseUrl: string): string {
 
 export type AiKeyResolution = { ok: true; apiKey: string | null } | { ok: false; error: string }
 
-/** null 仅在同一地址时保留已保存密钥；地址变更必须重填密钥或显式选择无密钥（空串）。 */
+/** 勾选无密钥时绝不发送草稿或旧密钥（空串）；否则非空草稿优先；空草稿仅在同一地址时沿用已保存密钥（null）。 */
 export function resolveAiConfigureKey(input: { saved: AiConfig | null; baseUrl: string; model: string; keyDraft: string; explicitNoKey: boolean }): AiKeyResolution {
+  if (input.explicitNoKey) return { ok: true, apiKey: "" }
   const key = (input.keyDraft || "").trim()
   if (key) return { ok: true, apiKey: key }
   const sameAddress = !!input.saved && input.saved.baseUrl === input.baseUrl
   if (sameAddress) return { ok: true, apiKey: input.saved!.hasKey ? null : "" }
-  if (input.explicitNoKey) return { ok: true, apiKey: "" }
   return { ok: false, error: input.saved && input.saved.baseUrl ? "接口地址已变更：请重新填写密钥，或勾选「此地址不使用密钥」。" : "请填写密钥，或勾选「此地址不使用密钥」。" }
+}
+
+/** 配置未加载或读取失败时，即使内存里还留着旧配置也不得据此发送。 */
+export function aiConfigReady(config: AiConfig | null, loaded: boolean, error: string): boolean {
+  return loaded && !error && !!config && !!config.baseUrl && !!config.model
+}
+
+/** 设置表单与已保存配置不一致时，连接测试只能针对已保存配置，需先保存。 */
+export function aiSettingsDirty(config: AiConfig | null, baseUrlDraft: string, modelDraft: string, keyDraft: string, explicitNoKey: boolean): boolean {
+  if (!config) return false
+  return normalizeAiBaseUrl(baseUrlDraft) !== config.baseUrl || (modelDraft || "").trim() !== config.model ||
+    (keyDraft || "").trim() !== "" || explicitNoKey
+}
+
+/** 改写文字后，旧记录的精确版本不再代表这句话，来源引用随之解除。 */
+export function sourceKeyForText(sourceKey: string | undefined, nextText: string, originText: string): string | undefined {
+  if (!sourceKey) return undefined
+  return nextText === originText ? sourceKey : undefined
 }
 
 export type AiSuggestion = { focus: string; next: string; goal: string; project: string; milestone: string }
@@ -145,6 +169,7 @@ const STREAM_EMPTY_ERROR = "AI 没有返回可用内容，请重试。"
 const STREAM_TRUNCATED_ERROR = "AI 回复不完整（连接提前结束），请重试。"
 const STREAM_SIZE_ERROR = "AI 回复超过 1 MiB 上限，已停止接收。"
 const STREAM_SERVICE_ERROR = "AI 服务返回了错误，请检查配置后重试。"
+const SSE_PREFIXES = ["data:", "event:", "id:", "retry:", ":"]
 
 function decodeBase64Strict(value: string): Uint8Array | null {
   if (typeof value !== "string" || !BASE64_RE.test(value)) return null
@@ -179,7 +204,9 @@ export function createAiStreamDecoder(): AiStreamDecoder {
     const trimmed = buffer.replace(/^[\s\uFEFF]+/, "")
     if (!trimmed) return
     if (trimmed[0] === "{") { mode = "json"; return }
-    if (/^(data:|:|event:|id:|retry:)/.test(trimmed)) { mode = "sse"; return }
+    if (SSE_PREFIXES.some(prefix => trimmed.startsWith(prefix))) { mode = "sse"; return }
+    // 首包可能只有 "d"、"da" 等前缀碎片，等到能判定字段名后再选模式。
+    if (SSE_PREFIXES.some(prefix => prefix.startsWith(trimmed))) return
     fail(STREAM_FORMAT_ERROR)
   }
 
