@@ -56,6 +56,17 @@ internal object ShellHome {
         val todayCard = ShellUi.card(context, 16, 16f, ShellTheme.SURFACE, ShellTheme.ACCENT)
         todayCard.addView(ShellUi.text(context, "今日行动", 16f, ShellTheme.ACCENT, bold = true))
         todayCard.addView(ShellUi.spacer(context, 6))
+        todayCard.addView(
+            ShellUi.text(
+                context,
+                "让 AI 把一句话起草成一条可编辑的今日行动，只有经你确认并保存后才写回档案；不联网也能手工记录、规划和求职。",
+                13f,
+                ShellTheme.DIM,
+            ),
+        )
+        todayCard.addView(ShellUi.spacer(context, 12))
+        todayCard.addView(ShellUi.button(context, "AI 起草今日行动", primary = true) { showAi(host) }, ShellUi.params())
+        todayCard.addView(ShellUi.spacer(context, 8))
         val toolsButtons = ShellUi.row(context)
         toolsButtons.addView(
             ShellUi.button(context, "规划管理") { showPlans(host) },
