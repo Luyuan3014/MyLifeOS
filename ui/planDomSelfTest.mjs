@@ -38,12 +38,20 @@ function entryFor(item) {
     links: [...(item.links || [])], body: item.body || "", review: false,
   }
 }
+function isPlanUid(value) {
+  return typeof value === "string" && /^[0-9a-f]{16}$/.test(value)
+}
 function writeRecord(rec) {
+  if (!rec || !isPlanUid(rec.uid) || !Number.isInteger(rec.version) || rec.version < 1 || rec.key !== `${rec.uid}.${rec.version}`) {
+    throw new Error("拒绝写入非法版本记录标识")
+  }
+  const fileName = `${rec.uid}.${rec.version}.md`
+  if (!/^[0-9a-f]{16}\.[1-9][0-9]*\.md$/.test(fileName)) throw new Error("拒绝写入非法版本文件名")
   mkdirSync(archiveDir, { recursive: true })
-  writeFileSync(join(archiveDir, `${rec.key}.md`), rec.body, "utf8")
+  writeFileSync(join(archiveDir, fileName), rec.body, { encoding: "utf8", flag: "wx" })
   const indexFile = join(archiveDir, "index.json")
   const list = existsSync(indexFile) ? JSON.parse(readFileSync(indexFile, "utf8")) : []
-  if (!list.some(r => r.key === rec.key)) list.push(rec)
+  list.push(rec)
   writeFileSync(indexFile, JSON.stringify(list, null, 2), "utf8")
 }
 function readIndex() {
@@ -199,79 +207,152 @@ window.confirm = msg => { (window.__confirmCalls = window.__confirmCalls || []).
 <script src="/app.js"></script>
 </body></html>`
 
+    const postRoutes = new Set(["/v1/chat/completions", "/__host/plan_save", "/__host/save"])
+    const sendJson = (res, status, obj) => {
+      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" })
+      res.end(JSON.stringify(obj))
+    }
     server = createServer(async (req, res) => {
-      const chunks = []
-      for await (const c of req) chunks.push(c)
-      const rawBody = Buffer.concat(chunks).toString("utf8")
-      const url = new URL(req.url || "/", "http://127.0.0.1")
-      if (req.method === "GET" && url.pathname === "/") {
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
-        res.end(htmlPage)
-        return
-      }
-      if (req.method === "GET" && url.pathname === "/app.js") {
-        res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" })
-        res.end(readFileSync(outFile))
-        return
-      }
-      if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
-        aiHttpRequests.push(JSON.parse(rawBody))
-        const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: mockSuggestion } }] })}\n\ndata: [DONE]\n\n`
-        const bytes = Buffer.from(sse, "utf8")
-        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" })
-        for (let off = 0; off < bytes.length; off += 23) {
-          if (res.destroyed) return
-          res.write(bytes.subarray(off, Math.min(off + 23, bytes.length)))
-          await new Promise(r => setTimeout(r, 4))
+      try {
+        const method = req.method || "GET"
+        const expectedHost = `127.0.0.1:${server.address().port}`
+        const expectedOrigin = `http://${expectedHost}`
+        if (method !== "GET" && method !== "POST") return sendJson(res, 405, { ok: false, error: "仅允许 GET 或 POST" })
+        if (req.headers.host !== expectedHost) return sendJson(res, 403, { ok: false, error: "拒绝非本服务 Host" })
+        if (method === "POST") {
+          if (req.headers.origin !== expectedOrigin) return sendJson(res, 403, { ok: false, error: "仅允许本次本机页面同源 POST" })
+          const pathname = new URL(req.url || "/", expectedOrigin).pathname
+          if (!postRoutes.has(pathname)) return sendJson(res, 404, { ok: false, error: "未知 POST 路径" })
+        } else if (!["/", "/app.js", "/__host/refresh"].includes(new URL(req.url || "/", expectedOrigin).pathname)) {
+          return sendJson(res, 404, { ok: false, error: "未知 GET 路径" })
         }
-        res.end()
-        return
-      }
-      if (req.method === "POST" && url.pathname === "/__host/plan_save") {
-        const input = JSON.parse(rawBody)
-        if (input.confirmed !== true || !Array.isArray(input.items) || input.items.length < 1) {
-          res.writeHead(200, { "Content-Type": "application/json" })
-          res.end(JSON.stringify({ ok: false, error: "未确认或空批次" }))
+        const chunks = []
+        for await (const c of req) chunks.push(c)
+        const rawBody = Buffer.concat(chunks).toString("utf8")
+        const url = new URL(req.url || "/", expectedOrigin)
+        const parseJsonBody = () => {
+          try {
+            const v = JSON.parse(rawBody)
+            return v && typeof v === "object" && !Array.isArray(v) ? v : null
+          } catch { return null }
+        }
+
+        if (method === "GET" && url.pathname === "/") {
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+          res.end(htmlPage)
           return
         }
-        const items = []
-        for (const it of input.items) {
-          const key = `${it.uid}.1`
-          const existing = readIndex().find(r => r.key === key)
-          if (existing) {
-            const same = existing.kind === it.kind && (existing.when || "") === (it.when || "") &&
-              (existing.state || "") === (it.state || "") && existing.body === it.body &&
-              JSON.stringify(existing.links || []) === JSON.stringify(it.links || [])
-            items.push(same
-              ? { item_id: it.item_id, ok: true, reused: true, key, error: "" }
-              : { item_id: it.item_id, ok: false, reused: false, key: "", error: "同编号已存在不同内容" })
-            continue
-          }
-          writeRecord(entryFor(it))
-          items.push({ item_id: it.item_id, ok: true, reused: false, key, error: "" })
+        if (method === "GET" && url.pathname === "/app.js") {
+          res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" })
+          res.end(readFileSync(outFile))
+          return
         }
-        res.writeHead(200, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ ok: true, data: { batch_id: input.batch_id, snapshot: readSnapshot(), items } }))
-        return
+        if (method === "POST" && url.pathname === "/v1/chat/completions") {
+          const parsed = parseJsonBody()
+          if (!parsed) return sendJson(res, 400, { ok: false, error: "AI 请求 JSON 非法" })
+          aiHttpRequests.push(parsed)
+          const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: mockSuggestion } }] })}\n\ndata: [DONE]\n\n`
+          const bytes = Buffer.from(sse, "utf8")
+          res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" })
+          for (let off = 0; off < bytes.length; off += 23) {
+            if (res.destroyed) return
+            res.write(bytes.subarray(off, Math.min(off + 23, bytes.length)))
+            await new Promise(r => setTimeout(r, 4))
+          }
+          res.end()
+          return
+        }
+        if (method === "POST" && url.pathname === "/__host/plan_save") {
+          const input = parseJsonBody()
+          if (!input) return sendJson(res, 400, { ok: false, error: "plan_save JSON 非法" })
+          // 整批预检先于任何写盘：任一条目 uid 非 16 位小写十六进制或重复即整批拒绝、零写入
+          if (input.confirmed !== true || !Array.isArray(input.items) || input.items.length < 1 || input.items.length > 64 ||
+              input.items.some(it => !it || typeof it !== "object" || !isPlanUid(it.uid)) ||
+              new Set(input.items.map(it => it.uid)).size !== input.items.length) {
+            return sendJson(res, 400, { ok: false, error: "整批预检失败：uid 须为 16 位小写十六进制且不重复，已拒绝写入" })
+          }
+          const items = []
+          for (const it of input.items) {
+            const key = `${it.uid}.1`
+            const existing = readIndex().find(r => r.key === key)
+            if (existing) {
+              const same = existing.kind === it.kind && (existing.when || "") === (it.when || "") &&
+                (existing.state || "") === (it.state || "") && existing.body === it.body &&
+                JSON.stringify(existing.links || []) === JSON.stringify(it.links || [])
+              items.push(same
+                ? { item_id: it.item_id, ok: true, reused: true, key, error: "" }
+                : { item_id: it.item_id, ok: false, reused: false, key: "", error: "同编号已存在不同内容" })
+              continue
+            }
+            try {
+              writeRecord(entryFor(it))
+            } catch (e) {
+              items.push({ item_id: it.item_id, ok: false, reused: false, key: "", error: `版本文件写入被拒绝（${e && e.code ? e.code : "error"}）` })
+              continue
+            }
+            items.push({ item_id: it.item_id, ok: true, reused: false, key, error: "" })
+          }
+          return sendJson(res, 200, { ok: true, data: { batch_id: input.batch_id, snapshot: readSnapshot(), items } })
+        }
+        if (method === "POST" && url.pathname === "/__host/save") {
+          const body = parseJsonBody()
+          if (!body || !body.values || typeof body.values !== "object") return sendJson(res, 400, { ok: false, error: "save JSON 非法" })
+          const values = body.values
+          const uid = (0x2222222222222222n + BigInt(readIndex().length)).toString(16).padStart(16, "0")
+          writeRecord(entryFor({ uid, kind: values.kind, when: values.when, state: values.state, body: values.body, links: values.links }))
+          return sendJson(res, 200, { ok: true, data: readSnapshot() })
+        }
+        if (method === "GET" && url.pathname === "/__host/refresh") {
+          return sendJson(res, 200, { ok: true, data: readSnapshot() })
+        }
+        return sendJson(res, 404, { ok: false, error: "未知请求" })
+      } catch (err) {
+        if (!res.headersSent) sendJson(res, 500, { ok: false, error: `模拟服务捕获异常：${err && err.code ? err.code : "internal"}` })
+        else res.destroy()
       }
-      if (req.method === "POST" && url.pathname === "/__host/save") {
-        const { values } = JSON.parse(rawBody)
-        const uid = (0x2222222222222222n + BigInt(readIndex().length)).toString(16).padStart(16, "0")
-        writeRecord(entryFor({ uid, kind: values.kind, when: values.when, state: values.state, body: values.body, links: values.links }))
-        res.writeHead(200, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ ok: true, data: readSnapshot() }))
-        return
-      }
-      if (req.method === "GET" && url.pathname === "/__host/refresh") {
-        res.writeHead(200, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ ok: true, data: readSnapshot() }))
-        return
-      }
-      res.writeHead(404)
-      res.end("not found")
     })
     await new Promise(r => server.listen(0, "127.0.0.1", r))
     const origin = `http://127.0.0.1:${server.address().port}`
+
+    // 极小安全断言：任何探针都不得新增/覆盖档案文件，非法 JSON 与异常请求后服务仍存活
+    const seedFile = join(archiveDir, sourceKeySeed + ".md")
+    const mdCount = () => readdirSync(archiveDir).filter(f => f.endsWith(".md")).length
+    const probeItem = { item_id: "probe1", uid: "abcdef0123456789", kind: "目标", when: "", state: "", body: "探针条目", links: [] }
+    const postProbe = (path, body, headers = {}) => fetch(origin + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin, ...headers }, body })
+
+    assert.equal((await postProbe("/__host/plan_save", JSON.stringify({ batch_id: "evil", confirmed: true, items: [probeItem] }), { Origin: "https://evil.example" })).status, 403, "跨源 Origin 的 POST 必须拒绝")
+    assert.equal((await fetch(origin + "/__host/plan_save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ batch_id: "no-origin", confirmed: true, items: [probeItem] }) })).status, 403, "缺少 Origin 的 POST 必须拒绝")
+    assert.equal((await fetch(origin + "/__host/plan_save")).status, 404, "非 POST 请求 plan_save 不得进入写盘分支")
+    assert.equal(mdCount(), 1, "来源与非法方法探针零写入")
+
+    for (const [badPath, badBody] of [["/__host/plan_save", "{not-json"], ["/__host/plan_save", "null"], ["/v1/chat/completions", "[1,2]"]]) {
+      const r = await postProbe(badPath, badBody)
+      assert.equal(r.status, 400, "非法 JSON 返回 400 而非崩溃")
+      const j = await r.json()
+      assert.equal(j.ok, false)
+    }
+    assert.equal(aiHttpRequests.length, 0, "非法 AI JSON 未计入有效请求")
+    assert.equal(mdCount(), 1, "非法 JSON 探针零写入")
+
+    const badUids = ["../../evil", "ABCDEF0123456789", "123456789012345", "g123456789012345", "12345678901234567"]
+    for (const badUid of badUids) {
+      // 第 1 条合法、第 2 条 uid 非法：验证整批预检在循环写盘前拦截，前面合法项也不写
+      const r = await postProbe("/__host/plan_save", JSON.stringify({ batch_id: "bad-uid", confirmed: true, items: [probeItem, { ...probeItem, item_id: "probe2", uid: badUid }] }))
+      assert.equal(r.status, 400, `非法 uid ${badUid} 整批拒绝`)
+      const j = await r.json()
+      assert.equal(j.ok, false)
+      assert.ok(typeof j.error === "string" && j.error.length > 0)
+      assert.equal(mdCount(), 1, `非法 uid ${badUid} 批次零写入（合法首项也未落盘）`)
+    }
+    const dupRes = await postProbe("/__host/plan_save", JSON.stringify({ batch_id: "dup-uid", confirmed: true, items: [probeItem, { ...probeItem }] }))
+    assert.equal(dupRes.status, 400, "批内重复 uid 同样整批零写拒绝")
+    assert.equal(mdCount(), 1)
+
+    assert.throws(() => writeRecord(entryFor({ uid: "1111111111111111", kind: "经历", body: "覆盖尝试" })), err => err && err.code === "EEXIST", "writeRecord 用 wx 拒绝覆盖已有精确版本文件")
+    assert.equal(readFileSync(seedFile, "utf8"), "前期调研经历原文", "种子文件字节未被覆盖")
+    const alive = await (await fetch(origin + "/__host/refresh")).json()
+    assert.equal(alive.ok, true)
+    assert.equal(alive.data.records.length, 1, "全部恶意/异常探针后模拟服务仍正常响应")
 
     edgeProc = spawn(findEdge(), [
       "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
