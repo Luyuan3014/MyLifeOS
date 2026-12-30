@@ -195,7 +195,7 @@ function FocusRow({ item, nowMs, select, achievements }: {
 }
 
 function ReviewRow({ item, all, nowMs, select, view }: {
-  item: ReviewItem; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string) => void
+  item: ReviewItem; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string, key?: string | null) => void
 }) {
   const [open, setOpen] = useState(false)
   const statusColor = item.statusLabel === "待确认" ? "var(--series-1)" : item.statusLabel === "待补充" ? "var(--series-2)" : "var(--series-4)"
@@ -220,7 +220,7 @@ function ReviewRow({ item, all, nowMs, select, view }: {
           className="px-2 py-0.5 rounded font-semibold cursor-pointer"
           style={{ background: tint(statusColor, 20), color: "var(--halo)" }}>打开</button>
         {item.source === "achievement" && (
-          <button type="button" onClick={() => view("成果")}
+          <button type="button" onClick={() => view("成果", item.selectKey)}
             className="px-2 py-0.5 rounded font-semibold cursor-pointer"
             style={{ background: tint("var(--series-3)", 18), color: "var(--halo)" }}>去成果核对</button>
         )}
@@ -275,7 +275,7 @@ function ReviewRow({ item, all, nowMs, select, view }: {
 }
 
 function ReviewList({ items, all, nowMs, select, view }: {
-  items: ReviewItem[]; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string) => void
+  items: ReviewItem[]; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string, key?: string | null) => void
 }) {
   const [openAll, setOpenAll] = useState(false)
   const shown = openAll ? items : items.slice(0, 3)

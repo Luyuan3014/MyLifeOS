@@ -449,7 +449,7 @@ function App() {
             {tab === "今日" ? (
               <Today now={now} rows={rows} parts={parts} edit={edit} view={view} select={select} book={book} all={all} />
             ) : tab === "成果" ? (
-              <AchievementsPage book={book} all={all} select={select}
+              <AchievementsPage book={book} all={all} select={select} initial={initial}
                 onNew={key => startAchievement(key)} onEdit={a => setAchSeed(seedForEdit(a))} />
             ) : isLibraryTab(tab) ? (
               <Library key={tab + ":" + jumpSeq + ":" + (initial ?? "")} tab={tab} rows={rows} all={all} book={book}
