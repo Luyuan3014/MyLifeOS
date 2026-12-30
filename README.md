@@ -138,7 +138,7 @@ pwsh -NoProfile -File scripts/ci.ps1
 pwsh -NoProfile -File scripts/ci.ps1 -SkipSetup
 ```
 
-固定阶段顺序：`environment`（环境准备 + 离线 `verify` 冷启动探测）→ `ui-deps`（`npm ci --ignore-scripts`）→ `typecheck`（独立 `tsc --noEmit`）→ `build`（`scripts/build.ps1 -SkipUiInstall -SkipBloodChecks`：前端构建一次、原生库与 EXE/DLL 发布构建、PE 版本与发布清单校验）→ `core-tests`（`blood check --offline` 与 `blood test --offline` 各一次）→ `bridge-tests`（真实 WebView2 桥回归一次）→ `self-tests`（脚本失败路径自检，不重复构建或核心测试）→ `package`（便携 ZIP 打包与双层哈希/清单校验）。因此 `npm ci`、前端构建、`blood check`/`blood test` 与桥回归在一次完整运行中各执行一次、不重复也不漏跑。
+固定阶段顺序：`environment`（环境准备 + 离线 `verify` 冷启动探测）→ `ui-deps`（`npm ci --ignore-scripts`）→ `typecheck`（独立 `tsc --noEmit`）→ `build`（`scripts/build.ps1 -SkipUiInstall -SkipBloodChecks`：前端构建一次、原生库与 EXE/DLL 发布构建、PE 版本与发布清单校验）→ `core-tests`（`blood check --offline` 与 `blood test --offline` 各一次）→ `bridge-tests`（真实 WebView2 桥回归一次）→ `self-tests`（脚本失败路径自检与前端 UI 自测，不重复构建或核心测试）→ `package`（便携 ZIP 打包与双层哈希/清单校验）。因此 `npm ci`、前端构建、`blood check`/`blood test` 与桥回归在一次完整运行中各执行一次、不重复也不漏跑。
 
 - 报告与日志：默认写入已被 Git 忽略的 `artifacts/`（可用 `-ArtifactDir` 指定），其中 `ci-report.json` 含总体 `passed`、失败阶段名、各阶段 `status`（`passed`/`failed`/`skipped`）/耗时/日志路径/错误摘要，以及 GitHub 运行元数据（不收集令牌或环境变量全量）。任一步失败即停止后续阶段（标为 `skipped`），`ci.ps1` 以退出码 `1` 结束并保证已写出分阶段 JSON 报告；全部通过退出 `0`。
 - 可选参数：`-PkgCacheDir` 指定 Blood 包缓存；`-StageFilter` 仅供本地聚焦排障某阶段，云端验收始终不传。完整运行请保证 `dist` 未被正在运行的实例占用（构建会重建 `dist`）。

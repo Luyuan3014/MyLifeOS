@@ -140,8 +140,12 @@ function Get-CiStageSet([string]$Root, [string]$PwshExe, [string]$ReportDir, [st
         [ordered]@{
             name = 'self-tests'
             run = ({
+                $nodeExe = Get-Command node.exe -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
                 foreach ($testName in @('ci-package.test.ps1', 'protection.test.ps1', 'version-release.test.ps1', 'publish-release.test.ps1')) {
                     Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot "scripts\tests\$testName")) $filterRoot
+                }
+                foreach ($uiTest in @('shell.test.mjs', 'todayModel.test.mjs', 'archiveSelfTest.mjs', 'workViewSelfTest.mjs')) {
+                    Invoke-NativeStep $nodeExe @((Join-Path $filterRoot "ui\$uiTest")) $filterRoot
                 }
             }).GetNewClosure()
         },
