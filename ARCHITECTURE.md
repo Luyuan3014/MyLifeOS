@@ -57,7 +57,7 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── AppHeader.tsx / shellNav.tsx  三分组本地导航（键盘支持）与模糊匹配、版本列表工具
 │   ├── CommandPalette.tsx      Ctrl+K 本地命令面板（页面/操作/全版本记录）
 │   ├── ThemePicker.tsx         26 套深浅主题色板、预览与 localStorage 选择
-│   ├── today*.tsx / todayModel.ts  今日仪表盘（24h 版本活动环、周视图、重点与缘由、需处理等）及纯模型
+│   ├── today*.tsx / todayModel.ts  今日行动中心（重点与下一步、一句话记经历、近期推进、长期提醒）、24h 版本活动环、周视图、重点与缘由、待处理等及纯模型
 │   ├── achievements.tsx        经历成果仪表盘、证据核对卡片与成果编辑（复用 choose/save）
 │   ├── archiveViews.tsx / archive*.tsx / archiveModel.ts  全部/经历/人物/判断仪表盘带及模糊时间/关系模型
 │   ├── workViews.tsx / workView*.tsx / workViewModel.ts   项目/求职/目标/决策仪表盘带及纯派生模型
@@ -108,11 +108,13 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 **v0.2 经历成果首个迭代的桥边界。** 前端仍只调用 `choose` 与 `save`，`SaveValues` 五字段与 C 宿主消息校验完全不变。成果复用 `kind = "项目"` 保存：仅当正文首行完整等于 `【MyLifeOS 成果整理 v1】` 时识别为成果候选；`Archive.save` 写入侧严格校验四个固定字段行并拒写非法格式，`Archive.open`/`reload` 不因旧库中碰巧同名首行但格式不符的项目而阻塞（原文作为普通项目可读，成果视图标 `格式无效` 且 `ready=false`），首行带额外文字的旧项目仍按普通 `项目` 处理。数字与量化依据以当前有效原文为准，按数值与单位类别核对，量化依据中的原文外数字同样阻断已核对，但原文明确记载的比例结果（如效率提升 30%）不因缺少小时数据被误拦。`Snapshot.achievements` 由 Blood `build_achievements` 在生成快照时计算（含 `links` 原样保留、`evidence` 精确版本状态、`draft`、`status`、`ready`、`questions`）；仅成果记录的 `SnapshotRecord.review` 使用成果证据待复核判定，`Archive.needs_review` 与普通判断语义保持不变。
 
+**v0.2 今日行动中心的桥边界。** 前端桥仍只调用 `choose` 与 `save`，`SaveValues` 五字段、C 宿主校验、Blood 核心与第 1 版档案格式都不变，不新增后台、依赖或 `localStorage` 私人数据。行动复用 `kind = "项目"` 保存为普通记录：仅当前端严格解析到正文首行完整等于 `【MyLifeOS 今日行动 v1】`、其后恰好 `- 重点：`、`- 下一步：`、`- 状态：`、`- 回看：` 四行且状态为「进行中」或「已完成」时才识别为行动；其他类型、标记不在首行、缺行/多行或状态不明确的原文均按原记录处理。该标记与成果整理首行不同，不触发 `Archive.save` 的成果格式校验，也不进入 `build_achievements` 或今日待处理列表。状态只由本人明确选择、不按日期或正文猜完成；未完成行动由快照最新版中所有有效的「进行中」记录跨日保留。修订以当前精确 key 作为 `save` 的 `previous` 追加新版本并保留原记录已有的 `when`，旧版仍保留在全部记录中；继续下一步创建新记录时不让 `when` 继承旧日期。依据写入原有 `links` 精确版本，依据有新版时不自动替换。首页「一句话记经历」直接以 `kind = "经历"`、仅正文调用同一 `save`。`main.tsx` 的 `saveToday` 维护保存中计数与档案令牌：保存中禁用切换档案、选档中拒绝保存，迟到响应不写回新档案；提交失败保留输入，成功后用返回快照更新界面。近期推进与长期提醒只在 `todayModel.ts` 中按 `created` 的本地保存日期派生并明确标注口径，不把保存时间当业务结论。
+
 **Pulse 视图与上游 UI 映射。** 下表为当前落地的展示层对应关系（来源相对上游 `Observability/src`）。仪表盘只是同一快照的不同读法，不产生新业务记录或后台状态。
 
 | 本地视图 | 实现文件 | 上游 UI 来源 | 本地数据口径 |
 | --- | --- | --- | --- |
-| 今日 | `ui/today.tsx`、`todayModel.ts`、`todayCharts.tsx` | `app/today`（page/sections/ontask/call/week）、`app/work/WeekRing.tsx`、`app/atlas` 标记 | 时间轴按 `created` 本地时刻统计全版本；`pickedDay=null` 时跟随本地今天（跨午夜自动切日清小时），手动选历史日固定，可回今天；重点/缘由取目标与决策正文和精确 `links`；需处理取判断 `review`/`待确认` 与未通过核对的成果 |
+| 今日 | `ui/today.tsx`、`todayActions.tsx`、`todayModel.ts`、`todayCharts.tsx` | `app/today`（page/sections/ontask/call/week）、`app/work/WeekRing.tsx`、`app/atlas` 标记 | 今日行动读取严格标记的最新版行动，状态只取本人填写的「进行中/已完成」；一句话记经历直接写入一条 `经历`；时间轴按 `created` 本地时刻统计全版本；`pickedDay=null` 时跟随本地今天（跨午夜自动切日清小时），手动选历史日固定，可回今天；重点/缘由取目标与决策正文和精确 `links`；待处理取判断 `review`/`待确认` 与未通过核对的成果；近期推进按本地保存日取近 14 天的项目/求职（排除行动）；长期提醒按本地保存日提示满 14 天的目标与满 7 天的进行中行动/承诺，仅解释保存间隔 |
 | 成果 | `ui/achievements.tsx`（聚合函数在 `todayModel.ts`） | `app/hillclimb`、`app/atlas/atlasMarks.tsx`、`app/skills` 标记 | 只读 `Snapshot.achievements` 与 `EvidenceItem`；能力按原文合并空白归组，矩阵为「能力表述 × status」，核对/缺口直接用 Blood 的 `ready/status/questions` |
 | 全部 | `ArchiveViews`（`ui/archiveAll.tsx` 面板） | `app/corpus`、`app/review`、`app/atlas` 标记 | 构成按最新版 `rows` 计；模糊 `when` 不强压到单月 |
 | 经历 | `ArchiveViews`（`ui/archiveLife.tsx` 面板） | `app/life`、`app/synapse`、`app/corpus`、`app/review` 标记 | 时间轴按 `when` 解析精度分 5 类（精确日月/年份约算/区间/时期原话/未填），相对年份按本版 `created` 折算并标约；成果引用区分精确当前版与其他版本 |
