@@ -83,7 +83,7 @@ function Get-ThirdPartyLicenseMap([string]$Root) {
         @{ kind = 'file'; source = (Join-Path $Root 'ui\node_modules\@fontsource-variable\jura\LICENSE'); target = 'licenses/font-jura-OFL.txt' },
         @{ kind = 'file'; source = (Join-Path $Root 'ui\node_modules\@fontsource-variable\geist-mono\LICENSE'); target = 'licenses/font-geist-mono-OFL.txt' }
     )
-    $bloodExe = if ($env:BLOOD_EXE) { $env:BLOOD_EXE } else { Join-Path $env:LOCALAPPDATA 'Blood\toolchains\v0.0.26\bin\blood.exe' }
+    $bloodExe = if ($env:BLOOD_EXE) { $env:BLOOD_EXE } else { Join-Path $env:LOCALAPPDATA 'Blood\toolchains\v0.0.28\bin\blood.exe' }
     $bloodRoot = Split-Path -Parent (Split-Path -Parent $bloodExe)
     $map += @(
         @{ kind = 'file'; source = (Join-Path $bloodRoot 'LICENSE'); target = 'licenses/blood-LICENSE.txt' },
