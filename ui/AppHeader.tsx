@@ -199,9 +199,9 @@ function GroupNav({groups, tab, counts, onTab}: {
   )
 }
 
-export function AppHeader({book, tab, now, counts, chooseBusy, canChoose, onTab, onChoose, onSearch}: {
+export function AppHeader({book, tab, now, counts, chooseBusy, saving = false, canChoose, onTab, onChoose, onSearch}: {
   book: Snapshot | null; tab: string; now: Date; counts: Record<string, number>
-  chooseBusy: boolean; canChoose: boolean
+  chooseBusy: boolean; saving?: boolean; canChoose: boolean
   onTab: (tab: string) => void; onChoose: () => void; onSearch: () => void
 }) {
   const pageTitle = book ? tabTitle(tab) : "欢迎"
@@ -238,13 +238,13 @@ export function AppHeader({book, tab, now, counts, chooseBusy, canChoose, onTab,
               <kbd className="hidden md:inline font-mono text-[11px] text-pewter">Ctrl K</kbd>
             </button>
             <ThemePicker />
-            <button type="button" onClick={onChoose} disabled={!canChoose || chooseBusy}
-              title={book ? `切换档案目录（当前：${book.folder}）` : "选择本地档案目录"}
+            <button type="button" onClick={onChoose} disabled={!canChoose || chooseBusy || saving}
+              title={saving ? "正在保存今日记录，请稍候再切换档案" : book ? `切换档案目录（当前：${book.folder}）` : "选择本地档案目录"}
               aria-label={book ? `切换档案目录，当前 ${book.folder}` : "选择档案目录"}
               className={"action !min-h-[36px] !px-2 sm:!px-3 max-w-[120px] sm:max-w-[230px] " + (book ? "" : "primary")}>
               <FolderOpen className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline truncate">
-                {chooseBusy ? "正在选择…" : book ? folderLabel(book.folder) : "选择档案"}
+                {chooseBusy ? "正在选择…" : saving ? "正在保存…" : book ? folderLabel(book.folder) : "选择档案"}
               </span>
             </button>
           </div>

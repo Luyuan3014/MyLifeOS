@@ -1,4 +1,5 @@
 import type { AchievementView, Snapshot, SnapshotRecord } from "./bridge"
+import { actionTitle } from "./todayModel"
 
 // Pure derivations for WorkViews. Uses only structured fields (kind, state, version,
 // created, verbatim when, links, review, AchievementView) — never keyword inference on body/when.
@@ -129,6 +130,8 @@ export function incomingOf(r: SnapshotRecord, idx: ArchiveIndex): Array<{ record
 
 export function titleOf(r: SnapshotRecord | undefined, fallback = "（记录缺失）"): string {
   if (!r) return fallback
+  const actionTitleText = actionTitle(r)
+  if (actionTitleText) return actionTitleText
   const lines = (r.body || "").split("\n").map(s => s.trim()).filter(Boolean)
   if (!lines.length) return fallback
   if (lines[0] === ACH_HEADER) {

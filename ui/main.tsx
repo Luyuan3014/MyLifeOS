@@ -338,6 +338,10 @@ function App() {
   const [achSeed, setAchSeed] = useState<AchFormSeed | null>(null)
   const [error, fail] = useState("")
   const [busy, setBusy] = useState(false)
+  const [activeSaves, setActiveSaves] = useState(0)
+  const savingRef = useRef(0)
+  const choosingRef = useRef(false)
+  const archiveToken = useRef(0)
   const [ready, enable] = useState(bridge.available)
   const [paletteOpen, setPaletteOpen] = useState(false)
 
@@ -389,12 +393,32 @@ function App() {
     bumpJump(n => n + 1)
   }, [])
   const edit = useCallback((next: Draft = {}) => setDraft(next), [])
+  const saveToday = useCallback(async (values: SaveValues, previous: string | null = null): Promise<{ ok: true; key: string | null } | { ok: false; error: string }> => {
+    if (!book) return { ok: false, error: "请先打开档案。" }
+    if (busy || choosingRef.current) return { ok: false, error: "正在切换档案，请稍后再保存。" }
+    const token = archiveToken.current
+    savingRef.current += 1
+    setActiveSaves(n => n + 1)
+    try {
+      const result = await bridge.save(values, previous)
+      if (token !== archiveToken.current) return { ok: false, error: "档案已切换，未应用这次保存结果。" }
+      if ("error" in result) return { ok: false, error: result.error }
+      load(result)
+      return { ok: true, key: result.selected ?? null }
+    } catch {
+      return { ok: false, error: "无法确认保存结果，请保留输入并检查档案。" }
+    } finally {
+      savingRef.current -= 1
+      setActiveSaves(n => Math.max(0, n - 1))
+    }
+  }, [book, busy])
   const startAchievement = useCallback((key: string | null) => {
     setAchSeed(seedForNew(key, all))
   }, [all])
 
   async function choose() {
-    if (busy) return
+    if (busy || choosingRef.current || savingRef.current > 0) return
+    choosingRef.current = true
     setBusy(true)
     fail("")
     try {
@@ -402,6 +426,7 @@ function App() {
       if (!result) { /* folder picker cancelled */ }
       else if ("error" in result) fail(result.error)
       else {
+        archiveToken.current += 1
         load(result)
         setBookEpoch(n => n + 1)
         setDraft(null)
@@ -411,6 +436,7 @@ function App() {
     } catch {
       fail("未能打开本地目录，请重新选择。")
     } finally {
+      choosingRef.current = false
       setBusy(false)
     }
   }
@@ -432,7 +458,7 @@ function App() {
         跳到主要内容
       </a>
       <AppHeader book={book} tab={tab} now={now} counts={counts} chooseBusy={busy} canChoose={ready}
-        onTab={page => view(page)} onChoose={choose} onSearch={() => setPaletteOpen(true)} />
+        saving={activeSaves > 0} onTab={page => view(page)} onChoose={choose} onSearch={() => setPaletteOpen(true)} />
 
       {error && (
         <div className="max-w-[1680px] mx-auto px-4 sm:px-8 pt-4">
@@ -447,7 +473,7 @@ function App() {
         <main id="content" tabIndex={-1} className="outline-none focus:outline-none min-h-[70vh]">
           <PageShell key={bookEpoch}>
             {tab === "今日" ? (
-              <Today now={now} rows={rows} parts={parts} edit={edit} view={view} select={select} book={book} all={all} />
+              <Today now={now} rows={rows} parts={parts} edit={edit} view={view} select={select} book={book} all={all} save={saveToday} />
             ) : tab === "成果" ? (
               <AchievementsPage book={book} all={all} select={select} initial={initial}
                 onNew={key => startAchievement(key)} onEdit={a => setAchSeed(seedForEdit(a))} />

@@ -1,6 +1,7 @@
 // Adapted from Daniel Miessler’s LifeOS Pulse (MIT, commit b0f3e245). See THIRD_PARTY_NOTICES.md.
-// 纯数据口径与聚合：Today 的版本活动/周视图/重点与缘由/需处理事项，
+// 纯数据口径与聚合：Today 的今日行动/版本活动/周视图/重点与缘由/待处理事项，
 // 以及经历成果页的能力分布、证据完整度与缺口、成果矩阵。所有函数只读真实字段，不推测自由文本结构。
+// 行动与成果仅按固定首行标记严格解析（见 parseActionBody），不从普通正文猜状态。
 // 参考上游时间聚合与统计口径：app/today/sections.tsx (ago, workParts, blockersAccent)、
 // app/work/WeekRing.tsx (buildDays)、app/prioritize/PrioritizeViews.tsx (priorityParts)、
 // app/skills/skillsData.ts 与 app/hillclimb/hillclimbData.ts (tally, stateParts)。
@@ -41,6 +42,75 @@ export function isAchievementRecord(r: SnapshotRecord | undefined): boolean {
   return !!r && r.kind === "项目" && (r.body || "").trim().split(/\r?\n/)[0] === ACHIEVEMENT_HEADER
 }
 
+// ── 今日行动：带固定首行标记的普通「项目」记录，严格识别，不改档案格式 ──
+
+export const ACTION_HEADER = "【MyLifeOS 今日行动 v1】"
+export const ACTION_STATUSES = ["进行中", "已完成"] as const
+export type ActionStatus = (typeof ACTION_STATUSES)[number]
+
+export interface ActionBody {
+  focus: string
+  next: string
+  status: ActionStatus
+  review: string
+}
+
+const ACTION_PREFIX = {
+  focus: "- 重点：",
+  next: "- 下一步：",
+  status: "- 状态：",
+  review: "- 回看：",
+} as const
+
+const singleActionLine = (value: string) => (value || "").replace(/[\r\n]+/g, " ").trim()
+
+export function validateActionValues(values: { focus: string; next: string; status: string }): string {
+  if (!singleActionLine(values.focus)) return "请填写今日重点。"
+  if (!singleActionLine(values.next)) return "请填写下一步行动。"
+  if (!ACTION_STATUSES.includes(values.status as ActionStatus)) return "请选择明确的行动状态（进行中或已完成）。"
+  return ""
+}
+
+export function formatActionBody(values: { focus: string; next: string; status: string; review: string }): string {
+  const invalid = validateActionValues(values)
+  if (invalid) throw new Error(invalid)
+  return [
+    ACTION_HEADER,
+    ACTION_PREFIX.focus + singleActionLine(values.focus),
+    ACTION_PREFIX.next + singleActionLine(values.next),
+    ACTION_PREFIX.status + values.status,
+    ACTION_PREFIX.review + singleActionLine(values.review),
+  ].join("\n")
+}
+
+/** 严格识别：仅首行完整等于标记、其后恰好四个固定字段行且状态明确时才视为行动。 */
+export function parseActionBody(body: string): ActionBody | null {
+  const raw = (body || "").replace(/\r\n?/g, "\n")
+  const lines = raw.split("\n")
+  while (lines.length > 5 && lines[lines.length - 1] === "") lines.pop()
+  if (lines.length !== 5 || lines[0] !== ACTION_HEADER) return null
+  if (!lines[1].startsWith(ACTION_PREFIX.focus) || !lines[2].startsWith(ACTION_PREFIX.next) ||
+      !lines[3].startsWith(ACTION_PREFIX.status) || !lines[4].startsWith(ACTION_PREFIX.review)) return null
+  const focus = singleActionLine(lines[1].slice(ACTION_PREFIX.focus.length))
+  const next = singleActionLine(lines[2].slice(ACTION_PREFIX.next.length))
+  const status = lines[3].slice(ACTION_PREFIX.status.length).trim()
+  const review = singleActionLine(lines[4].slice(ACTION_PREFIX.review.length))
+  if (!focus || !next || !ACTION_STATUSES.includes(status as ActionStatus)) return null
+  return { focus, next, status: status as ActionStatus, review }
+}
+
+export function isActionRecord(r: SnapshotRecord | undefined): boolean {
+  return !!r && r.kind === "项目" && parseActionBody(r.body) !== null
+}
+
+/** 行动记录在列表里的标题：只取本人填写的「重点」，不是行动时返回 null。 */
+export function actionTitle(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): string | null {
+  if (!r || r.kind !== "项目") return null
+  const action = parseActionBody(r.body)
+  if (!action) return null
+  return action.focus.length > 96 ? action.focus.slice(0, 95) + "…" : action.focus
+}
+
 const pad2 = (n: number) => String(n).padStart(2, "0")
 
 /** 本地日历日 YYYY-MM-DD（不使用 UTC 切片，避免跨时区把凌晨记录归到前一天）。 */
@@ -57,6 +127,14 @@ export function parseDayKey(key: string): Date {
 
 export function addLocalDays(d: Date, days: number): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, 0, 0, 0, 0)
+}
+
+/** 两个本地日历日相差的天数（按年月日归一，避免夏令时造成 23/25 小时误差）。 */
+export function localDayDiff(fromKey: string, toKey: string): number {
+  const from = parseDayKey(fromKey)
+  const to = parseDayKey(toKey)
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return NaN
+  return Math.round((Date.UTC(to.getFullYear(), to.getMonth(), to.getDate()) - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000)
 }
 
 export function localClockLabel(ms: number): string {
@@ -105,6 +183,8 @@ export function firstLine(body: string, max = 96): string {
 
 /** 成果整理记录首行是固定格式标记，列表里显示本人填写的行动/草稿而不是格式头。 */
 export function recordTitle(r: SnapshotRecord, achievements?: AchievementView[]): string {
+  const action = actionTitle(r)
+  if (action) return action
   if (isAchievementRecord(r)) {
     const found = achievements?.find(a => a.key === r.key)
     const draft = (found?.draft || found?.action || "").trim()
@@ -299,6 +379,19 @@ export function latestByUid(all: Record<string, SnapshotRecord> | undefined, uid
   return best
 }
 
+/** 一次扫描得到 uid -> 最新版 key，避免在列表渲染或聚合中按每个链接重复扫描全库。 */
+export function latestKeyMap(all: Record<string, SnapshotRecord> | undefined): Map<string, string> {
+  const best = new Map<string, SnapshotRecord>()
+  for (const r of Object.values(all || {})) {
+    if (!r) continue
+    const cur = best.get(r.uid)
+    if (!cur || r.version > cur.version) best.set(r.uid, r)
+  }
+  const out = new Map<string, string>()
+  for (const [uid, r] of best) out.set(uid, r.key)
+  return out
+}
+
 function linkInfo(links: string[], all: Record<string, SnapshotRecord>) {
   const stalePairs: StalePair[] = []
   const missingLinks: string[] = []
@@ -451,6 +544,95 @@ export function buildFocusItems(
     goalCount: pool.filter(r => r.kind === "目标").length,
     decisionCount: pool.filter(r => r.kind === "决策").length,
     totalCount: pool.length,
+  }
+}
+
+// ── 今日行动：只读显式标记、状态与本地保存日期 ──
+
+export interface ActionBasisLink {
+  key: string
+  record?: SnapshotRecord
+  latestKey?: string
+  isLatest: boolean
+  missing: boolean
+}
+
+export interface ActionItem {
+  key: string
+  uid: string
+  version: number
+  kind: string
+  created: string
+  createdMs: number
+  dayKey: string
+  record: SnapshotRecord
+  focus: string
+  next: string
+  status: ActionStatus
+  review: string
+  links: ActionBasisLink[]
+}
+
+function latestRowsByUid(rows: SnapshotRecord[]): Map<string, SnapshotRecord> {
+  const map = new Map<string, SnapshotRecord>()
+  for (const r of rows || []) {
+    if (!r) continue
+    const cur = map.get(r.uid)
+    if (!cur || r.version > cur.version) map.set(r.uid, r)
+  }
+  return map
+}
+
+function actionBasisLinks(links: string[], all: Record<string, SnapshotRecord>, latestKeys: Map<string, string>): ActionBasisLink[] {
+  return (links || []).map(key => {
+    const rec = all?.[key]
+    if (!rec) return { key, record: undefined, latestKey: undefined, isLatest: false, missing: true }
+    const latestKey = latestKeys.get(rec.uid)
+    return {
+      key,
+      record: rec,
+      latestKey,
+      isLatest: !latestKey || latestKey === key,
+      missing: false,
+    }
+  })
+}
+
+/** 只读最新版中严格合法的行动记录；状态全部来自本人填写的「状态」字段，不猜完成。 */
+export function buildActionItems(
+  rows: SnapshotRecord[],
+  all: Record<string, SnapshotRecord> = {},
+): { active: ActionItem[]; done: ActionItem[] } {
+  const index = all && Object.keys(all).length ? all : Object.fromEntries((rows || []).filter(Boolean).map(r => [r.key, r]))
+  const latestRows = latestRowsByUid(rows)
+  const latestKeys = latestKeyMap(index)
+  const items: ActionItem[] = []
+  for (const r of latestRows.values()) {
+    if (r.kind !== "项目" || isAchievementRecord(r)) continue
+    const action = parseActionBody(r.body)
+    if (!action) continue
+    const ms = Date.parse(r.created)
+    items.push({
+      key: r.key,
+      uid: r.uid,
+      version: r.version,
+      kind: r.kind,
+      created: r.created,
+      createdMs: Number.isFinite(ms) ? ms : 0,
+      dayKey: Number.isFinite(ms) ? localDayKey(new Date(ms)) : "",
+      record: r,
+      focus: action.focus,
+      next: action.next,
+      status: action.status,
+      review: action.review,
+      links: actionBasisLinks(r.links || [], index, latestKeys),
+    })
+  }
+  const sortDesc = (a: ActionItem, b: ActionItem) =>
+    b.createdMs - a.createdMs || b.version - a.version || a.key.localeCompare(b.key)
+  return {
+    active: items.filter(i => i.status === "进行中").sort(sortDesc),
+    done: items.filter(i => i.status === "已完成").sort(sortDesc),
   }
 }
 
