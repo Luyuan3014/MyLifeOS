@@ -10,7 +10,7 @@ import type { Snapshot, SnapshotRecord } from "./bridge"
 import { headingOf, versionsOf } from "./shellNav"
 import { isActionRecord } from "./todayModel"
 import { PLAN_STATUSES } from "./planFormat"
-import { PLAN_TYPE_LABEL, PLAN_TYPE_ORDER, PLAN_STATUS_BUCKETS, buildPlanIndex, buildPlanSaveValues, classifyPlanRecord, exactAncestorChain, formFromRecord, newPlanForm, parentCandidatesFor, progressSummaryOf, planMatchesFilter, relatedLinksOf, depthInTree, type PlanFormValues, type PlanItemInfo, type PlanIndex, type PlanLifecycleAction, type PlanStatusFilter, type PlanType, type PlanTypeFilter } from "./planModel"
+import { PLAN_TYPE_LABEL, PLAN_TYPE_ORDER, PLAN_STATUS_BUCKETS, buildPlanIndex, actionParentKeyOf, buildPlanSaveValues, classifyPlanRecord, exactAncestorChain, formFromRecord, newPlanForm, parentCandidatesFor, progressSummaryOf, planMatchesFilter, relatedLinksOf, depthInTree, type PlanFormValues, type PlanItemInfo, type PlanIndex, type PlanLifecycleAction, type PlanStatusFilter, type PlanType, type PlanTypeFilter } from "./planModel"
 import { executePlanBatchAttempt, generatePlanUid, reconcileBatchWithSnapshot, type BatchItemProgress } from "./planReview"
 import { orderFilteredPlanTree, planQuickActionDecision, toSinglePlanItem, type PlanBatchFn, type PlanRefreshFn, type PlanSaveFn } from "./planViewModel"
 import { AiPlanner } from "./AiPlanner"
@@ -236,6 +236,9 @@ export function PlanEditorDialog({ seed, book, rows, all, idx, save, planBatch, 
     if (r && r.uid !== selfUid && !linkOptionMap.has(r.key)) linkOptionMap.set(r.key, r)
   }
   const linkOptions = [...linkOptionMap.values()]
+  const previewActionLinks = form.parentKey && form.type !== "goal" ? [form.parentKey, ...form.linkKeys] : [...form.linkKeys]
+  const previewActionParentKey = form.type === "action" ? actionParentKeyOf({ links: [...new Set(previewActionLinks)] }, all) : ""
+  const previewActionParentRec = previewActionParentKey ? all[previewActionParentKey] : undefined
   const typeLabel = PLAN_TYPE_LABEL[form.type]
 
   return (
@@ -324,6 +327,17 @@ export function PlanEditorDialog({ seed, book, rows, all, idx, save, planBatch, 
             </select>
           </label>
           <p className="m-0 text-[11px] text-pewter">选择上级后会自动作为首位链接写入「关联」；项目上级须为目标，里程碑上级须为普通/规划项目，行动上级可为里程碑/项目/目标。不自动替换成上级最新版以外的键。</p>
+          {form.type === "action" && (
+            <div className="text-[11px] text-ash break-words" data-action-parent-preview>
+              <div>保存后重开结构上级预览：{previewActionParentRec ? `${typeTagOf(previewActionParentRec)} · ${shortLabel(headingOf(previewActionParentRec), 40)}（${previewActionParentKey}）` : previewActionParentKey ? `${previewActionParentKey}` : "无（独立今日行动）"}</div>
+              {!form.parentKey && previewActionParentKey && (
+                <p className="m-0 mt-1 text-flare font-semibold" data-action-ref-inferred>注意：你未显式选择上级，但手工勾选（或原有保留）的参考关联会被推断为结构上级。若只想作为参考，请取消勾选该目标/项目/里程碑链接，或在上方明确选择上级。</p>
+              )}
+              {form.parentKey && previewActionParentKey === form.parentKey && (
+                <div className="mt-0.5 text-pewter">其余参考勾选排在首位上级之后，保存与重开后不改变该上级。</div>
+              )}
+            </div>
+          )}
         </div>
 
         <details className="rounded-md border border-[color:var(--line-2)] p-2.5 min-w-0" open={form.linkKeys.length > 0 || linkOptions.length <= 20 || undefined}>
@@ -567,9 +581,6 @@ export function PlanPage(props: PlanPageProps) {
   )
 }
 
-function externalLocked(_p: PlanPageProps): boolean {
-  return false
-}
 function PlanDetail({ record, info, idx, book, all, uiLocked, inFilter, hasFilter, onOpenExact, onEdit, onQuick, onStartNewChild, onSelectGlobal, onEditRaw }: {
   record: SnapshotRecord | undefined
   info: PlanItemInfo | null

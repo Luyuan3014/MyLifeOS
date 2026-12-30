@@ -101,6 +101,35 @@ function bySlot(items: PlanReviewItem[]): Partial<Record<ReviewSlot, PlanReviewI
   return map
 }
 
+function computeSlotAnchors(
+  map: Partial<Record<ReviewSlot, PlanReviewItem>>,
+  completedSlots?: ReadonlyMap<string, string>,
+): { goal: string; project: string; milestone: string } {
+  const anchorOfSlot = (s: ReviewSlot): string => {
+    const it = map[s]
+    if (!it || it.mode === "skip") return ""
+    return completedSlots?.get(s) || anchorKeyOf(it)
+  }
+  return {
+    goal: map.goal && map.goal.mode !== "skip" ? anchorOfSlot("goal") : "",
+    project: map.project && map.project.mode !== "skip" ? anchorOfSlot("project") : "",
+    milestone: map.milestone && map.milestone.mode !== "skip" ? anchorOfSlot("milestone") : "",
+  }
+}
+
+/** 不含手工附加参考链接（extraLinks）的规划链父锚点：用于识别「参考链接被推断为上级」的情况。 */
+export function chainParentKeyForReviewSlot(
+  reviewItems: PlanReviewItem[],
+  slot: ReviewSlot,
+  completedSlots?: ReadonlyMap<string, string>,
+): string {
+  const a = computeSlotAnchors(bySlot(reviewItems), completedSlots)
+  if (slot === "goal") return ""
+  if (slot === "project") return a.goal
+  if (slot === "milestone") return a.project
+  return a.milestone || a.project || a.goal
+}
+
 function assembleBatch(
   reviewItems: PlanReviewItem[],
   all: Record<string, SnapshotRecord>,
@@ -136,14 +165,7 @@ function assembleBatch(
 
   const simAll: Record<string, SnapshotRecord> = { ...all }
   const out: PlanSaveItemInput[] = []
-  const anchorOfSlot = (s: ReviewSlot): string => {
-    const it = map[s]!
-    if (it.mode === "skip") return ""
-    return options?.completedSlots?.get(s) || anchorKeyOf(it)
-  }
-  const goalAnchor = map.goal!.mode !== "skip" ? anchorOfSlot("goal") : ""
-  const projectAnchor = map.project!.mode !== "skip" ? anchorOfSlot("project") : ""
-  const milestoneAnchor = map.milestone!.mode !== "skip" ? anchorOfSlot("milestone") : ""
+  const { goal: goalAnchor, project: projectAnchor, milestone: milestoneAnchor } = computeSlotAnchors(map, options?.completedSlots)
 
   for (const slot of REVIEW_SLOT_ORDER) {
     const it = map[slot]!
@@ -313,9 +335,9 @@ export function applyBatchUncertain(
     : { ...p, phase: "unknown", key: "", reused: false, error: message || "保存结果不确定，请核对磁盘或按原条目重试。" }))
 }
 
-function sameLinkSet(a: string[], b: string[]): boolean {
+function sameLinkOrder(a: string[], b: string[]): boolean {
   if ((a || []).length !== (b || []).length) return false
-  return (a || []).every(x => (b || []).includes(x))
+  return (a || []).every((x, i) => x === b[i])
 }
 
 /** 用只读 refresh 得到的真实磁盘快照核对：已落盘且内容一致的标 saved（取真实 key）；确认未落盘的 unknown 变回 unsent。 */
@@ -333,7 +355,7 @@ export function reconcileBatchWithSnapshot(
       return { ...p, phase: "unsent", key: "", reused: false, error: p.phase === "unknown" ? "已核对磁盘，该条未写入，可安全重试。" : p.error }
     }
     const bodySame = (onDisk.body || "").replace(/\r\n?/g, "\n") === exp.body.replace(/\r\n?/g, "\n")
-    const match = onDisk.kind === exp.kind && (onDisk.when || "") === exp.when && bodySame && sameLinkSet(onDisk.links || [], exp.links)
+    const match = onDisk.kind === exp.kind && (onDisk.when || "") === exp.when && bodySame && sameLinkOrder(onDisk.links || [], exp.links)
     if (match) return { ...p, phase: "saved", key: onDisk.key, reused: true, error: "" }
     return { ...p, phase: "failed", key: "", reused: false, error: `档案中已存在编号 ${p.uid} 的不同内容版本，未覆盖。` }
   })

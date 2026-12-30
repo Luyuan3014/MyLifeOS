@@ -11,6 +11,7 @@ import {Today} from "./today"
 import {ArchiveViews} from "./archiveViews"
 import {WorkViews} from "./workViews"
 import {PlanPage} from "./planView"
+import {mergeSelectedLinksPreserveOrder} from "./planModel"
 import {canChangeArchiveOrTab, canStartPlanWrite, type PlanBatchFn, type PlanRefreshFn} from "./planViewModel"
 import type {PlanSaveItemInput, PlanSaveResult} from "./bridge"
 import {AppHeader} from "./AppHeader"
@@ -63,7 +64,7 @@ function Editor({original, book, rows, all, cancel, saved}: {
       when: String(form.get("when") ?? ""),
       state: String(form.get("state") ?? ""),
       body: String(form.get("body") ?? ""),
-      links: form.getAll("refs").map(String),
+      links: mergeSelectedLinksPreserveOrder(original.links, form.getAll("refs").map(String)),
     }
     setBusy(true)
     try {

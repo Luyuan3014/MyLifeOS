@@ -4,11 +4,11 @@ import { AlertTriangle, CheckCircle2, Lock, RotateCcw, ShieldCheck, Sparkles } f
 import { SectionHead } from "./pulse/marks"
 import type { PlanSaveItemInput, SnapshotRecord } from "./bridge"
 import { headingOf } from "./shellNav"
-import { parsePlanActionBody, planDisplayTitle, planKindLabel, planParentOfBody } from "./planFormat"
-import { isMilestoneRecordLike, isProjectContainerRecord } from "./planModel"
+import { parsePlanActionBody, planDisplayTitle, planKindLabel } from "./planFormat"
+import { effectiveParentKeyForBatchItem, isMilestoneRecordLike, isProjectContainerRecord } from "./planModel"
 import {
   SLOT_LABEL, REVIEW_SLOT_ORDER, batchProgressSummary, canEditBatchItem, isBatchInteractionLocked,
-  type BatchItemProgress, type PlanReviewItem, type ReviewSlot,
+  chainParentKeyForReviewSlot, type BatchItemProgress, type PlanReviewItem, type ReviewSlot,
 } from "./planReview"
 
 export interface PlanReviewPanelProps {
@@ -84,6 +84,28 @@ function linkTargetTitle(key: string, batchItems: PlanSaveItemInput[], all: Reco
   if (rec) return `${planKindLabel(rec) || rec.kind}：${shortText(headingOf(rec), 40)}（${key}）`
   return key
 }
+
+/** 确认页上级预览：对行动使用与重开后一致的 structuralParentKeyOf 规则（含批内新建父项与已有父项），并把参考链接与上级分开。 */
+export function confirmItemParentDisplay(
+  item: PlanSaveItemInput,
+  batchItems: PlanSaveItemInput[],
+  all: Record<string, SnapshotRecord>,
+  reviewItems?: PlanReviewItem[],
+  completedSlots?: ReadonlyMap<string, string>,
+): { parentKey: string; parentLabel: string; fromManualRef: boolean; refLinks: string[] } {
+  const pk = effectiveParentKeyForBatchItem(item, batchItems, all)
+  const refLinks = (item.links || []).filter(k => k !== pk)
+  let fromManualRef = false
+  if (pk && parsePlanActionBody(item.body) && reviewItems) {
+    const ri = reviewItems.find(r => r.slot === "action")
+    if (ri && ri.mode === "new") {
+      const chainPk = chainParentKeyForReviewSlot(reviewItems, "action", completedSlots)
+      fromManualRef = pk !== chainPk
+    }
+  }
+  return { parentKey: pk, parentLabel: pk ? linkTargetTitle(pk, batchItems, all) : "", fromManualRef, refLinks }
+}
+
 function SlotCard({ item, rows, all, saving, anyUnknown, progressItem, batchAttempted, onUpdate, onOpenKey }: {
   item: PlanReviewItem
   rows: SnapshotRecord[]
@@ -199,6 +221,7 @@ export function PlanReviewPanel(props: PlanReviewPanelProps) {
   const summary = batchProgressSummary(progress)
   const newCount = reviewItems.filter(i => i.mode === "new").length
   const progressById = new Map(progress.map(p => [p.itemId, p]))
+  const completedSlots = new Map(progress.filter(p => p.phase === "saved").map(p => [p.itemId, p.key]))
   const orderedReview = REVIEW_SLOT_ORDER.map(s => reviewItems.find(i => i.slot === s)).filter((x): x is PlanReviewItem => Boolean(x))
   const pendingCount = progress.filter(p => p.phase !== "saved").length
   const quietBtn = "action !min-h-[34px] !px-2.5 text-xs"
@@ -246,7 +269,7 @@ export function PlanReviewPanel(props: PlanReviewPanelProps) {
           </p>
           <ol className="m-0 p-0 list-none flex flex-col gap-2 max-h-[30vh] overflow-auto">
             {batchItems.map((it, idx) => {
-              const pk = planParentOfBody(it.body)
+              const pinfo = confirmItemParentDisplay(it, batchItems, props.all, reviewItems, completedSlots)
               return (
                 <li key={it.item_id} className="rounded border border-[color:var(--line-1)] p-2.5 text-xs min-w-0" data-confirm-item={it.item_id}>
                   <div className="flex flex-wrap gap-x-2 gap-y-0.5 items-center">
@@ -255,11 +278,14 @@ export function PlanReviewPanel(props: PlanReviewPanelProps) {
                     <span className="text-bone font-medium break-words">{batchItemTitle(it)}</span>
                   </div>
                   <div className="mt-1 text-pewter font-mono break-all">预定精确键：{it.uid}.1</div>
-                  {pk
-                    ? <div className="mt-0.5 text-ash break-words">上级：{linkTargetTitle(pk, batchItems, props.all)}</div>
-                    : <div className="mt-0.5 text-ash break-words">无结构上级{it.kind === "目标" ? "（顶层目标）" : "（独立条目，可稍后关联）"}</div>}
-                  {it.links.length > 0 && (
-                    <div className="mt-0.5 text-pewter break-words">精确关联（{it.links.length}）：{it.links.map(k => linkTargetTitle(k, batchItems, props.all)).join("；")}</div>
+                  {pinfo.parentKey
+                    ? <div className="mt-0.5 text-bone break-words" data-confirm-parent={pinfo.parentKey}>实际结构上级（按保存后重开判定）：{pinfo.parentLabel}</div>
+                    : <div className="mt-0.5 text-ash break-words">实际结构上级：无{it.kind === "目标" ? "（顶层目标）" : "（独立条目，可稍后关联）"}</div>}
+                  {pinfo.fromManualRef && pinfo.parentKey && (
+                    <p className="m-0 mt-1 text-flare leading-snug break-words" data-confirm-inferred-parent>提示：本条行动未由规划层级指定上级，因手工添加的参考关联（或来源参考链接）位于首位而被推断为上述上级；保存后重开将以它为结构上级。若只想作为参考，请返回修改取消该参考链接或在层级中明确选择上级。</p>
+                  )}
+                  {pinfo.refLinks.length > 0 && (
+                    <div className="mt-0.5 text-pewter break-words">参考关联（{pinfo.refLinks.length}，不改变上述上级）：{pinfo.refLinks.map(k => linkTargetTitle(k, batchItems, props.all)).join("；")}</div>
                   )}
                 </li>
               )

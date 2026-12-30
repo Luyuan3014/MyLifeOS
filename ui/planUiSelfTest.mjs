@@ -17,7 +17,7 @@ export * from "./planModel"
 export * from "./planReview"
 export * from "./planViewModel"
 export { PlanPage, PlanEditorDialog } from "./planView"
-export { PlanReviewPanel, reviewCandidatesForSlot, reviewItemStatusText } from "./planReviewPanel"
+export { PlanReviewPanel, reviewCandidatesForSlot, reviewItemStatusText, confirmItemParentDisplay } from "./planReviewPanel"
 export { AiPlanner } from "./AiPlanner"
 export { NAV_GROUPS, SHELL_ITEMS, isLibraryTab, isWorkTab } from "./shellNav"
 export { buildPaletteResults } from "./CommandPalette"
@@ -53,7 +53,7 @@ const {
   canStartPlanWrite, canChangeArchiveOrTab, planQuickActionDecision, toSinglePlanItem, orderFilteredPlanTree,
   executePlanBatchAttempt, applyBatchUncertain, initBatchProgress, applyBatchOutcome,
   buildPendingRetryItems, createReviewItemsFromSuggestion, updateReviewItem, buildPlanBatchItems,
-  PlanPage, PlanEditorDialog, PlanReviewPanel, reviewCandidatesForSlot, reviewItemStatusText, AiPlanner,
+  PlanPage, PlanEditorDialog, PlanReviewPanel, reviewCandidatesForSlot, reviewItemStatusText, confirmItemParentDisplay, AiPlanner,
   renderToStaticMarkup, createElement: h,
 } = api
 
@@ -401,4 +401,79 @@ test("PlanPage / PlanEditorDialog / AiPlanner SSR：四类型入口、状态与�
   const orderedSub = orderFilteredPlanTree(subset, idx2)
   assert.equal(new Set(orderedSub.map(i => i.uid)).size, orderedSub.length)
   assert.equal(orderedSub.length, subset.length)
+})
+
+test("AI 确认页按重开语义显示行动实际父项并提示参考推断；手工编辑器同步警告；跨入口顺序契约", () => {
+  const f = fixture()
+  const baseProps = {
+    bookFolder: f.book.folder, all: f.all, rows: f.rows,
+    step: "confirm", progress: [], batchItems: [], saving: false, confirmedChecked: true, error: "", notice: "",
+    onUpdate: () => {}, onGoConfirm: () => {}, onBackEdit: () => {}, onToggleConfirm: () => {},
+    onConfirmSave: () => {}, onRetryEdited: () => {}, onRefreshReconcile: () => {}, onRetryOriginal: () => {},
+    onDiscardDraft: () => {}, onOpenKey: () => {}, onClose: () => {},
+  }
+  const actionItemHtml = (html) => {
+    const clean = plainHtml(html)
+    const keyPos = clean.indexOf('data-confirm-item="action"')
+    assert.ok(keyPos > 0, "确认页包含行动条目")
+    return clean.slice(clean.lastIndexOf("<li", keyPos), clean.indexOf("</li>", keyPos) + 5)
+  }
+
+  // 1) 批内新建里程碑作为行动上级：行动确认项展示该批内里程碑与 <uid>.1，不再写「无结构上级」
+  const r1 = createReviewItemsFromSuggestion({ goal: "", project: "", milestone: "批内里程碑专属名", focus: "批内行动重点", next: "批内下一步" }, { rand: deterministicRand(71) })
+  const b1 = buildPlanBatchItems(r1, f.all)
+  assert.equal(b1.ok, true)
+  assert.deepEqual(b1.items.map(i => i.item_id), ["milestone", "action"])
+  const li1 = actionItemHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, reviewItems: r1, batchItems: b1.items })))
+  assert.ok(li1.includes(`data-confirm-parent="${r1[2].uid}.1"`), "批内新建里程碑精确键作为行动实际父项显示")
+  assert.ok(li1.includes("批内里程碑专属名"))
+  assert.ok(!li1.includes("实际结构上级：无"), "行动有上级时不再误报无结构上级")
+  assert.ok(!li1.includes("data-confirm-inferred-parent"), "层级链父项不触发参考推断警告")
+  assert.equal(confirmItemParentDisplay(b1.items[1], b1.items, f.all, r1).parentKey, `${r1[2].uid}.1`)
+  assert.equal(confirmItemParentDisplay(b1.items[1], b1.items, f.all, r1).fromManualRef, false)
+
+  // 2) 关联已有里程碑作为行动上级（批次只写行动一项）：确认页显示已有里程碑标题与精确键
+  const r2raw = createReviewItemsFromSuggestion({ goal: "", project: "", milestone: "", focus: "关联已有父行动", next: "开始" }, { rand: deterministicRand(72) })
+  const r2 = updateReviewItem(r2raw, "milestone", { mode: "existing", existingKey: f.mile.key })
+  const b2 = buildPlanBatchItems(r2, f.all)
+  assert.equal(b2.ok, true)
+  assert.deepEqual(b2.items.map(i => i.item_id), ["action"])
+  const li2 = actionItemHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, reviewItems: r2, batchItems: b2.items })))
+  assert.ok(li2.includes(`data-confirm-parent="${f.mile.key}"`) && li2.includes("里程碑甲核对"))
+  assert.equal(confirmItemParentDisplay(b2.items[0], b2.items, f.all, r2).fromManualRef, false)
+
+  // 3) 手工参考链接被推断为上级：确认页明确显示实际被推断的上级并给警告，参考区不重复混入上级
+  const r3raw = createReviewItemsFromSuggestion({ goal: "", project: "", milestone: "", focus: "只加参考的行动", next: "下一步" }, { rand: deterministicRand(73) })
+  const r3 = updateReviewItem(r3raw, "action", { extraLinks: [f.goal.key, f.exp.key] })
+  const b3 = buildPlanBatchItems(r3, f.all)
+  assert.equal(b3.ok, true)
+  const pinfo3 = confirmItemParentDisplay(b3.items[0], b3.items, f.all, r3)
+  assert.equal(pinfo3.parentKey, f.goal.key)
+  assert.equal(pinfo3.fromManualRef, true)
+  assert.ok(!pinfo3.refLinks.includes(f.goal.key) && pinfo3.refLinks.includes(f.exp.key))
+  const li3 = actionItemHtml(renderToStaticMarkup(h(PlanReviewPanel, { ...baseProps, reviewItems: r3, batchItems: b3.items, originKey: undefined })))
+  assert.ok(li3.includes(`data-confirm-parent="${f.goal.key}"`) && li3.includes("data-confirm-inferred-parent") && li3.includes("推断为上述上级"))
+
+  // 4) 手工编辑器实时上级预览：无显式上级但勾选里程碑参考时明确警告；显式选择上级后参考不改变上级
+  const idx = buildPlanIndex(f.rows, f.all)
+  const edCommon = {
+    book: f.book, rows: f.rows, all: f.all, idx,
+    save: async () => ({ ok: true }), planBatch: async () => ({ error: "未调用" }), refreshArchive: async () => f.book,
+    onCancel: () => {}, onSaved: () => {},
+  }
+  const edForm1 = newPlanForm("action", { title: "行动参考", step: "下一步", parentKey: "", linkKeys: [f.mile.key] })
+  const edHtml1 = plainHtml(renderToStaticMarkup(h(PlanEditorDialog, { ...edCommon, seed: { id: 91, values: edForm1, previousKey: null } })))
+  assert.ok(edHtml1.includes("data-action-ref-inferred") && edHtml1.includes("会被推断为结构上级"))
+  assert.ok(edHtml1.includes(`${f.mile.key}`) && edHtml1.includes("里程碑甲核对"))
+
+  const edForm2 = newPlanForm("action", { title: "行动参考", step: "下一步", parentKey: f.mile.key, linkKeys: [f.goal.key] })
+  const edHtml2 = plainHtml(renderToStaticMarkup(h(PlanEditorDialog, { ...edCommon, seed: { id: 92, values: edForm2, previousKey: null } })))
+  assert.ok(!edHtml2.includes("data-action-ref-inferred") && edHtml2.includes("其余参考勾选排在首位上级之后"))
+
+  // 5) 跨入口源码契约与 externalLocked 清理
+  const taSrc = readFileSync(join(uiDir, "todayActions.tsx"), "utf8")
+  const mainSrc = readFileSync(join(uiDir, "main.tsx"), "utf8")
+  assert.ok(taSrc.includes("mergeSelectedLinksPreserveOrder(seed.links, form.getAll"), "今日行动弹窗使用保序合并")
+  assert.ok(mainSrc.includes("mergeSelectedLinksPreserveOrder(original.links, form.getAll"), "通用编辑器使用保序合并")
+  assert.ok(!readFileSync(join(uiDir, "planView.tsx"), "utf8").includes("externalLocked"), "externalLocked 空函数已移除")
 })

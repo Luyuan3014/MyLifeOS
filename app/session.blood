@@ -251,8 +251,8 @@ priv fn plan_safe_token(s: str) -> bool {
 
 priv fn plan_links_same(a: Vec<str>, b: Vec<str>) -> bool {
     if a.len() != b.len() { return false }
-    for x in a {
-        if !plan_has_str(b, x) { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
     }
     true
 }

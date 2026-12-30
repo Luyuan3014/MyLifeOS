@@ -323,3 +323,56 @@ test "规划批量保存真实发布中途 I/O 失败：已写项保留、未写
         }
     }
 }
+
+test "规划批量幂等复用严格比较 links 顺序：行动参考顺序变化不得误判为相同（真实写盘）" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-plan-order")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_plan_session_guide(app)?
+        let data = tmp.join("档案")?
+        std.sys.Fs.create_dir(data)?
+        let session = Session.new(app.clone())
+        provide { std.sys.Env.Test, FakeDialog } {
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            let _ = Session.choose(mut session)
+        }
+        let mileSnap = chosen_snapshot(Session.save(mut session, SaveValues {
+            body: mylifeos.core.format_plan_milestone_body(mylifeos.core.PlanMilestoneDraft { title: "里程碑父", status: "进行中", progress: 0u64, condition_text: "条件C", result: "", parent_key: "-" })?,
+            kind: "项目", when: "", state: "", links: [],
+        }, .None))
+        let goalSnap = chosen_snapshot(Session.save(mut session, SaveValues {
+            body: "旧普通目标参考", kind: "目标", when: "", state: "", links: [],
+        }, .None))
+        let mKey = mileSnap.selected ?? ""
+        let gKey = goalSnap.selected ?? ""
+        assert mKey.len() > 0u64 && gKey.len() > 0u64
+
+        let aUid = "abcdefabcdefab01"
+        let aBody = mylifeos.core.format_plan_action_body(mylifeos.core.PlanActionDraft { focus: "有里程碑上级和目标参考", step: "第一步", status: "进行中", review: "" })?
+        let originalItem = PlanSaveItemInput { item_id: "act", uid: aUid.clone(), kind: "项目", when: "", state: "", body: aBody.clone(), links: [mKey.clone(), gKey.clone()] }
+        let first = ok_plan_batch(Session.save_plan(mut session, "ord-1", one_item(originalItem), true))
+        assert first.items[0].ok && !first.items[0].reused && first.items[0].key == "${aUid}.1"
+        let filePath = mylifeos.core.join_path(data, "${aUid}.1.md")
+        let rawBefore = std.sys.Fs.read_text(filePath)?
+
+        let swapped = PlanSaveItemInput { item_id: "act", uid: aUid.clone(), kind: "项目", when: "", state: "", body: aBody.clone(), links: [gKey.clone(), mKey.clone()] }
+        let reorderRetry = ok_plan_batch(Session.save_plan(mut session, "ord-1", one_item(swapped), true))
+        assert !reorderRetry.items[0].ok && !reorderRetry.items[0].reused
+        assert reorderRetry.items[0].error.contains("内容不一致")
+        assert std.sys.Fs.read_text(filePath)? == rawBefore
+        assert !std.sys.Fs.exists(mylifeos.core.join_path(data, "${aUid}.2.md"))?
+
+        let sameRetry = ok_plan_batch(Session.save_plan(mut session, "ord-1", one_item(originalItem), true))
+        assert sameRetry.items[0].ok && sameRetry.items[0].reused && sameRetry.items[0].key == "${aUid}.1"
+
+        let reopened = mylifeos.core.Archive.open(data.clone(), app.clone(), false)?
+        let idx = mylifeos.core.find_record_index(reopened.records, "${aUid}.1") ?? u64.MAX
+        assert idx != u64.MAX
+        assert reopened.records[idx].links.len() == 2u64
+        assert reopened.records[idx].links[0] == mKey
+        assert reopened.records[idx].links[1] == gKey
+    }
+}

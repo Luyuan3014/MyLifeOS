@@ -57,7 +57,7 @@ const {
   formatPlanGoalBody, parsePlanGoalBody, formatPlanProjectBody, parsePlanProjectBody,
   formatPlanMilestoneBody, parsePlanMilestoneBody, formatPlanActionBody, parsePlanActionBody,
   planDisplayTitle, planSearchBody, planParentOfBody, isPlanUid, isPlanExactKey, hasPlanHeader, isPlanGoalMarker, validatePlanWhenStrict,
-  buildPlanIndex, classifyPlanRecord, isProjectContainerRecord, isMilestoneRecordLike,
+  buildPlanIndex, classifyPlanRecord, isProjectContainerRecord, isMilestoneRecordLike, actionParentKeyOf, mergeSelectedLinksPreserveOrder, effectiveParentKeyForBatchItem,
   parentLinkOf, ancestorsOf, descendantsOf, progressSummaryOf, relatedLinksOf,
   newPlanForm, formFromRecord, validatePlanForm, buildPlanSaveValues, transitionPlanForm,
   parentCandidatesFor, planMatchesFilter, planTreeRoots, depthInTree,
@@ -745,4 +745,37 @@ test("部分失败后修改失败项再重试：排除已存项并用真实已�
   assert.ok(retry.items[0].body.includes("改过的达成条件"))
   assert.equal(retry.items[1].links[0], retry.items[0].uid + ".1")
   assert.equal(buildRetryReviewBatchItems(review.map(r => ({ ...r, mode: "skip" })), completed, allAfter).ok, false)
+})
+test("行动链接顺序保留与顺序敏感幂等核对：跨入口不漂移上级（纯模型）", () => {
+  const f = makeArchiveFixture()
+  // 模拟 DOM 把目标排在里程碑前：原顺序 [里程碑, 目标]，合并后仍保持原顺序并追加新选项
+  const merged = mergeSelectedLinksPreserveOrder([f.mile.key, f.goal.key], [f.goal.key, f.mile.key, f.exp.key])
+  assert.deepEqual(merged, [f.mile.key, f.goal.key, f.exp.key])
+  assert.equal(actionParentKeyOf({ links: merged }, f.all), f.mile.key, "保留原顺序后重开上级仍是里程碑而非目标")
+  assert.deepEqual(mergeSelectedLinksPreserveOrder([f.mile.key, f.goal.key], [f.goal.key]), [f.goal.key])
+  assert.deepEqual(mergeSelectedLinksPreserveOrder([f.exp.key, f.mile.key], [f.mile.key, f.exp.key, f.mile.key]), [f.exp.key, f.mile.key])
+
+  const aUid = "abcdefabcdefab01"
+  const aItem = {
+    item_id: "act", uid: aUid, kind: "项目", when: "2027-03-01", state: "",
+    body: formatPlanActionBody({ focus: "上级顺序测试", next: "一步", status: "进行中", review: "" }),
+    links: [f.mile.key, f.goal.key],
+  }
+  const unknownProg = [{ itemId: "act", uid: aUid, phase: "unknown", key: "", reused: false, error: "模拟超时" }]
+  const diskReordered = [rec({ uid: aUid, version: 1, kind: "项目", when: aItem.when, body: aItem.body, links: [f.goal.key, f.mile.key] })]
+  const recBad = reconcileBatchWithSnapshot(unknownProg, [aItem], diskReordered)
+  assert.equal(recBad[0].phase, "failed", "磁盘同 uid 版本链接顺序不同不算相同，不能把错误顺序误核为成功")
+  assert.equal(recBad[0].key, "")
+  assert.ok(recBad[0].error.includes("不同内容"))
+
+  const diskSame = [rec({ uid: aUid, version: 1, kind: "项目", when: aItem.when, body: aItem.body, links: [f.mile.key, f.goal.key] })]
+  const recOk = reconcileBatchWithSnapshot(unknownProg, [aItem], diskSame)
+  assert.equal(recOk[0].phase, "saved")
+  assert.equal(recOk[0].key, `${aUid}.1`)
+
+  // 批内新建父项解析（尚不在 all 中）与顺序规则
+  const bMile = { item_id: "m", uid: "1111222233334444", kind: "项目", when: "", state: "", body: formatPlanMilestoneBody({ title: "批内M", status: "进行中", progress: 0, condition: "条件", result: "", parentKey: "-" }), links: [] }
+  const bAct = { ...aItem, uid: "5555666677778888", links: [`${bMile.uid}.1`, f.goal.key] }
+  assert.equal(effectiveParentKeyForBatchItem(bAct, [bMile, bAct], f.all), `${bMile.uid}.1`)
+  assert.equal(effectiveParentKeyForBatchItem({ ...bAct, links: [f.goal.key, `${bMile.uid}.1`] }, [bMile, bAct], f.all), f.goal.key)
 })

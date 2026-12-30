@@ -1,6 +1,6 @@
 // Pure offline plan domain model: classification, hierarchy, exact-version links,
 // validation and lifecycle transitions. Writes only via SaveValues built here.
-import type { SaveValues, SnapshotRecord } from "./bridge"
+import type { PlanSaveItemInput, SaveValues, SnapshotRecord } from "./bridge"
 import { isAchievementRecord, parseActionBody } from "./todayModel.ts"
 import {
   MILESTONE_HEADER, PLAN_ACTION_HEADER, PLAN_PROJECT_HEADER, PLAN_STATUSES,
@@ -520,6 +520,49 @@ export function validatePlanForm(v: PlanFormValues, all: Record<string, Snapshot
   }
 }
 
+/** 表单勾选合并：保留原有已选链接的相对顺序，新勾选的链接追加在后；防止 DOM 排序悄悄改变行动上级。 */
+export function mergeSelectedLinksPreserveOrder(originalLinks: readonly string[] | undefined, checkedValues: Iterable<string>): string[] {
+  const checkedSet = new Set<string>(checkedValues)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const k of originalLinks || []) {
+    if (!checkedSet.has(k) || seen.has(k)) continue
+    seen.add(k)
+    out.push(k)
+  }
+  for (const k of checkedSet) {
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push(k)
+  }
+  return out
+}
+
+function syntheticRecordForBatchItem(item: PlanSaveItemInput): SnapshotRecord {
+  return {
+    uid: item.uid, version: 1, key: `${item.uid}.1`, kind: item.kind,
+    created: "2099-01-01T00:00:00+00:00", when: item.when || "", state: item.state || "",
+    links: item.links || [], body: item.body || "", review: false,
+  }
+}
+
+/** 预览视图（档案已有精确版本 + 本批待建 <uid>.1 记录）的查询表，供按重开同语义推导批内链接目标。 */
+export function batchPreviewAllMap(batchItems: PlanSaveItemInput[], all: Record<string, SnapshotRecord>): Record<string, SnapshotRecord> {
+  const map: Record<string, SnapshotRecord> = { ...(all || {}) }
+  for (const item of batchItems || []) map[`${item.uid}.1`] = syntheticRecordForBatchItem(item)
+  return map
+}
+
+/** 按档案重开后的同一 structuralParentKeyOf 规则计算批次项的实际结构上级键（行动取首位父类型链接等规则）。 */
+export function effectiveParentKeyForBatchItem(
+  item: PlanSaveItemInput,
+  batchItems: PlanSaveItemInput[],
+  all: Record<string, SnapshotRecord>,
+): string {
+  if (item.kind === "目标") return ""
+  const viewAll = batchPreviewAllMap(batchItems, all)
+  return structuralParentKeyOf(syntheticRecordForBatchItem(item), viewAll)
+}
 export function buildPlanSaveValues(
   v: PlanFormValues,
   all: Record<string, SnapshotRecord>,

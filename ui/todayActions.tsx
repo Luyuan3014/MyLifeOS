@@ -5,6 +5,7 @@ import { Bell, Check, CheckCircle2, Circle, Crosshair, Link2, Play, SquarePen, T
 import { Dot, Section, SectionHead, tint } from "./pulse/marks"
 import type { AchievementView, SaveValues, SnapshotRecord } from "./bridge"
 import { Expander } from "./todayCharts"
+import { mergeSelectedLinksPreserveOrder } from "./planModel"
 import {
   ACTION_STATUSES, RECENT_PROGRESS_DAYS, STALE_ACTION_DAYS, STALE_GOAL_DAYS, buildRecentProgress, buildStaleReminders,
   formatActionBody, kindColor, latestKeyMap, localDayDiff, recordTitle, validateActionValues,
@@ -110,7 +111,7 @@ export function ActionDialog({ seed, rows, all, achievements, save, onCancel, on
     const invalid = validateActionValues(values)
     if (invalid) { setError(invalid); return }
     const form = new FormData(e.currentTarget)
-    const links = form.getAll("refs").map(String)
+    const links = mergeSelectedLinksPreserveOrder(seed.links, form.getAll("refs").map(String))
     pending.current = true
     setBusy(true)
     setError("")
