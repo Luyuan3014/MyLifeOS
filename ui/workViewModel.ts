@@ -1,4 +1,6 @@
-import type { AchievementView, Snapshot, SnapshotRecord } from "./bridge"
+import type { AchievementView, BridgeError, ExportOutcome, ResumeDraftInput, ResumePreview, SaveValues, Snapshot, SnapshotRecord } from "./bridge"
+import { structuredJobTitle } from "./jobMatchModel"
+import { structuredResumeTitle } from "./resumeModel"
 import { actionTitle } from "./todayModel"
 
 // Pure derivations for WorkViews. Uses only structured fields (kind, state, version,
@@ -13,6 +15,10 @@ export type WorkViewProps = {
   book: Snapshot
   select: (key: string) => void
   edit: (seed: EditSeed) => void
+  save?: (values: SaveValues, previous: string | null) => Promise<{ ok: true; key: string | null } | { ok: false; error: string }>
+  startAchievement?: (key: string | null) => void
+  resumePreview?: (draft: ResumeDraftInput) => Promise<ResumePreview | BridgeError>
+  resumeExport?: (draft: ResumeDraftInput, expectedText: string, confirmed: boolean) => Promise<ExportOutcome | BridgeError>
 }
 
 export const KIND_ORDER = ["经历", "人物", "项目", "求职", "判断", "目标", "决策"] as const
@@ -132,6 +138,8 @@ export function titleOf(r: SnapshotRecord | undefined, fallback = "（记录缺�
   if (!r) return fallback
   const actionTitleText = actionTitle(r)
   if (actionTitleText) return actionTitleText
+  const structuredTitle = structuredJobTitle(r) || structuredResumeTitle(r)
+  if (structuredTitle) return structuredTitle
   const lines = (r.body || "").split("\n").map(s => s.trim()).filter(Boolean)
   if (!lines.length) return fallback
   if (lines[0] === ACH_HEADER) {

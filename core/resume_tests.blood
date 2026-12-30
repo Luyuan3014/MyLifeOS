@@ -1,0 +1,248 @@
+namespace mylifeos.core
+
+priv fn r_rec(uid: str, version: u64, kind: str, state: str, links: Vec<str>, body: str) -> Record {
+    Record {
+        uid: uid.clone(),
+        version,
+        kind: kind.clone(),
+        created: "2025-01-01T00:00:00+00:00",
+        when: "",
+        state: state.clone(),
+        links: links.clone(),
+        body: body.clone(),
+    }
+}
+
+priv fn find_rp(items: Vec<ResumeItemPreview>, idx: u64) -> ResumeItemPreview {
+    for it in items {
+        if it.index == idx { return it.clone() }
+    }
+    ResumeItemPreview { index: u64.MAX }
+}
+
+priv fn has_unverified(it: ResumeItemPreview, num: str) -> bool {
+    for u in it.unverified_numbers {
+        if u == num { return true }
+    }
+    false
+}
+
+test "简历草稿正文格式严格往返与写入校验" {
+    let k1 = "1111111111111111.1"
+    let k2 = "2222222222222222.1"
+    let jd_key = "3333333333333333.1"
+    let d = ResumeDraftInput {
+        title: "  个人简历 · 流程改进专员  ",
+        target_title: "流程改进专员",
+        source_key: jd_key.clone(),
+        items: [
+            ResumeDraftItem { requirement: "流程梳理", text: "第一行\n第二行合并", note: "私人备注：面试再谈", confirmed: true, links: [k2.clone(), k1.clone(), k2.clone()] },
+            ResumeDraftItem { requirement: "数据分析", text: "", note: "", confirmed: false, links: [] },
+        ],
+    }
+    let body = format_resume_body(d)?
+    assert body.starts_with("${RESUME_HEADER}\n- 简历标题：个人简历 · 流程改进专员\n- 目标岗位：流程改进专员\n- 来源岗位：${jd_key}\n")
+    assert body.contains("- 条目：第一行 第二行合并\n- 备注：私人备注：面试再谈\n- 核对：已核对\n- 依据：${k2} ${k1}")
+    assert body.ends_with("- 核对：未核对\n- 依据：-")
+
+    let p = parse_resume_body(body)
+    if p is .Some(pd) {
+        let re_fmt = format_resume_body(pd)?
+        assert re_fmt == body
+        assert resume_links(pd) == [k2.clone(), k1.clone()]
+    } else { assert false }
+
+    let crlf = "${body}\n\n".replace("\n", "\r\n")
+    assert parse_resume_body(crlf) is .Some(_)
+
+    for bad in [
+        "普通简历正文",
+        "${RESUME_HEADER}\n- 简历标题：x",
+        "${RESUME_HEADER}\n- 简历标题：x\n- 目标岗位：y\n- 来源岗位：\n- 要求：r\n- 条目：t\n- 备注：n\n- 核对：也许\n- 依据：-",
+        "${RESUME_HEADER}\n- 简历标题：x\n- 目标岗位：y\n- 来源岗位：\n- 要求：r\n- 条目：t\n- 备注：n\n- 核对：未核对",
+        "${RESUME_HEADER}\n- 简历标题：x\n- 目标岗位：y\n- 来源岗位：bad\n- 要求：r\n- 条目：t\n- 备注：n\n- 核对：未核对\n- 依据：-",
+        "${RESUME_HEADER}\n- 简历标题：x\n- 目标岗位：y\n- 来源岗位：\n- 要求：r\n- 条目：t\n- 备注：n\n- 核对：未核对\n- 依据：zz",
+    ] {
+        assert parse_resume_body(bad) is .None
+    }
+
+    let f1 = try format_resume_body(ResumeDraftInput { title: "", items: [ResumeDraftItem {}] })
+    assert f1.is_err()
+    let f2 = try format_resume_body(ResumeDraftInput { title: "x", items: [] })
+    assert f2.is_err()
+
+    let exp = r_rec("1111111111111111", 1u64, "经历", "", [], "两组采用")
+    let person = r_rec("9999999999999991", 1u64, "人物", "", [], "林晓华")
+    let job = r_rec("3333333333333333", 1u64, "求职", "", [], "求职进展")
+    let records: Vec<Record> = [exp.clone(), person.clone(), job.clone()]
+    let ok_body = format_resume_body(ResumeDraftInput {
+        title: "简历", source_key: jd_key.clone(),
+        items: [ResumeDraftItem { text: "两组采用", links: [k1.clone()], confirmed: true }],
+    })?
+    validate_resume_body(ok_body, [k1.clone()], records)?
+
+    let r1 = try validate_resume_body(ok_body, [], records)
+    assert r1.is_err()
+    let p_body = format_resume_body(ResumeDraftInput {
+        title: "简历", items: [ResumeDraftItem { text: "x", links: [person.key()] }],
+    })?
+    let rp1 = try validate_resume_body(p_body, [person.key()], records)
+    assert rp1.is_err()
+    let bad_src = format_resume_body(ResumeDraftInput {
+        title: "简历", source_key: exp.key(),
+        items: [ResumeDraftItem { text: "x", links: [k1.clone()] }],
+    })?
+    let rb = try validate_resume_body(bad_src, [k1.clone()], records)
+    assert rb.is_err()
+}
+test "简历条目复核复用 Blood 数字与证据校验且编辑后仍核实" {
+    let expA = r_rec("aaaaaaaaaaaaaaa1", 1u64, "经历", "", [], "我编写交付检查清单，后来两组采用了。")
+    let expRate = r_rec("aaaaaaaaaaaaaaa2", 1u64, "经历", "", [], "我改进报表查询，原文记录效率提升 20%。")
+    let expHours = r_rec("aaaaaaaaaaaaaaa3", 1u64, "经历", "", [], "我重构导入脚本，每次处理节省 3 小时。")
+    let expOld1 = r_rec("aaaaaaaaaaaaaaa4", 1u64, "经历", "", [], "我整理流程规范，两组试用过清单。")
+    let expOld2 = r_rec("aaaaaaaaaaaaaaa4", 2u64, "经历", "", [], "我整理流程规范，只有一组试用过清单。")
+    let abody = format_achievement_body(AchievementDraft { action: "编写交付检查清单", result: "两组采用" })?
+    let achReady = r_rec("bbbbbbbbbbbbbbb1", 1u64, "项目", "", [expA.key()], abody)
+    let abodyRev = format_achievement_body(AchievementDraft { action: "整理流程规范", result: "两组试用过" })?
+    let achReview = r_rec("bbbbbbbbbbbbbbb2", 1u64, "项目", "", [expOld1.key()], abodyRev)
+    let jWith = r_rec("ccccccccccccccc1", 1u64, "判断", "已撤回", [expA.key()], "我擅长流程")
+
+    assert analyze_achievement([expA.clone(), achReady.clone()], achReady).ready
+    assert !analyze_achievement([expOld1.clone(), expOld2.clone(), achReview.clone()], achReview).ready
+
+    let records: Vec<Record> = [expA.clone(), expRate.clone(), expHours.clone(), expOld1.clone(), expOld2.clone(), achReady.clone(), achReview.clone(), jWith.clone()]
+    let draft = ResumeDraftInput {
+        title: "个人简历",
+        items: [
+            ResumeDraftItem { text: "编写交付检查清单，推动两组采用", confirmed: true, links: [achReady.key()] },
+            ResumeDraftItem { text: "编写清单，两组采用，节省工时 30%", confirmed: true, links: [expA.key()] },
+            ResumeDraftItem { text: "改进报表查询，实现效率提升 20%", confirmed: true, links: [expRate.key()] },
+            ResumeDraftItem { text: "改进报表查询，实现效率提升 21%", confirmed: true, links: [expRate.key()] },
+            ResumeDraftItem { text: "重构导入脚本，每次处理节省 3 小时", confirmed: true, links: [expHours.key()] },
+            ResumeDraftItem { text: "重构导入脚本，每次处理节省 5 小时", confirmed: true, links: [expHours.key()] },
+            ResumeDraftItem { text: "编写交付检查清单，两组采用", confirmed: false, links: [expA.key()] },
+            ResumeDraftItem { text: "两组试用过清单", confirmed: true, links: [expOld1.key()] },
+            ResumeDraftItem { text: "两组试用过清单", confirmed: true, links: [achReview.key()] },
+            ResumeDraftItem { text: "有来源结论", confirmed: true, links: ["9999999999999999.1"] },
+            ResumeDraftItem { text: "我擅长流程", confirmed: true, links: [jWith.key()] },
+            ResumeDraftItem { text: "编写清单，三组采用", confirmed: true, links: [expA.key()] },
+        ],
+    }
+    let pv = preview_resume(records, draft, [])
+    assert pv.items.len() == 12u64
+    assert find_rp(pv.items, 0u64).exportable
+    assert !find_rp(pv.items, 1u64).exportable && has_unverified(find_rp(pv.items, 1u64), "30%")
+    assert find_rp(pv.items, 2u64).exportable
+    assert !find_rp(pv.items, 3u64).exportable && has_unverified(find_rp(pv.items, 3u64), "21%")
+    assert find_rp(pv.items, 4u64).exportable
+    assert !find_rp(pv.items, 5u64).exportable && has_unverified(find_rp(pv.items, 5u64), "5")
+    assert !find_rp(pv.items, 6u64).exportable
+    assert !find_rp(pv.items, 7u64).exportable && find_rp(pv.items, 7u64).evidence[0].stale
+    assert !find_rp(pv.items, 8u64).exportable
+    assert !find_rp(pv.items, 9u64).exportable
+    assert !find_rp(pv.items, 10u64).exportable
+    assert !find_rp(pv.items, 11u64).exportable && has_unverified(find_rp(pv.items, 11u64), "三组")
+
+    assert pv.exportable_count == 3u64 && pv.excluded_count == 9u64 && pv.ready
+    assert pv.export_text.contains("编写交付检查清单，推动两组采用")
+    assert pv.export_text.contains("实现效率提升 20%")
+    assert !pv.export_text.contains("30%") && !pv.export_text.contains("21%") && !pv.export_text.contains("5 小时")
+    assert !pv.export_text.contains("三组采用") && !pv.export_text.contains("两组试用过清单")
+    assert pv.export_text.ends_with("\n")
+
+    let all_bad = preview_resume(records, ResumeDraftInput {
+        title: "个人简历", items: [ResumeDraftItem { text: "节省 30%", confirmed: true, links: [expA.key()] }],
+    }, [])
+    assert !all_bad.ready && all_bad.export_text.len() == 0u64
+}
+
+test "内外文本分离：默认剥离原文/备注/人物/编号/路径，泄漏进正文则拒入导出" {
+    let person = r_rec("ddddddddddddddd1", 1u64, "人物", "", [], "林晓华（化名）")
+    let expPriv = r_rec("ddddddddddddddd2", 1u64, "经历", "", [person.key()], "我和林晓华一起核对清单，两组采用。SECRET_RAW_TOKEN_9988（私人备注：仅本人可看）")
+    expPriv.when = "约 2015 年秋"
+    let child = r_rec("ddddddddddddddd4", 1u64, "经历", "", [], "小学时在老家河边捉萤火虫。CHILDHOOD_SECRET_5566")
+    child.when = "小学时"
+    let abody = format_achievement_body(AchievementDraft { action: "编写交付清单", result: "两组采用" })?
+    let ach = r_rec("ddddddddddddddd3", 1u64, "项目", "", [expPriv.key()], abody)
+    let records: Vec<Record> = [person.clone(), expPriv.clone(), ach.clone(), child.clone()]
+    let archive_path = "D:\\虚构目录\\私人档案"
+    let extra: Vec<str> = [archive_path.clone()]
+
+    let clean_text = "编写交付清单，推动两组采用"
+    let base_draft = ResumeDraftInput {
+        title: "个人简历（应聘流程专员）",
+        target_title: "流程改进专员",
+        source_key: "eeeeeeeeeeeeeee1.1",
+        items: [ResumeDraftItem {
+            requirement: "流程改进", text: clean_text.clone(),
+            note: "PRIVATE_NOTE_7766：林晓华当时反对，面试别主动提",
+            confirmed: true, links: [ach.key(), expPriv.key()],
+        }],
+    }
+    let clean_pv = preview_resume(records, base_draft, extra)
+    assert clean_pv.ready && clean_pv.items[0].exportable
+    assert clean_pv.export_text.contains(clean_text)
+    for secret in ["SECRET_RAW_TOKEN_9988", "PRIVATE_NOTE_7766", "林晓华", "私人备注", "备注", "【MyLifeOS", archive_path, "eeeeeeeeeeeeeee1", "ddddddddddddddd3", "2015", "小学时", "CHILDHOOD_SECRET_5566"] {
+        assert !clean_pv.export_text.contains(secret)
+    }
+
+    let leaky_texts: [str; 7] = [
+        "和 林晓华 一起推进两组采用",
+        "推动两组采用（原稿见 D:\\私人\\复盘.md）",
+        "推动两组采用（详见 ${expPriv.key()}）",
+        "推动两组采用【私人备注：勿发】",
+        "内部专用版：推动两组采用",
+        "参考 ./附件/秘密.txt 推进两组采用",
+        "依据 ${expPriv.uid} 推进两组采用",
+    ]
+    let items_vec: Vec<ResumeDraftItem> = base_draft.items.clone()
+    for lt in leaky_texts {
+        items_vec.push(ResumeDraftItem { text: lt.clone(), confirmed: true, links: [expPriv.key()] })
+    }
+    let pv2 = preview_resume(records, ResumeDraftInput {
+        title: base_draft.title.clone(), items: items_vec,
+    }, extra)
+    assert pv2.items.len() == 8u64
+    assert pv2.exportable_count == 1u64 && pv2.excluded_count == 7u64 && pv2.ready
+    for i in 1..8u64 {
+        let ip = find_rp(pv2.items, i)
+        assert !ip.exportable
+        assert !pv2.export_text.contains(leaky_texts[i - 1u64])
+        assert !pv2.export_text.contains("林晓华")
+    }
+
+    let bad_title = preview_resume(records, ResumeDraftInput {
+        title: "个人简历 - 林晓华推荐", items: base_draft.items.clone(),
+    }, extra)
+    assert !bad_title.ready && bad_title.export_text.len() == 0u64 && bad_title.header_issues.len() > 0u64
+
+}
+
+test "导出目标路径安全边界：扩展名、记录名冲突与软件目录隔离" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-export-path")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        let out = tmp.join("导出目录")?
+        std.sys.Fs.create_dir(out)?
+
+        let ok_p = validate_export_target(join_path(out, "我的简历.txt"), app)?
+        assert ok_p.ends_with("我的简历.txt")
+        let bad_targets: Vec<str> = [
+            join_path(app, "x.md"),
+            join_path(out, "简历.exe"),
+            join_path(out, GUIDE),
+            join_path(out, "0123456789abcdef.1.md"),
+            join_path(out, "CON.txt"),
+            join_path(join_path(out, "不存在子目录"), "简历.md"),
+            join_path(out, "末尾."),
+        ]
+        for bp in bad_targets {
+            let r = try validate_export_target(bp, app)
+            assert r.is_err()
+        }
+        let rel_r = try validate_export_target("相对路径.md", app)
+        assert rel_r.is_err()
+    }
+}

@@ -1,0 +1,305 @@
+namespace mylifeos.app
+
+pub layer FakeExportDialog: ExportDialog needs { std.sys.Env, std.sys.Fs } {
+    fn choose_save_path(default_name: str) -> Option<str> {
+        match std.sys.Env.var("MYLIFEOS_TEST_SAVE_LOG") {
+            .Some(log_p) => {
+                let _ = try std.sys.Fs.write(log_p, std.bytes.of_str(default_name))
+            },
+            .None => (),
+        }
+        match std.sys.Env.var("MYLIFEOS_TEST_SAVE_EXPORT") {
+            .Some(v) => if v == "__CANCEL__" || v.len() == 0u64 { .None } else { .Some(v) },
+            .None => .None,
+        }
+    }
+}
+
+priv fn write_exp_guide(app: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(
+        mylifeos.core.join_path(app, mylifeos.core.GUIDE),
+        std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n测试说明\n"),
+    )?
+}
+
+priv fn saved_key(res: SessionResult) -> str {
+    match res {
+        .Ok { snapshot } => snapshot.selected.clone() ?? "",
+        _ => "",
+    }
+}
+
+priv fn snap_body(snap: Snapshot, key: str) -> str {
+    for r in snap.records {
+        if r.key == key { return r.body.clone() }
+    }
+    ""
+}
+
+test "简历会话保存重开、预览与导出真实落盘及失败零损坏" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-resume-session")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_exp_guide(app)?
+        let data = tmp.join("虚构档案")?
+        std.sys.Fs.create_dir(data)?
+        let saveLog = tmp.join("save-log.txt")?
+        let out = tmp.join("导出")?
+        std.sys.Fs.create_dir(out)?
+
+        provide { std.sys.Env.Test, FakeDialog, FakeExportDialog } {
+            let session = Session.new(app.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            let chosen = Session.choose(mut session)
+            match chosen { .Ok { .. } => (), _ => assert false }
+
+            let person_key = saved_key(Session.save(mut session, SaveValues { body: "林晓华", kind: "人物" }, .None))
+            let exp_key = saved_key(Session.save(mut session, SaveValues {
+                body: "我和林晓华梳理交付流程写了检查清单，后来两组采用了。SECRET_RAW_私人片段", kind: "经历", links: [person_key.clone()],
+            }, .None))
+            let abody = mylifeos.core.format_achievement_body(mylifeos.core.AchievementDraft { action: "编写检查清单", result: "两组采用" })?
+            let ach_key = saved_key(Session.save(mut session, SaveValues { body: abody, kind: "项目", links: [exp_key.clone()] }, .None))
+            assert exp_key.len() > 0u64 && ach_key.len() > 0u64
+
+            let jd_body = mylifeos.core.format_job_jd_body(mylifeos.core.JobJdDraft {
+                title: "流程改进专员", requirements: ["推动检查清单落地"], checks: [],
+            })?
+            let jd_key = saved_key(Session.save(mut session, SaveValues { body: jd_body, kind: "求职" }, .None))
+            assert jd_key.len() > 0u64
+
+            let draft_in = mylifeos.core.ResumeDraftInput {
+                title: "个人简历（流程改进专员）",
+                target_title: "林晓华内部机密目标岗",
+                source_key: jd_key.clone(),
+                items: [
+                    mylifeos.core.ResumeDraftItem {
+                        requirement: "清单落地", text: "编写检查清单，两组采用",
+                        note: "SECRET_NOTE_会话私人备注", confirmed: true, links: [ach_key.clone(), exp_key.clone()],
+                    },
+                    mylifeos.core.ResumeDraftItem {
+                        requirement: "无依据项", text: "无依据 99% 提效", note: "NO_EXPORT_BAD_NOTE", confirmed: true, links: [exp_key.clone()],
+                    },
+                ],
+            }
+            let draft_body = mylifeos.core.format_resume_body(draft_in)?
+            let links1: Vec<str> = [ach_key.clone(), exp_key.clone()]
+            let draft_key = saved_key(Session.save(mut session, SaveValues { body: draft_body.clone(), kind: "求职", links: links1.clone() }, .None))
+            assert draft_key.len() > 0u64
+
+            let before_files = std.sys.Fs.list(data)?.len()
+            let before_snap = Session.snapshot(session, .None)
+            let bad_save = Session.save(mut session, SaveValues {
+                body: "${mylifeos.core.RESUME_HEADER}\n- 简历标题：坏格式", kind: "求职", links: [],
+            }, .None)
+            match bad_save {
+                .Error { message } => assert message.contains("简历草稿格式无效"),
+                _ => assert false,
+            }
+            assert std.sys.Fs.list(data)?.len() == before_files
+            let after_snap = Session.snapshot(session, .None) ?? Snapshot { folder: "", kinds: [], states: [], records: [], latest: [], selected: .None }
+            let b0 = before_snap ?? after_snap
+            assert after_snap.records.len() == b0.records.len() && after_snap.achievements.len() == b0.achievements.len()
+            for br in b0.records {
+                assert snap_body(after_snap, br.key) == br.body
+            }
+
+            let draft_key2 = saved_key(Session.save(mut session, SaveValues {
+                body: draft_body.clone(), kind: "求职", links: links1.clone(),
+            }, .Some(draft_key.clone())))
+            assert draft_key2.len() > 0u64 && draft_key2 != draft_key
+
+            let reopened_book = mylifeos.core.Archive.open(data, app, false)?
+            let session2 = Session { app_root: app.clone(), book: .Some(reopened_book) }
+            let snap_r = Session.snapshot(session2, .None) ?? Snapshot { folder: "", kinds: [], states: [], records: [], latest: [], selected: .None }
+            assert snap_r.latest.contains(draft_key2) && !snap_r.latest.contains(draft_key)
+            assert snap_body(snap_r, draft_key) == draft_body && snap_body(snap_r, draft_key2) == draft_body
+
+            let reopened_rec = mylifeos.core.Record { uid: "", version: 0u64, kind: "", created: "", when: "", state: "", links: [], body: snap_body(snap_r, draft_key2) }
+            let parsed_back = mylifeos.core.parse_resume_body(snap_body(snap_r, draft_key2))
+            if parsed_back is .Some(pb) {
+                assert mylifeos.core.format_resume_body(pb)? == draft_body
+            } else { assert false }
+
+            // 预览内容与导出目标安全校验、单独隐私确认
+            let prev_opt = Session.resume_preview(session2, draft_in)
+            let p = match prev_opt { .Some(pv) => pv, .None => { assert false; mylifeos.core.ResumePreview {} } }
+            assert p.ready && p.exportable_count == 1u64 && p.excluded_count == 1u64
+            assert p.export_text.contains("编写检查清单，两组采用")
+            assert !p.export_text.contains("99%") && !p.export_text.contains("林晓华内部机密目标岗") && !p.export_text.contains("SECRET_NOTE_会话") && !p.export_text.contains("NO_EXPORT_BAD_NOTE") && !p.export_text.contains("SECRET_RAW_私人片段") && !p.export_text.contains("林晓华")
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_LOG", saveLog.clone())
+            let target1 = mylifeos.core.join_path(out, "简历成品.md")
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", target1.clone())
+            let no_confirm = Session.export_resume(session2, draft_in, p.export_text, false)
+            assert no_confirm is .Err(_)
+            assert !std.sys.Fs.exists(target1)?
+
+            let stale_prev = Session.export_resume(session2, draft_in, "${p.export_text}篡改", true)
+            assert stale_prev is .Err(_)
+            assert !std.sys.Fs.exists(target1)?
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", "__CANCEL__")
+            let cancelled = Session.export_resume(session2, draft_in, p.export_text, true)
+            match cancelled {
+                .Ok(o) => assert o.cancelled && !o.exported,
+                .Err(_) => assert false,
+            }
+            assert std.sys.Fs.list(out)?.len() == 0u64
+            let cancel_default_name = std.sys.Fs.read_text(saveLog)?
+            assert cancel_default_name == "简历.md"
+            assert !cancel_default_name.contains("林晓华") && !cancel_default_name.contains("机密")
+
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", target1.clone())
+            let ok_exp = Session.export_resume(session2, draft_in, p.export_text, true)
+            match ok_exp {
+                .Ok(o) => {
+                    assert o.exported && !o.cancelled && o.bytes == p.export_text.len()
+                    let raw = std.sys.Fs.read(o.path)?
+                    assert raw.len() == p.export_text.len()
+                    assert !(raw[0] == 239u8 && raw[1] == 187u8 && raw[2] == 191u8)
+                    assert (std.text.from_utf8_slice(raw)?) == p.export_text
+                },
+                .Err(_) => assert false,
+            }
+            assert std.sys.Fs.list(out)?.len() == 1u64
+            let export_default_name = std.sys.Fs.read_text(saveLog)?
+            assert export_default_name == "简历.md" && !export_default_name.contains("林晓华")
+
+            // 静默覆盖拒绝：已有文件内容与目录结构完全不变
+            let conflict = Session.export_resume(session2, draft_in, p.export_text, true)
+            assert conflict is .Err(_)
+            assert (std.sys.Fs.read_text(target1)?) == p.export_text
+            assert std.sys.Fs.list(out)?.len() == 1u64
+
+            let existing_path = mylifeos.core.join_path(out, "已有文件.txt")
+            std.sys.Fs.write(existing_path, std.bytes.of_str("KEEP_ME_ORIGINAL_9876"))?
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", existing_path.clone())
+            let overwrite_existing = Session.export_resume(session2, draft_in, p.export_text, true)
+            assert overwrite_existing is .Err(_)
+            assert (std.sys.Fs.read_text(existing_path)?) == "KEEP_ME_ORIGINAL_9876"
+
+            for bad_target in [
+                mylifeos.core.join_path(app, "软件目录简历.md"),
+                mylifeos.core.join_path(out, mylifeos.core.GUIDE),
+                mylifeos.core.join_path(out, "aaaaaaaaaaaaaaa1.1.md"),
+                mylifeos.core.join_path(out, "简历.exe"),
+            ] {
+                std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", bad_target)
+                let r = Session.export_resume(session2, draft_in, p.export_text, true)
+                assert r is .Err(_)
+                assert !std.sys.Fs.exists(bad_target)?
+            }
+            assert std.sys.Fs.list(out)?.len() == 2u64
+            assert snap_body(Session.snapshot(session2, .None) ?? snap_r, draft_key2) == draft_body
+        }
+    }
+}
+
+test "两组采用改为一组试用：简历旧链接待复核、手工修订后导出与实际证据一致" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-resume-evol")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        write_exp_guide(app)?
+        let data = tmp.join("档案")?
+        std.sys.Fs.create_dir(data)?
+        let out = tmp.join("导出")?
+        std.sys.Fs.create_dir(out)?
+
+        provide { std.sys.Env.Test, FakeDialog, FakeExportDialog } {
+            let session = Session.new(app.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            let chosen = Session.choose(mut session)
+            match chosen { .Ok { .. } => (), _ => assert false }
+
+            let exp_key = saved_key(Session.save(mut session, SaveValues {
+                body: "我整理了交付检查清单，后来两组采用了我的清单。", kind: "经历",
+            }, .None))
+            assert exp_key.len() > 0u64
+            let draft_v1 = mylifeos.core.ResumeDraftInput {
+                title: "个人简历", target_title: "流程专员",
+                items: [mylifeos.core.ResumeDraftItem { text: "编写检查清单，两组采用", confirmed: true, links: [exp_key.clone()] }],
+            }
+            let pv1 = match Session.resume_preview(session, draft_v1) {
+                .Some(p) => p, .None => { assert false; mylifeos.core.ResumePreview {} },
+            }
+            assert pv1.ready && pv1.items[0].exportable
+
+            let exp_key2 = saved_key(Session.save(mut session, SaveValues {
+                body: "我整理了交付检查清单，后来只有一组试用过。", kind: "经历",
+            }, .Some(exp_key.clone())))
+            assert exp_key2 != exp_key
+
+            // 草稿仍指向旧版 exp_key：旧链接保留、状态待复核/旧版、不可导出
+            assert draft_v1.items[0].links[0] == exp_key
+            let pv_after = match Session.resume_preview(session, draft_v1) {
+                .Some(p) => p, .None => { assert false; mylifeos.core.ResumePreview {} },
+            }
+            assert !pv_after.ready && !pv_after.items[0].exportable && !pv_after.items[0].evidence[0].usable
+            assert pv_after.items[0].evidence[0].latest_key == exp_key2
+            assert !pv_after.items[0].text.contains("一组试用")
+
+            let target_old = mylifeos.core.join_path(out, "旧结论.md")
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", target_old.clone())
+            let blocked_old = Session.export_resume(session, draft_v1, pv1.export_text, true)
+            assert blocked_old is .Err(_)
+            assert !std.sys.Fs.exists(target_old)?
+
+            // 编辑草稿后仍须重新确认：改引新版且文本改为“一组试用”但未勾已核对 -> 不可导出
+            let draft_edited = mylifeos.core.ResumeDraftInput {
+                title: draft_v1.title.clone(), target_title: draft_v1.target_title.clone(),
+                items: [mylifeos.core.ResumeDraftItem { text: "编写检查清单，一组试用", confirmed: false, links: [exp_key2.clone()] }],
+            }
+            let pv_edit = match Session.resume_preview(session, draft_edited) {
+                .Some(p) => p, .None => { assert false; mylifeos.core.ResumePreview {} },
+            }
+            assert !pv_edit.ready && !pv_edit.items[0].exportable
+
+            // 若确认后仍保留旧“两组”文本 -> 数字与原文不符，依旧拦截
+            let draft_wrong_num = mylifeos.core.ResumeDraftInput {
+                title: draft_v1.title.clone(),
+                items: [mylifeos.core.ResumeDraftItem { text: "编写检查清单，两组采用", confirmed: true, links: [exp_key2.clone()] }],
+            }
+            let pv_wrong = match Session.resume_preview(session, draft_wrong_num) {
+                .Some(p) => p, .None => { assert false; mylifeos.core.ResumePreview {} },
+            }
+            assert !pv_wrong.ready && !pv_wrong.items[0].exportable
+
+            // 手工核对修订为符合新原文且本人确认 -> 可导出，实际文件为新结论
+            let draft_v2 = mylifeos.core.ResumeDraftInput {
+                title: draft_v1.title.clone(), target_title: draft_v1.target_title.clone(),
+                items: [mylifeos.core.ResumeDraftItem { text: "编写检查清单，一组试用", confirmed: true, links: [exp_key2.clone()] }],
+            }
+            let pv2 = match Session.resume_preview(session, draft_v2) {
+                .Some(p) => p, .None => { assert false; mylifeos.core.ResumePreview {} },
+            }
+            assert pv2.ready && pv2.items[0].exportable
+            assert pv2.export_text.contains("一组试用") && !pv2.export_text.contains("两组")
+            assert pv2.export_text != pv1.export_text
+
+            // TOCTOU 防护：即使两份草稿各自 ready，expected_text 与当前输入不一致仍拒绝
+            let target_toctou = mylifeos.core.join_path(out, "预览不一致.md")
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", target_toctou.clone())
+            let mismatched = Session.export_resume(session, draft_v2, pv1.export_text, true)
+            assert mismatched is .Err(_)
+            assert !std.sys.Fs.exists(target_toctou)?
+
+            let target_new = mylifeos.core.join_path(out, "新结论.md")
+            std.sys.Env.Test.set("MYLIFEOS_TEST_SAVE_EXPORT", target_new.clone())
+            let exp_ok = Session.export_resume(session, draft_v2, pv2.export_text, true)
+            match exp_ok {
+                .Ok(o) => {
+                    assert o.exported
+                    assert (std.sys.Fs.read_text(o.path)?) == pv2.export_text
+                    assert (std.sys.Fs.read_text(o.path)?).contains("一组试用")
+                },
+                .Err(_) => assert false,
+            }
+        }
+    }
+}

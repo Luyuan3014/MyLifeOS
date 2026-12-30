@@ -67,6 +67,11 @@ async function main() {
     const extra = await sendObj({id: 'bad-extra', method: 'choose', params: {}, extra: true});
     out.extraRejected = extra.got && extra.msg.ok === false;
 
+    const badPreview = await sendObj({id: 'bad-preview-params', method: 'resume_preview', params: {draft: {title: '个人简历', target_title: '', source_key: '', items: [{requirement: '', text: 'x', note: '', confirmed: 'yes', links: []}]}}});
+    out.previewBadParamsRejected = badPreview.got && badPreview.msg.ok === false;
+    const badExport = await sendObj({id: 'bad-export-params', method: 'export_resume', params: {draft: {title: '个人简历', target_title: '', source_key: '', items: []}, expected_text: 'x', confirmed: 1}});
+    out.exportBadParamsRejected = badExport.got && badExport.msg.ok === false;
+
     const reordered = await sendObj({method: 'choose', params: {}, id: 'reordered-1'});
     out.reorderedOk = reordered.got && reordered.msg.ok === true;
 

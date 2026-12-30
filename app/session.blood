@@ -5,6 +5,10 @@ pub service ArchiveDialog {
     fn confirm_create(path: str) -> bool;
 }
 
+pub service ExportDialog {
+    fn choose_save_path(default_name: str) -> Option<str>;
+}
+
 @derive(std.Json, Eq)
 pub struct SaveValues {
     pub body: str
@@ -190,4 +194,70 @@ pub fn Session.save(
             SessionResult.Error { message: e.message() }
         },
     }
+}
+
+@derive(std.Json, Eq)
+pub struct ExportOutcome {
+    pub exported: bool = false,
+    pub cancelled: bool = false,
+    pub path: str = "",
+    pub bytes: u64 = 0u64,
+    pub message: str = "",
+}
+
+pub fn Session.resume_preview(s: Session, draft: mylifeos.core.ResumeDraftInput) -> Option<mylifeos.core.ResumePreview> {
+    if s.book is .Some(book) {
+        let paths: Vec<str> = [book.root.clone(), s.app_root.clone()]
+        .Some(mylifeos.core.preview_resume(book.records, draft, paths))
+    } else {
+        .None
+    }
+}
+
+pub fn Session.export_resume(
+    s: Session,
+    draft: mylifeos.core.ResumeDraftInput,
+    expected_text: str,
+    confirmed: bool,
+) -> Result<ExportOutcome, str> needs { ExportDialog, mylifeos.core.PublishNoReplace, std.sys.Fs } {
+    if !confirmed {
+        return .Err("未确认隐私核对，已拒绝导出（未写入任何文件）。")
+    }
+    if s.book is .None {
+        return .Err("请先打开档案。")
+    }
+    if s.book is .Some(book) {
+        let paths: Vec<str> = [book.root.clone(), s.app_root.clone()]
+        let preview = mylifeos.core.preview_resume(book.records, draft, paths)
+        if !preview.ready || preview.export_text.len() == 0u64 {
+            let why = if preview.header_issues.len() > 0u64 { preview.header_issues[0].clone() } else { "没有可导出的已核对条目（条目须本人核对、依据当前有效、数字有出处且不含隐私提示）" }
+            return .Err("当前草稿不满足导出条件：${why}")
+        }
+        if preview.export_text != expected_text {
+            return .Err("档案依据或草稿内容与预览不一致，未导出任何文件；请重新生成预览并核对隐私。")
+        }
+        let chosen_opt = ExportDialog.choose_save_path("简历.md")
+        let chosen = match chosen_opt {
+            .None => return .Ok(ExportOutcome { exported: false, cancelled: true, path: "", bytes: 0u64, message: "已取消导出，未写入任何文件。" }),
+            .Some(p) => p,
+        }
+        let target = mylifeos.core.validate_export_target(chosen, s.app_root) catch {
+            e => return .Err(e.message()),
+        }
+        let _ = mylifeos.core.publish(target, preview.export_text) catch {
+            e => {
+                let msg = if e.kind == mylifeos.core.ArchiveErrorKind.Conflict { "目标文件已存在，未覆盖任何文件；请更换文件名后重试。" } else { "导出写入失败，未生成完整目标文件（${e.message()}）" }
+                return .Err(msg)
+            },
+        }
+        let bytes = preview.export_text.len()
+        return .Ok(ExportOutcome {
+            exported: true,
+            cancelled: false,
+            path: target.clone(),
+            bytes,
+            message: "已导出本地 UTF-8 简历文件（未覆盖已有文件）。",
+        })
+    }
+    .Err("档案状态不可用，请重新打开档案。")
 }

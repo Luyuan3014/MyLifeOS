@@ -86,13 +86,70 @@ export type Snapshot = {
   achievements?: AchievementView[]
 }
 
+export type ResumeDraftItemInput = {
+  requirement: string
+  text: string
+  note: string
+  confirmed: boolean
+  links: string[]
+}
+
+export type ResumeDraftInput = {
+  title: string
+  target_title: string
+  source_key: string
+  items: ResumeDraftItemInput[]
+}
+
+export type ResumeEvidenceView = {
+  key: string
+  kind: string
+  status: string
+  latest_key: string
+  usable: boolean
+  stale: boolean
+  note: string
+}
+
+export type ResumeItemPreview = {
+  index: number
+  requirement: string
+  text: string
+  exportable: boolean
+  reasons: string[]
+  unverified_numbers: string[]
+  links: string[]
+  evidence: ResumeEvidenceView[]
+}
+
+export type ResumePreview = {
+  export_text: string
+  exportable_count: number
+  excluded_count: number
+  item_count: number
+  ready: boolean
+  header_issues: string[]
+  items: ResumeItemPreview[]
+}
+
+export type ExportOutcome = {
+  exported: boolean
+  cancelled: boolean
+  path: string
+  bytes: number
+  message: string
+}
+
 export type BridgeError = {error: string}
 export type ChooseResult = Snapshot | null | BridgeError
 export type SaveResult = Snapshot | BridgeError
+export type ResumePreviewResult = ResumePreview | BridgeError
+export type ExportResumeResult = ExportOutcome | BridgeError
+export type BridgeMethod = "choose" | "save" | "resume_preview" | "export_resume"
 
 type Pending = {
-  method: "choose" | "save"
-  resolve: (value: ChooseResult | SaveResult) => void
+  method: BridgeMethod
+  resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: number
 }
@@ -124,6 +181,40 @@ function isSnapshot(value: unknown): value is Snapshot {
     Array.isArray(snapshot.states) && Array.isArray(snapshot.records) &&
     Array.isArray(snapshot.latest) && (snapshot.selected === null || typeof snapshot.selected === "string") &&
     (snapshot.achievements === undefined || Array.isArray(snapshot.achievements))
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(v => typeof v === "string")
+}
+
+function isResumeEvidence(value: unknown): value is ResumeEvidenceView {
+  if (!value || typeof value !== "object") return false
+  const e = value as Record<string, unknown>
+  return typeof e.key === "string" && typeof e.kind === "string" && typeof e.status === "string" &&
+    typeof e.latest_key === "string" && typeof e.usable === "boolean" && typeof e.stale === "boolean" && typeof e.note === "string"
+}
+
+function isResumeItemPreview(value: unknown): value is ResumeItemPreview {
+  if (!value || typeof value !== "object") return false
+  const it = value as Record<string, unknown>
+  return typeof it.index === "number" && typeof it.requirement === "string" && typeof it.text === "string" &&
+    typeof it.exportable === "boolean" && isStringArray(it.reasons) && isStringArray(it.unverified_numbers) &&
+    isStringArray(it.links) && Array.isArray(it.evidence) && it.evidence.every(isResumeEvidence)
+}
+
+function isResumePreview(value: unknown): value is ResumePreview {
+  if (!value || typeof value !== "object") return false
+  const p = value as Record<string, unknown>
+  return typeof p.export_text === "string" && typeof p.exportable_count === "number" &&
+    typeof p.excluded_count === "number" && typeof p.item_count === "number" && typeof p.ready === "boolean" &&
+    isStringArray(p.header_issues) && Array.isArray(p.items) && p.items.every(isResumeItemPreview)
+}
+
+function isExportOutcome(value: unknown): value is ExportOutcome {
+  if (!value || typeof value !== "object") return false
+  const o = value as Record<string, unknown>
+  return typeof o.exported === "boolean" && typeof o.cancelled === "boolean" &&
+    typeof o.path === "string" && typeof o.bytes === "number" && typeof o.message === "string"
 }
 
 function errorText(value: unknown, fallback: string): string {
@@ -177,22 +268,36 @@ if (host?.addEventListener) {
       }
       return
     }
-    const resolve = entry.resolve as (value: SaveResult) => void
-    if (response.ok === true) {
-      if (isSnapshot(response.data)) resolve(response.data)
-      else resolve({error: "无法确认保存结果，请保留正文并检查档案。"})
-    } else if (response.ok === false) {
-      resolve({error: errorText(response.error, "操作失败，请重试。")})
-    } else {
-      resolve({error: "无法确认保存结果，请保留正文并检查档案。"})
+    if (entry.method === "save") {
+      const resolve = entry.resolve as (value: SaveResult) => void
+      if (response.ok === true) {
+        if (isSnapshot(response.data)) resolve(response.data)
+        else resolve({error: "无法确认保存结果，请保留正文并检查档案。"})
+      } else if (response.ok === false) {
+        resolve({error: errorText(response.error, "操作失败，请重试。")})
+      } else {
+        resolve({error: "无法确认保存结果，请保留正文并检查档案。"})
+      }
+      return
     }
+    if (entry.method === "resume_preview") {
+      const resolve = entry.resolve as (value: ResumePreviewResult) => void
+      if (response.ok === true && isResumePreview(response.data)) resolve(response.data)
+      else if (response.ok === false) resolve({error: errorText(response.error, "预览失败，请重试。")})
+      else resolve({error: "未能确认预览结果，请重试。"})
+      return
+    }
+    const resolveExport = entry.resolve as (value: ExportResumeResult) => void
+    if (response.ok === true && isExportOutcome(response.data)) resolveExport(response.data)
+    else if (response.ok === false) resolveExport({error: errorText(response.error, "导出失败，未写入文件。")})
+    else resolveExport({error: "无法确认导出结果，请检查目标位置是否已生成文件；草稿未受影响。"})
   })
 }
 
 window.addEventListener("pagehide", () => cleanup("窗口已关闭。"))
 window.addEventListener("beforeunload", () => cleanup("窗口已关闭。"))
 
-function request<T extends ChooseResult | SaveResult>(method: "choose" | "save", params: unknown, timeoutMs: number): Promise<T> {
+function request<T>(method: BridgeMethod, params: unknown, timeoutMs: number): Promise<T> {
   if (!available || !host) return Promise.reject(new Error("桌面桥不可用。"))
   const id = `req-${++nextId}`
   return new Promise<T>((resolve, reject) => {
@@ -202,9 +307,11 @@ function request<T extends ChooseResult | SaveResult>(method: "choose" | "save",
         chooseUncertain = true
         timedOutChoose.add(id)
       }
-      reject(new Error("请求超时。"))
+      reject(new Error(method === "export_resume"
+        ? "导出请求超时，请检查目标位置是否已生成文件；草稿未受影响。"
+        : "请求超时。"))
     }, timeoutMs)
-    pending.set(id, {method, resolve: resolve as Pending["resolve"], reject, timer})
+    pending.set(id, {method, resolve: (v: unknown) => resolve(v as T), reject, timer})
     try {
       host.postMessage(JSON.stringify({id, method, params}))
     } catch (error) {
@@ -222,5 +329,13 @@ export const bridge = {
   save: (values: SaveValues, previous: string | null): Promise<SaveResult> => {
     if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
     return request<SaveResult>("save", {values, previous}, 30000)
+  },
+  resumePreview: (draft: ResumeDraftInput): Promise<ResumePreviewResult> => {
+    if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
+    return request<ResumePreviewResult>("resume_preview", {draft}, 30000)
+  },
+  exportResume: (draft: ResumeDraftInput, expectedText: string, confirmed: boolean): Promise<ExportResumeResult> => {
+    if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
+    return request<ExportResumeResult>("export_resume", {draft, expected_text: expectedText, confirmed}, 300000)
   },
 }

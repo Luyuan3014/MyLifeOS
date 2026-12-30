@@ -37,6 +37,23 @@ __declspec(dllexport) int32_t mylifeos_host_confirm_create(const uint8_t *messag
     return 1;
 }
 
+static char g_save_path[2048] = "";
+static char g_last_suggest[512] = "";
+static int g_save_mode = 0;
+
+int64_t mylifeos_host_save_file(const uint8_t *suggest, size_t suggest_len, uint8_t *out, size_t out_len) {
+    if (suggest && suggest_len > 0u && suggest_len < sizeof(g_last_suggest)) {
+        memcpy(g_last_suggest, suggest, suggest_len);
+        g_last_suggest[suggest_len] = 0;
+    } else {
+        g_last_suggest[0] = 0;
+    }
+    if (g_save_mode <= 0) return (int64_t)g_save_mode;
+    size_t n = strlen(g_save_path);
+    if (n == 0u || n > out_len) return -2;
+    memcpy(out, g_save_path, n);
+    return (int64_t)n;
+}
 static int wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
     return n > 0 ? n - 1 : 0;
@@ -200,6 +217,237 @@ static int achievement_bridge_flow(handle_request_fn fn, const wchar_t *dir_ach,
     return c_ok && priv_ok && e1_ok && k1_ok && a1_ok && ka1_ok && a1_draft_ok && e2_ok && k2_ok && stale_ok && reject_ok && re_ok && (files_after == files_before);
 }
 
+static int hex4(const char *s, unsigned *out) {
+    unsigned v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = s[i];
+        unsigned d;
+        if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a' + 10u);
+        else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A' + 10u);
+        else return 0;
+        v = v * 16u + d;
+    }
+    *out = v;
+    return 1;
+}
+
+static int utf8_push_cp(char *out, size_t cap, size_t *w, unsigned cp) {
+    unsigned char b[4];
+    int n = 0;
+    if (cp < 0x80u) { b[n++] = (unsigned char)cp; }
+    else if (cp < 0x800u) {
+        b[n++] = (unsigned char)(0xC0u | (cp >> 6));
+        b[n++] = (unsigned char)(0x80u | (cp & 0x3Fu));
+    } else if (cp < 0x10000u) {
+        b[n++] = (unsigned char)(0xE0u | (cp >> 12));
+        b[n++] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+        b[n++] = (unsigned char)(0x80u | (cp & 0x3Fu));
+    } else {
+        b[n++] = (unsigned char)(0xF0u | (cp >> 18));
+        b[n++] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
+        b[n++] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+        b[n++] = (unsigned char)(0x80u | (cp & 0x3Fu));
+    }
+    if (*w + (size_t)n >= cap) return 0;
+    for (int i = 0; i < n; i++) out[(*w)++] = (char)b[i];
+    return 1;
+}
+
+static int extract_json_str(const char *src, const char *field, char *out, size_t cap) {
+    if (!src) return 0;
+    const char *p = strstr(src, field);
+    if (!p) return 0;
+    p += strlen(field);
+    while (*p == ' ') p++;
+    if (*p != '"') return 0;
+    p++;
+    size_t w = 0;
+    while (*p && *p != '"') {
+        unsigned char c = (unsigned char)*p;
+        if (c != '\\') {
+            if (w + 1 >= cap) return 0;
+            out[w++] = (char)c;
+            p++;
+            continue;
+        }
+        p++;
+        char esc = *p++;
+        if (esc == 'n') c = '\n';
+        else if (esc == 'r') c = '\r';
+        else if (esc == 't') c = '\t';
+        else if (esc == 'b') c = '\b';
+        else if (esc == 'f') c = '\f';
+        else if (esc == 'u') {
+            unsigned cp = 0;
+            if (!hex4(p, &cp)) return 0;
+            p += 4;
+            if (!utf8_push_cp(out, cap, &w, cp)) return 0;
+            continue;
+        } else c = (unsigned char)esc;
+        if (w + 1 >= cap) return 0;
+        out[w++] = (char)c;
+    }
+    if (*p != '"') return 0;
+    out[w] = '\0';
+    return 1;
+}
+
+static long read_file_bytes(const wchar_t *path, char *buf, size_t cap) {
+    if (cap == 0u) return -2;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    DWORD sz = 0;
+    BOOL ok = ReadFile(h, buf, (DWORD)(cap - 1u), &sz, NULL);
+    CloseHandle(h);
+    if (!ok) return -2;
+    buf[sz] = '\0';
+    return (long)sz;
+}
+
+static int file_absent_w(const wchar_t *path) {
+    return GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES;
+}
+
+static int call_method_json(handle_request_fn fn, const char *id, const char *method, const char *params_json, const char *app_utf8, uint64_t *state) {
+    size_t need = strlen(id) + strlen(method) + strlen(params_json) + 64u;
+    char *req = (char *)malloc(need);
+    if (!req) return -1;
+    snprintf(req, need, "{\"id\":\"%s\",\"method\":\"%s\",\"params\":%s}", id, method, params_json);
+    int32_t rc = call_req(fn, req, strlen(req), app_utf8, state);
+    free(req);
+    return rc;
+}
+static int resume_bridge_flow(handle_request_fn fn, const wchar_t *base, const wchar_t *app_dir, const char *app_utf8, uint64_t *state, int *sub) {
+    wchar_t dir_r[2048], dir_e[2048];
+    _snwprintf(dir_r, 2048, L"%ls\\dataResume", base);
+    _snwprintf(dir_e, 2048, L"%ls\\dataExport", base);
+    CreateDirectoryW(dir_r, NULL);
+    CreateDirectoryW(dir_e, NULL);
+    char dir_r_utf8[2048], dir_e_utf8[2048], target_utf8[2400];
+    wide_to_utf8(dir_r, dir_r_utf8, sizeof(dir_r_utf8));
+    wide_to_utf8(dir_e, dir_e_utf8, sizeof(dir_e_utf8));
+
+    strncpy(g_choose_path, dir_r_utf8, sizeof(g_choose_path) - 1u);
+    g_choose_path[sizeof(g_choose_path) - 1u] = '\0';
+    g_save_mode = 0;
+    g_save_path[0] = '\0';
+
+    sub[0] = (call_method_json(fn, "rs-c0", "choose", "{}", app_utf8, state) == 0 && g_last && strstr(g_last, "\"ok\":true")) ? 1 : 0;
+
+    send_save_custom(fn, "rs-person", "人物", "林晓华", "[]", NULL, app_utf8, state);
+    char person_key[64] = "";
+    extract_selected_key(person_key, sizeof(person_key));
+    char exp_links[128];
+    snprintf(exp_links, sizeof(exp_links), "[\"%s\"]", person_key);
+    send_save_custom(fn, "rs-exp", "经历", "我编写交付清单，两组采用。SECRET_RAW_C_原文隐私", exp_links, NULL, app_utf8, state);
+    char exp_key[64] = "";
+    extract_selected_key(exp_key, sizeof(exp_key));
+    char links_exp[128];
+    snprintf(links_exp, sizeof(links_exp), "[\"%s\"]", exp_key);
+    send_save_custom(fn, "rs-ach", "项目", "【MyLifeOS 成果整理 v1】\n- 个人行动：编写交付清单\n- 结果：两组采用\n- 量化依据：\n- 能力判断：", links_exp, NULL, app_utf8, state);
+    char ach_key[64] = "";
+    extract_selected_key(ach_key, sizeof(ach_key));
+    send_save_custom(fn, "rs-jd", "求职", "【MyLifeOS 岗位JD v1】\n- 岗位名称：流程专员\n- 要求：推动清单落地", "[]", NULL, app_utf8, state);
+    char jd_key[64] = "";
+    extract_selected_key(jd_key, sizeof(jd_key));
+    sub[1] = (person_key[0] && exp_key[0] && ach_key[0] && jd_key[0]) ? 1 : 0;
+
+    char rbody[2048];
+    snprintf(rbody, sizeof(rbody),
+        "【MyLifeOS 简历草稿 v1】\n- 简历标题：个人简历\n- 目标岗位：流程专员\n- 来源岗位：%s\n"
+        "- 要求：推动清单落地\n- 条目：编写交付清单，两组采用\n- 备注：NOTE_C_私人备注\n- 核对：已核对\n- 依据：%s %s",
+        jd_key, ach_key, exp_key);
+    char rlinks[256];
+    snprintf(rlinks, sizeof(rlinks), "[\"%s\",\"%s\"]", ach_key, exp_key);
+    int rsave_ok = (send_save_custom(fn, "rs-draft", "求职", rbody, rlinks, NULL, app_utf8, state) == 0 && g_last && strstr(g_last, "\"ok\":true"));
+    sub[2] = rsave_ok ? 1 : 0;
+
+    char *draft_obj = (char *)malloc(32768);
+    char *prev_params = (char *)malloc(33200);
+    char *eparams = (char *)malloc(196608);
+    char *exp_esc = (char *)malloc(131072);
+    if (!draft_obj || !prev_params || !eparams || !exp_esc) {
+        free(draft_obj); free(prev_params); free(eparams); free(exp_esc);
+        for (int i = 3; i < 10; i++) sub[i] = 0;
+        return 0;
+    }
+    snprintf(draft_obj, 32768,
+        "{\"title\":\"个人简历\",\"target_title\":\"林晓华内部目标岗\",\"source_key\":\"%s\",\"items\":["
+        "{\"requirement\":\"推动清单落地\",\"text\":\"编写交付清单，两组采用\",\"note\":\"NOTE_C_私人备注\",\"confirmed\":true,\"links\":[\"%s\",\"%s\"]},"
+        "{\"requirement\":\"提效\",\"text\":\"效率提升99%%\",\"note\":\"BAD_ITEM_NOTE\",\"confirmed\":false,\"links\":[\"%s\"]}"
+        "]}", jd_key, ach_key, exp_key, exp_key);
+    snprintf(prev_params, 33200, "{\"draft\":%s}", draft_obj);
+
+    char export_text[32768] = "";
+    call_method_json(fn, "rs-prev", "resume_preview", prev_params, app_utf8, state);
+    int extracted = g_last && strstr(g_last, "\"ok\":true") && extract_json_str(g_last, "\"export_text\":", export_text, sizeof(export_text));
+    sub[3] = (extracted && strstr(g_last, "\"ready\":true") && strstr(g_last, "\"exportable_count\":1") && strstr(g_last, "\"excluded_count\":1")) ? 1 : 0;
+    sub[4] = (extracted && export_text[0] &&
+        strstr(export_text, "编写交付清单，两组采用") &&
+        !strstr(export_text, "NOTE_C_私人备注") &&
+        !strstr(export_text, "SECRET_RAW_C_原文隐私") &&
+        !strstr(export_text, "效率提升99%") &&
+        !strstr(export_text, "BAD_ITEM_NOTE") &&
+        !strstr(export_text, "林晓华") &&
+        !strstr(export_text, ach_key) &&
+        !strstr(export_text, exp_key)) ? 1 : 0;
+
+    wchar_t target_w[2048];
+    _snwprintf(target_w, 2048, L"%ls\\简历桥测.md", dir_e);
+    wide_to_utf8(target_w, target_utf8, sizeof(target_utf8));
+    json_escape(export_text, exp_esc, 131072);
+
+    // 5: 未确认隐私核对拒绝
+    snprintf(eparams, 196608, "{\"draft\":%s,\"expected_text\":\"%s\",\"confirmed\":false}", draft_obj, exp_esc);
+    call_method_json(fn, "rs-ex-noconfirm", "export_resume", eparams, app_utf8, state);
+    sub[5] = (g_last && strstr(g_last, "\"ok\":false") && file_absent_w(target_w)) ? 1 : 0;
+
+    // 6: 预览文本不一致拒绝
+    strncpy(g_save_path, target_utf8, sizeof(g_save_path) - 1u);
+    g_save_mode = 1;
+    snprintf(eparams, 196608, "{\"draft\":%s,\"expected_text\":\"wrong\",\"confirmed\":true}", draft_obj);
+    call_method_json(fn, "rs-ex-stale", "export_resume", eparams, app_utf8, state);
+    sub[6] = (g_last && strstr(g_last, "\"ok\":false") && file_absent_w(target_w)) ? 1 : 0;
+
+    // 7: 用户取消另存对话框 -> 干净取消不写盘
+    g_save_mode = 0;
+    snprintf(eparams, 196608, "{\"draft\":%s,\"expected_text\":\"%s\",\"confirmed\":true}", draft_obj, exp_esc);
+    call_method_json(fn, "rs-ex-cancel", "export_resume", eparams, app_utf8, state);
+    sub[7] = (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"cancelled\":true") && file_absent_w(target_w)) ? 1 : 0;
+
+    // 8: 确认后真实导出 UTF-8 无 BOM，字节与预览完全一致
+    g_save_mode = 1;
+    strncpy(g_save_path, target_utf8, sizeof(g_save_path) - 1u);
+    call_method_json(fn, "rs-ex-ok", "export_resume", eparams, app_utf8, state);
+    char disk[131072];
+    long n1 = read_file_bytes(target_w, disk, sizeof(disk));
+    sub[8] = (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"exported\":true") &&
+        n1 == (long)strlen(export_text) && n1 > 0 && memcmp(disk, export_text, (size_t)n1) == 0 &&
+        !((unsigned char)disk[0] == 0xEFu && (unsigned char)disk[1] == 0xBBu && (unsigned char)disk[2] == 0xBFu) &&
+        strcmp(g_last_suggest, "简历.md") == 0) ? 1 : 0;
+
+    // 9: 同名再导出拒绝覆盖且原文件字节不变；软件目录内目标同样拒绝
+    call_method_json(fn, "rs-ex-dup", "export_resume", eparams, app_utf8, state);
+    char disk2[131072];
+    long n2 = read_file_bytes(target_w, disk2, sizeof(disk2));
+    int overwrite_blocked = (g_last && strstr(g_last, "\"ok\":false") && n1 == n2 && n1 > 0 && memcmp(disk, disk2, (size_t)n1) == 0);
+
+    wchar_t app_target[2048];
+    _snwprintf(app_target, 2048, L"%ls\\软件目录导出.md", app_dir);
+    char app_target_utf8[2400];
+    wide_to_utf8(app_target, app_target_utf8, sizeof(app_target_utf8));
+    strncpy(g_save_path, app_target_utf8, sizeof(g_save_path) - 1u);
+    call_method_json(fn, "rs-ex-appdir", "export_resume", eparams, app_utf8, state);
+    int appdir_blocked = (g_last && strstr(g_last, "\"ok\":false") && file_absent_w(app_target));
+    g_save_mode = 0;
+
+    sub[9] = (overwrite_blocked && appdir_blocked) ? 1 : 0;
+
+    free(draft_obj); free(prev_params); free(eparams); free(exp_esc);
+    for (int i = 0; i < 10; i++) if (!sub[i]) return 0;
+    return 1;
+}
 int main(void) {
     wchar_t exe[2048];
     if (!GetModuleFileNameW(NULL, exe, 2048)) return 2;
@@ -278,8 +526,11 @@ int main(void) {
     int ach_file_delta = -99;
     int ach_flow_ok = achievement_bridge_flow(handle, dir_ach, app_utf8, &state, ach_sub, &ach_file_delta);
 
-    int passed = choose_a && choose_b_failed && save_stayed_a && big_save_ok && big_choose_ok && ach_flow_ok && ach_file_delta == 0;
-    printf("{\"passed\":%s,\"checks\":{\"chooseA\":%s,\"chooseBResponseDelivered\":%s,\"saveStayedInA\":%s,\"bigSaveResponse\":%s,\"bigChooseResponse\":%s,\"achChoose\":%s,\"achPrivateSaved\":%s,\"achSourceSaved\":%s,\"achDraftSaved\":%s,\"achRevisedSource\":%s,\"achStaleReview\":%s,\"achBadRejected\":%s,\"achManualReconfirmed\":%s,\"achRejectWroteNothing\":%s},\"bigSaveResponseBytes\":%zu,\"bigChooseResponseBytes\":%zu,\"recordsA\":%d,\"recordsB\":%d}\n",
+    int rs_sub[10] = {0};
+    int rs_flow_ok = resume_bridge_flow(handle, base, app_dir, app_utf8, &state, rs_sub);
+
+    int passed = choose_a && choose_b_failed && save_stayed_a && big_save_ok && big_choose_ok && ach_flow_ok && ach_file_delta == 0 && rs_flow_ok;
+    printf("{\"passed\":%s,\"checks\":{\"chooseA\":%s,\"chooseBResponseDelivered\":%s,\"saveStayedInA\":%s,\"bigSaveResponse\":%s,\"bigChooseResponse\":%s,\"achChoose\":%s,\"achPrivateSaved\":%s,\"achSourceSaved\":%s,\"achDraftSaved\":%s,\"achRevisedSource\":%s,\"achStaleReview\":%s,\"achBadRejected\":%s,\"achManualReconfirmed\":%s,\"achRejectWroteNothing\":%s},\"rs\":{\"rsChoose\":%s,\"rsSourcesSaved\":%s,\"rsDraftSaved\":%s,\"rsPreview\":%s,\"rsPrivacyIsolated\":%s,\"rsUnconfirmedRejected\":%s,\"rsStalePreviewRejected\":%s,\"rsCancelClean\":%s,\"rsExportExactBytes\":%s,\"rsNoOverwriteAndIsolation\":%s},\"bigSaveResponseBytes\":%zu,\"bigChooseResponseBytes\":%zu,\"recordsA\":%d,\"recordsB\":%d}\n",
         passed ? "true" : "false",
         choose_a ? "true" : "false",
         choose_b_failed ? "true" : "false",
@@ -295,6 +546,9 @@ int main(void) {
         ach_sub[6] ? "true" : "false",
         ach_sub[7] ? "true" : "false",
         ach_file_delta == 0 ? "true" : "false",
+        rs_sub[0] ? "true" : "false", rs_sub[1] ? "true" : "false", rs_sub[2] ? "true" : "false", rs_sub[3] ? "true" : "false",
+        rs_sub[4] ? "true" : "false", rs_sub[5] ? "true" : "false", rs_sub[6] ? "true" : "false", rs_sub[7] ? "true" : "false",
+        rs_sub[8] ? "true" : "false", rs_sub[9] ? "true" : "false",
         big_save_response, big_choose_response, count_record_files(dir_a), count_record_files(dir_b));
     free(g_last);
     return passed ? 0 : 1;

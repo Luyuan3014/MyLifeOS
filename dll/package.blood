@@ -1,6 +1,6 @@
 Package {
     name: "mylifeos_core_dll"
-    version: "0.2.2"
+    version: "0.2.3"
     caps: [.Fs, .Clock, .Random]
     deps: [Dep { name: "mylifeos", source: .Path { path: ".." }, caps: [.Fs, .Clock, .Random], allow_ffi: true }]
     ffi: Ffi {
@@ -9,6 +9,7 @@ Package {
             "mylifeos_host_respond",
             "mylifeos_host_choose_folder",
             "mylifeos_host_confirm_create",
+            "mylifeos_host_save_file",
             "mylifeos_publish_no_replace",
         ]
         windows: Link {

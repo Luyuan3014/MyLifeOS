@@ -488,6 +488,56 @@ pub fn analyze_achievement(records: Vec<Record>, r: Record) -> AchievementView {
     view
 }
 
+@derive(Eq)
+pub struct NumberCheckResult {
+    pub unverified_numbers: Vec<str> = [],
+    pub eff_without_basis: bool = false,
+}
+
+pub fn check_claim_numbers(records: Vec<Record>, source_exp_keys: Vec<str>, claim_texts: Vec<str>) -> NumberCheckResult {
+    let source_nums: Vec<NumToken> = []
+    let claim_nums: Vec<NumToken> = []
+    let source_time_basis = false
+    let seen_sources = Set.new<str>()
+    for key in source_exp_keys {
+        if seen_sources.contains(key) { continue }
+        seen_sources.insert(key.clone())
+        let idx = find_record_index(records, key) ?? u64.MAX
+        if idx == u64.MAX { continue }
+        let r = records[idx]
+        if r.kind != "经历" { continue }
+        let is_latest = true
+        for cand in records {
+            if cand.uid == r.uid && cand.version > r.version { is_latest = false }
+        }
+        if !is_latest || !(try r.validate(records)).is_ok() { continue }
+        for tok in extract_numbers(r.body) {
+            if is_duration_unit(tok.unit) { source_time_basis = true }
+            source_nums.push(tok.clone())
+        }
+    }
+    for text in claim_texts {
+        for tok in extract_numbers(text) {
+            push_unique_num(mut claim_nums, tok)
+        }
+    }
+    let unverified: Vec<str> = []
+    for tok in claim_nums {
+        if !num_in(source_nums, tok.value, tok.unit) && !unverified.contains(tok.raw) {
+            unverified.push(tok.raw.clone())
+        }
+    }
+    let eff_claim = false
+    let time_save_claim = false
+    for text in claim_texts {
+        if contains_any(text, EFF_WORDS) { eff_claim = true }
+        if contains_any(text, TIME_SAVE_WORDS) { time_save_claim = true }
+    }
+    NumberCheckResult {
+        unverified_numbers: unverified,
+        eff_without_basis: eff_claim && (unverified.len() > 0u64 || (time_save_claim && !source_time_basis)),
+    }
+}
 pub fn achievement_needs_review(records: Vec<Record>, r: Record) -> bool {
     if !is_achievement_record(r) { return false }
     for item in resolve_evidence(records, r.links) {

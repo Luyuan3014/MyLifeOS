@@ -39,11 +39,16 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── archive.blood           档案核心：记录、版本、关联、复核、检索、无覆盖发布
 │   ├── evidence.blood          精确版本键解析与证据状态判定（缺失/旧版/撤回/待复核/可用性）
 │   ├── achievement.blood       成果正文格式校验、数字与工时核对、缺口追问与成果快照模型
+│   ├── jobmatch.blood          岗位 JD 正文格式、严格解析与写入侧关联校验（复用求职记录与精确版本链接）
+│   ├── resume.blood            简历草稿格式与校验、条目证据/数字复核、隐私扫描、导出文本与路径边界
 │   ├── archive_tests.blood     档案核心测试（真文件系统 + MemFs + 属性）
-│   └── achievement_tests.blood 证据与成果引擎测试（生命周期、隐私隔离、撤回/缺失、属性往返）
+│   ├── achievement_tests.blood 证据与成果引擎测试（生命周期、隐私隔离、撤回/缺失、属性往返）
+│   ├── jobmatch_tests.blood    岗位 JD 格式、保存重开、非法拒写与旧库兼容测试
+│   └── resume_tests.blood      简历格式、数字/工时复核、内外分离隐私与导出目标路径测试
 ├── app/
 │   ├── session.blood           选档/保存会话编排与快照 JSON
-│   └── session_tests.blood     会话与界面桥接口测试
+│   ├── session_tests.blood     会话与界面桥接口测试
+│   └── resume_session_tests.blood 简历会话保存重开、预览一致性与真实导出落盘测试
 ├── dll/
 │   ├── main.blood              核心 DLL 入口与 C 宿主适配
 │   └── package.blood           核心 DLL 包与 FFI 符号声明
@@ -59,6 +64,8 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── ThemePicker.tsx         26 套深浅主题色板、预览与 localStorage 选择
 │   ├── today*.tsx / todayModel.ts  今日行动中心（重点与下一步、一句话记经历、近期推进、长期提醒）、24h 版本活动环、周视图、重点与缘由、待处理等及纯模型
 │   ├── achievements.tsx        经历成果仪表盘、证据核对卡片与成果编辑（复用 choose/save）
+│   ├── jobMatchModel.ts / jobMatchViews.tsx  岗位 JD 纯模型（格式/本地拆解/透明命中词匹配与三态派生）与求职页岗位匹配工作台
+│   ├── resumeModel.ts / resumeWorkbench.tsx / resumePreviewPanel.tsx  简历草稿纯模型、定制草稿工作台与对外预览确认导出面板
 │   ├── archiveViews.tsx / archive*.tsx / archiveModel.ts  全部/经历/人物/判断仪表盘带及模糊时间/关系模型
 │   ├── workViews.tsx / workView*.tsx / workViewModel.ts   项目/求职/目标/决策仪表盘带及纯派生模型
 │   ├── bridge.ts               强类型桥协议与选档不确定态保护
@@ -93,8 +100,8 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | 层次 | 负责什么 | 边界 |
 | --- | --- | --- |
 | 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) 及 ui/ 下视图组件 | 10 个中文视图与仪表盘带、列表详情、编辑与历史查看、Ctrl+K 本地查找、26 套深浅主题；桥请求类型、超时与选档不确定态保护 | 只读当前快照做展示与纯函数派生，不联网、不拼接文件路径或写盘；主题等界面偏好仅存 localStorage；选档不确定时阻止旧页面保存 |
-| 桌面宿主 [native/webview_host.c](native/webview_host.c)、[native/main.blood](native/main.blood) | WebView2 初始化与本地资源映射、系统目录/确认对话框、请求边界校验、响应 UTF-16 转换与投递、失败兜底；从 EXE 同目录加载核心 DLL | 不写业务规则；不信任页面传入路径；禁用 DevTools、外部导航、新窗口、通用自动填充与密码保存；缺失 Runtime 显示中文错误与微软官方链接 |
-| 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000 |
+| 桌面宿主 [native/webview_host.c](native/webview_host.c)、[native/main.blood](native/main.blood) | WebView2 初始化与本地资源映射、系统目录/确认/另存文件对话框（`mylifeos_host_save_file`）、请求边界校验（含 `resume_preview`、`export_resume` 参数）、响应 UTF-16 转换与投递、失败兜底；从 EXE 同目录加载核心 DLL | 不写业务规则；不信任页面传入路径；另存对话框只在本人确认导出后弹出，宿主不自行写导出文件；禁用 DevTools、外部导航、新窗口、通用自动填充与密码保存；缺失 Runtime 显示中文错误与微软官方链接 |
+| 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、`Session.resume_preview` / `Session.export_resume` 复核与导出编排（`ExportDialog` 服务）、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000；简历导出只在重新复核通过且与预览一致、路径校验通过后用无覆盖发布写出，不写档案记录文件 |
 | 档案核心 [core/archive.blood](core/archive.blood)、[main.blood](main.blood) | `Archive` 载入/保存/检索、`Record` 解析校验、路径隔离、版本/关联/复核与无覆盖原子发布 | 持有格式与写入不变量；不依赖界面、WebView2 或 AI；Blood 包仅声明 `.Fs/.Clock/.Random` |
 | 私人档案 [第 1 版格式](档案格式.md) | UTF-8 Markdown 文件、格式说明和可选附件 | 文件是原始依据；界面快照、统计结果及未来的索引都应能从档案重建；第 1 版格式保持不变 |
 
@@ -110,6 +117,10 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 **v0.2 今日行动中心的桥边界。** 前端桥仍只调用 `choose` 与 `save`，`SaveValues` 五字段、C 宿主校验、Blood 核心与第 1 版档案格式都不变，不新增后台、依赖或 `localStorage` 私人数据。行动复用 `kind = "项目"` 保存为普通记录：仅当前端严格解析到正文首行完整等于 `【MyLifeOS 今日行动 v1】`、其后恰好 `- 重点：`、`- 下一步：`、`- 状态：`、`- 回看：` 四行且状态为「进行中」或「已完成」时才识别为行动；其他类型、标记不在首行、缺行/多行或状态不明确的原文均按原记录处理。该标记与成果整理首行不同，不触发 `Archive.save` 的成果格式校验，也不进入 `build_achievements` 或今日待处理列表。状态只由本人明确选择、不按日期或正文猜完成；未完成行动由快照最新版中所有有效的「进行中」记录跨日保留。修订以当前精确 key 作为 `save` 的 `previous` 追加新版本并保留原记录已有的 `when`，旧版仍保留在全部记录中；继续下一步创建新记录时不让 `when` 继承旧日期。依据写入原有 `links` 精确版本，依据有新版时不自动替换。首页「一句话记经历」直接以 `kind = "经历"`、仅正文调用同一 `save`。`main.tsx` 的 `saveToday` 维护保存中计数与档案令牌：保存中禁用切换档案、选档中拒绝保存，迟到响应不写回新档案；提交失败保留输入，成功后用返回快照更新界面。近期推进与长期提醒只在 `todayModel.ts` 中按 `created` 的本地保存日期派生并明确标注口径，不把保存时间当业务结论。
 
+**v0.2.3 岗位 JD 匹配边界。** 岗位 JD 复用 `kind = "求职"` 与既有 `choose`/`save` 桥（不新增后台、依赖或 `localStorage` 私人数据，也不迁移第 1 版档案格式）：仅当正文首行完整等于 `【MyLifeOS 岗位JD v1】` 时识别为岗位 JD 候选；`Archive.save` 写入侧调用 `validate_job_jd_body` 校验岗位名称、1–64 条要求与可选「- 核对：序号|已确认或待核实|精确版本编号列表」行，并要求核对编号属于 `links` 且指向经历原文或成果整理记录（非法时返回 `ArchiveError.Invalid` 拒写、不写文件）。`Archive.open`/`reload` 不因旧库中碰巧同首行但格式不符的求职记录阻塞打开。本地拆解（`decomposeJdText`）与候选匹配（`matchJobRequirements`）只在前端纯模型中基于当前快照做确定性规则派生：拆解剥离栏目标题与列表编号、可人工增删改；匹配按中文二元词与英文词重叠给出可解释「命中词」并优先排列当前可用依据，不生成总分或匹配百分比，也不按关键词猜测结果。要求状态由持久化的「核对」行与 `resolveLinkedEvidence` 实时计算：只有本人确认且所有关联依据均为当前有效的经历原文或「已核对」成果时才是「已支持」；有不可用依据或未确认时为「待核实」；无关联依据为「缺少证据」（界面明示不代表不具备能力）。旧链接保留并支持回看新旧原文后手工改引，改引或修改要求后重置本人确认，必须经 `saveToday` 显式保存为新版本才写入档案。
+
+**v0.2.3 简历工作台、内外分离与导出授权边界。** 简历草稿复用 `kind = "求职"` 与既有 `choose`/`save`（首行 `【MyLifeOS 简历草稿 v1】`，格式与拒写约束见[档案格式](档案格式.md)），可保存/重开/修订追加版本；初稿仅从「已核对」成果的本人填写行动与结果生成并保留经历链接，未获支持的要求留空待本人填写，不把岗位要求冒充为既有成果。前端桥在原有 `choose`/`save` 之外新增两个本地方法（方法名均不超过 15 字节，C 宿主 `validate_request` 与 DLL `parse_request` 双层严格校验字段数、类型、布尔值与长度上限）：`resume_preview`（params 仅含 `draft` 四字段对象，每个 item 含 `requirement/text/note/confirmed/links` 五字段且 `confirmed` 必须为布尔值）与 `export_resume`（另含 `expected_text` 与布尔 `confirmed`）；选档不确定时前端桥阻止二者发送。核心复核 `preview_resume(records, draft, extra_paths)` 是导出与预览的唯一来源：条目只有在 `confirmed=true`、所引依据全部为当前有效经历原文（`resolve_evidence` 可用）或当前最新「已核对」成果（`analyze_achievement` `ready` 且非旧版）时具备有效依据；条目中数字与效率/工时表述经 `check_claim_numbers`（复用成果引擎的 `extract_numbers`、单位类别与工时口径）对照当前有效原文核验；`scan_resume_privacy` 拦截档案「人物」名称（首行去括号/冒号前缀）、常见私人备注字样、`【MyLifeOS` 标记、精确版本编号或关联 uid、反斜杠/盘符/相对/附件路径及档案/软件目录字符串。导出文本 `export_text` 只由标题和通过的条目以 `- ` 列表拼接并以换行结尾（UTF-8 无 BOM），其他条目连同原因仅在前端内部核对区展示。`Session.export_resume` 依次校验：`confirmed == true` → 当前会话重算 `preview_resume` 满足 `ready` → `preview.export_text == expected_text`（防预览后修改 TOCTOU）→ 调 `ExportDialog.choose_save_path("简历.md")`（固定中性默认名，不取未经预览隐私核对的内部 `target_title`；由原生 `mylifeos_host_save_file` 弹出 `IFileSaveDialog`，取消返回 `cancelled` 且零落盘）→ `validate_export_target`（绝对路径、`.md`/`.txt`、拒绝 `档案格式.md`/记录编号文件名/系统保留设备名、父目录存在且解析后与 `app_root` 不重叠）→ `core.publish`（`PublishNoReplace` 临时文件写盘后无覆盖改名，清理失败临时文件）。冲突、路径越界或写失败返回明确错误，不覆盖已有文件、不修改会话档案。隐私自动识别基于规则而非语义理解，不保证识别人工未登记的自然人姓名或电话，故 UI 强制展示实际预览并要求本人单独勾选隐私确认后才能点击导出（确认状态在草稿变动、重新预览或导出后自动失效）。`host.lib` 导出清单在 `scripts/build.ps1` 与 `scripts/verify-bridge.ps1` 同步加入 `mylifeos_host_save_file`；桥回归在 `core_rollback_test.c` 中以桩模拟另存对话框并用真实核心 DLL 验证预览、隐私隔离、确认/不一致/取消/重复导出拒绝与字节一致落盘。
+
 **Pulse 视图与上游 UI 映射。** 下表为当前落地的展示层对应关系（来源相对上游 `Observability/src`）。仪表盘只是同一快照的不同读法，不产生新业务记录或后台状态。
 
 | 本地视图 | 实现文件 | 上游 UI 来源 | 本地数据口径 |
@@ -121,7 +132,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | 人物 | `ArchiveViews`（`ui/archivePeople.tsx` 面板） | `app/memory/graph`、`components/wiki/KnowledgeGraph.tsx` | 只用双向显式 `links` 建图，不从正文猜人物；标签碰撞避让、焦点邻域与共同经历均指向精确版本 |
 | 判断 | `ArchiveViews`（模型在 `ui/archiveModel.ts` 的 `JUDGMENT_LANES`/`judgmentProfile`） | `app/review`（`ReviewViews.tsx` 的 `ageParts` 及复核队列思路） | 已撤回单列；未撤回时 `review` 归「依据有新版」；无新版但含撤回/缺失/无效引用或缺经历依据归「引用需检查」；其余按 `待确认`/`已确认`/其他状态分栏；年龄桶用 `created` |
 | 项目 | `WorkViews`（`ui/workViewProjects.tsx`） | `app/work`（page/WorkBoardView/WeekRing/NowView） | 看板按关联类型（成果/经历/其他/无关联）或版本修订与被引次数分组，不推测项目阶段；活动环按 `created` 本地日分 v1/修订；旧版引用逐条列出 |
-| 求职 | `WorkViews`（`ui/workViewJobs.tsx`） | `app/work`、`app/prioritize`、`app/atlas` 标记 | 版本轨迹按 `created` 排列并原样展示 `when`；覆盖矩阵只看 `links` 指向的经历、已核对且非旧版成果、已确认判断、人物与旧版引用，不用关键词猜投递阶段 |
+| 求职 | `WorkViews`（`ui/workViewJobs.tsx`）、`ui/jobMatchViews.tsx` 岗位匹配工作台与 `ui/resumeWorkbench.tsx` 简历工作台 | `app/work`、`app/prioritize`、`app/atlas` 标记 | 顶部岗位 JD 与要求匹配区（见上两节）提供进入简历工作台入口；简历工作台提供按岗位生成初稿、条目增删改排序、重开已存草稿、逐条回看精确版本原文、Blood 复核预览与隐私单独确认导出；下方原求职版本轨迹按 `created` 排列并原样展示 `when`；覆盖矩阵只看 `links` 指向的经历、已核对且非旧版成果、已确认判断、人物与旧版引用，不用关键词猜投递阶段 |
 | 目标 | `WorkViews`（`ui/workViewGoals.tsx`） | `app/telos/_v7`（app/sections/charts）、`app/hillclimb` 标记 | 关系边为目标间显式 `links`（A→B 即 A 引用 B），BFS 分层处理循环与孤立目标；行动近况看目标 `links` 引用的项目/求职/决策版本 |
 | 决策 | `WorkViews`（`ui/workViewDecisions.tsx`、`workViewShared.tsx`） | `app/prioritize`、`components/teams/DecisionCard.tsx`、`app/risk`、`app/atlas` 标记 | 依据构成统计所引判断 `state` 与经历有效性；对比台由本人选取决策并排对照，演变比较相邻版本的 `links` 增减，不自动评判选择优劣 |
 
@@ -149,7 +160,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 | 计划能力 | 接入方式与约束 |
 | --- | --- |
-| 经历、能力与求职分析 | 首迭代已实现手工成果整理与精确版本证据核对（`core/evidence.blood`、`core/achievement.blood`）。后续扩展 JD 匹配与导出时仍须遵守：每项成果能追溯到原文版本，缺失信息留空，无证据数字不生成，待复核/撤回内容不作有效依据，私人备注及第三人身份不自动混入对外文本 |
+| 经历、能力与求职分析 | 已落地手工成果整理与精确版本证据核对（`core/evidence.blood`、`core/achievement.blood`）、本地岗位 JD 匹配（`core/jobmatch.blood`）与简历草稿核对导出（`core/resume.blood`）：每项结论能追溯到精确原文版本，缺失信息留空，无证据数字不生成，待复核/撤回/旧版内容不作有效依据，私人备注及第三人身份不自动混入对外文本；AI 访谈仍按需暂缓 |
 | AI 访谈与通用模板 | 复用 LifeOS 的 Interview、TELOS 思路。通用指令与空模板归软件，个人回答和草稿归私人侧。AI 只提出建议，由本人预览确认后经档案服务保存 |
 | 规划、关系与长期回顾 | 用已有目标、决策、人物和经历生成视图。能还原当时的理由，保留后来的变化 |
 | 检索索引和缓存 | 仅在实际检索性能需要时增加。按私人数据保护，可丢弃重建，不保存唯一原文或唯一关联 |
@@ -166,9 +177,9 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 | 验收场景 | 通过条件 | 当前验证方式 |
 | --- | --- | --- |
-| 数据隔离 | 保存、检索独特的虚构标记后，软件目录中找不到它。新增日志、导出功能时也要检查其去向 | [档案测试](core/archive_tests.blood) 的便携复制与隐私断言；独立发布目录离线验收另查 |
+| 数据隔离 | 保存、检索独特的虚构标记后，软件目录中找不到它。新增日志、导出功能时也要检查其去向：导出目标位于软件目录或其子目录（含解析后重叠）时拒绝写出 | [档案测试](core/archive_tests.blood) 的便携复制与隐私断言、[简历会话测试](app/resume_session_tests.blood) 的软件目录拒绝导出与 [桥回归](scripts/verify-bridge.ps1)；独立发布目录离线验收另查 |
 | 拒绝误写 | 同一目录、双向嵌套、Windows 联接点、失效路径均不能写入。取消选址或切换失败不丢失原会话 | `test_boundaries`、`test_windows_junction`、[会话测试](app/session_tests.blood) 与 [桥回归](scripts/verify-bridge.ps1) |
-| 历史可追溯 | 旧版可读，过期修订无法覆盖新内容，直接依据变化会提示复核；成果来源修订后保留旧链接待复核且只能手工修订换版 | `test_evidence_and_revisions`、[会话测试](app/session_tests.blood) 与 [成果测试](core/achievement_tests.blood) 的链接/修订/历史快照与两组改一组用例 |
+| 历史可追溯 | 旧版可读，过期修订无法覆盖新内容，直接依据变化会提示复核；成果来源修订后保留旧链接待复核且只能手工修订换版；岗位 JD 与简历草稿修订保留历史版本，旧精确链接在原文更新后仍保留待复核且只能手工改引、改后须重新核对 | `test_evidence_and_revisions`、[会话测试](app/session_tests.blood)、[成果测试](core/achievement_tests.blood)、[JD 测试](core/jobmatch_tests.blood) 与 [简历测试](core/resume_tests.blood)、[简历会话测试](app/resume_session_tests.blood) 的两组改一组与保存重开用例 |
 | 脱离软件 | 移走软件副本并断网，只凭档案说明和普通编辑器能读原文、追溯版本、找到附件 | `test_portable_copy` 覆盖文件关系；独立发布目录离线验收另做 |
 | 迁移恢复 | 复制整个目录到新路径，用全新软件副本打开，逐项核对记录数、原文、历史、引用和附件 | `test_portable_copy` 覆盖档案层；独立发布副本离线修订与历史核对另做 |
 

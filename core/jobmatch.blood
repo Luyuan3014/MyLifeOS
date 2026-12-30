@@ -1,0 +1,222 @@
+namespace mylifeos.core
+
+pub const JOB_JD_HEADER: str = "【MyLifeOS 岗位JD v1】"
+pub const MAX_JD_REQUIREMENTS: u64 = 64u64
+pub const MAX_JD_TITLE_BYTES: u64 = 512u64
+pub const MAX_JD_REQ_BYTES: u64 = 1024u64
+pub const MAX_JOB_LINKS: u64 = 256u64
+
+priv const JD_TITLE_PREFIX: str = "- 岗位名称："
+priv const JD_REQ_PREFIX: str = "- 要求："
+priv const JD_CHECK_PREFIX: str = "- 核对："
+
+@derive(std.Json, Eq)
+pub struct JdReqCheck {
+    pub req_index: u64,
+    pub reviewed: bool = false,
+    pub keys: Vec<str> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct JobJdDraft {
+    pub title: str,
+    pub requirements: Vec<str> = [],
+    pub checks: Vec<JdReqCheck> = [],
+}
+
+priv fn jd_invalid(message: str) -> ArchiveError {
+    ArchiveError { kind: ArchiveErrorKind.Invalid, message: message.clone() }
+}
+
+priv fn has_nul_byte(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0u8 { return true }
+    }
+    false
+}
+
+priv fn clean_jd_value(label: str, raw: str, max_bytes: u64, allow_empty: bool) -> str fails { ArchiveError } {
+    if raw.contains("\n") || raw.contains("\r") || has_nul_byte(raw) {
+        fail jd_invalid("${label} 只能填写一段文字，不能换行或包含 NUL。")
+    }
+    let v = unicode_trim(raw)
+    if !allow_empty && v.len() == 0u64 {
+        fail jd_invalid("${label} 不能为空。")
+    }
+    if v.len() > max_bytes {
+        fail jd_invalid("${label} 过长（上限 ${max_bytes} 字节）。")
+    }
+    v
+}
+
+priv fn parse_jd_value(label: str, raw: str, max_bytes: u64, allow_empty: bool) -> Option<str> {
+    let r = try clean_jd_value(label, raw, max_bytes, allow_empty)
+    match r {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+pub fn is_job_jd_body(body: str) -> bool {
+    if !body.starts_with(JOB_JD_HEADER) { return false }
+    if body.len() == JOB_JD_HEADER.len() { return true }
+    let b = body.byte(JOB_JD_HEADER.len())
+    b == 10u8 || b == 13u8
+}
+
+pub fn is_job_jd_record(r: Record) -> bool {
+    r.kind == "求职" && is_job_jd_body(r.body)
+}
+
+pub fn jd_check_at(draft: JobJdDraft, req_index: u64) -> JdReqCheck {
+    for c in draft.checks {
+        if c.req_index == req_index { return c.clone() }
+    }
+    JdReqCheck { req_index, reviewed: false, keys: [] }
+}
+
+priv fn check_has_index(checks: Vec<JdReqCheck>, idx: u64) -> bool {
+    for c in checks {
+        if c.req_index == idx { return true }
+    }
+    false
+}
+
+priv fn vec_has_str(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle { return true }
+    }
+    false
+}
+
+priv fn clean_key_list(keys: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys {
+        if !vec_has_str(out, k) { out.push(k.clone()) }
+    }
+    out
+}
+
+pub fn format_job_jd_body(draft: JobJdDraft) -> str fails { ArchiveError } {
+    let title = clean_jd_value("岗位名称", draft.title, MAX_JD_TITLE_BYTES, false)?
+    let req_count = draft.requirements.len()
+    if req_count == 0u64 || req_count > MAX_JD_REQUIREMENTS {
+        fail jd_invalid("岗位要求数量须为 1 至 64 条。")
+    }
+    let reqs: Vec<str> = []
+    for r in draft.requirements {
+        reqs.push(clean_jd_value("要求", r, MAX_JD_REQ_BYTES, false)?)
+    }
+    let seen_idx: Vec<u64> = []
+    for c in draft.checks {
+        if c.req_index == 0u64 || c.req_index > req_count {
+            fail jd_invalid("核对条目序号超出岗位要求范围。")
+        }
+        for prev in seen_idx {
+            if prev == c.req_index { fail jd_invalid("同一要求不能有多条核对记录。") }
+        }
+        seen_idx.push(c.req_index)
+        let keys = clean_key_list(c.keys)
+        if keys.len() > MAX_JOB_LINKS {
+            fail jd_invalid("单条要求的关联依据不能超过 256 个精确版本。")
+        }
+        for k in keys {
+            if parse_exact_key(k) is .None {
+                fail jd_invalid("核对依据编号格式无效。")
+            }
+        }
+    }
+    let lines: Vec<str> = [JOB_JD_HEADER, "${JD_TITLE_PREFIX}${title}"]
+    for r in reqs { lines.push("${JD_REQ_PREFIX}${r}") }
+    for i in 0..req_count {
+        let idx = i + 1u64
+        let c = jd_check_at(draft, idx)
+        if c.reviewed || c.keys.len() > 0u64 {
+            let state = if c.reviewed { "已确认" } else { "待核实" }
+            let keys = clean_key_list(c.keys)
+            let ks = if keys.len() == 0u64 { "-" } else { std.text.join(keys, " ") }
+            lines.push("${JD_CHECK_PREFIX}${idx}|${state}|${ks}")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn parse_job_jd_body(body: str) -> Option<JobJdDraft> {
+    if !is_job_jd_body(body) { return .None }
+    let lines = normalize_newlines(body).split("\n")
+    let non_empty: Vec<str> = []
+    for line in lines {
+        if unicode_trim(line).len() > 0u64 { non_empty.push(line.clone()) }
+    }
+    if non_empty.len() < 3u64 || non_empty[0] != JOB_JD_HEADER { return .None }
+    if !non_empty[1].starts_with(JD_TITLE_PREFIX) { return .None }
+    let title_opt = parse_jd_value("岗位名称", non_empty[1][JD_TITLE_PREFIX.len()..], MAX_JD_TITLE_BYTES, false)
+    let title = title_opt ?? ""
+    if title.len() == 0u64 { return .None }
+
+    let reqs: Vec<str> = []
+    let checks: Vec<JdReqCheck> = []
+    let in_checks = false
+    for i in 2..non_empty.len() {
+        let line = non_empty[i]
+        if line.starts_with(JD_REQ_PREFIX) {
+            if in_checks { return .None }
+            let rv = parse_jd_value("要求", line[JD_REQ_PREFIX.len()..], MAX_JD_REQ_BYTES, false) ?? ""
+            if rv.len() == 0u64 { return .None }
+            reqs.push(rv)
+            if reqs.len() > MAX_JD_REQUIREMENTS { return .None }
+        } else if line.starts_with(JD_CHECK_PREFIX) {
+            in_checks = true
+            let rest = line[JD_CHECK_PREFIX.len()..].clone()
+            let parts = rest.split("|")
+            if parts.len() != 3u64 { return .None }
+            let idx = parse_strict_u64(unicode_trim(parts[0])) ?? 0u64
+            if idx == 0u64 || idx > reqs.len() || check_has_index(checks, idx) { return .None }
+            let st = unicode_trim(parts[1])
+            if st != "已确认" && st != "待核实" { return .None }
+            let raw_keys = unicode_trim(parts[2])
+            let keys: Vec<str> = []
+            if raw_keys != "-" {
+                if raw_keys.len() == 0u64 { return .None }
+                for tok in raw_keys.split(" ") {
+                    let t = unicode_trim(tok)
+                    if t.len() == 0u64 { continue }
+                    if parse_exact_key(t) is .None { return .None }
+                    if !vec_has_str(keys, t) { keys.push(t) }
+                }
+            }
+            if keys.len() > MAX_JOB_LINKS { return .None }
+            checks.push(JdReqCheck { req_index: idx, reviewed: st == "已确认", keys })
+        } else {
+            return .None
+        }
+    }
+    if reqs.len() == 0u64 { return .None }
+    .Some(JobJdDraft { title, requirements: reqs, checks })
+}
+
+pub fn validate_job_jd_body(body: str, links: Vec<str>, records: Vec<Record>) fails { ArchiveError } {
+    if links.len() > MAX_JOB_LINKS {
+        fail jd_invalid("关联记录最多 256 条。")
+    }
+    let parsed = parse_job_jd_body(body)
+    if parsed is .None {
+        fail jd_invalid("岗位 JD 格式无效：首行须为「${JOB_JD_HEADER}」，其后为「- 岗位名称：」与至少一行「- 要求：」，末尾可选「- 核对：序号|已确认或待核实|精确版本编号（空格分隔或 -）」。")
+    }
+    let .Some(d) = parsed else { return }
+    for c in d.checks {
+        for k in c.keys {
+            if !vec_has_str(links, k) {
+                fail jd_invalid("核对依据 ${k} 须同时列入记录的「关联」列表。")
+            }
+            let idx = find_record_index(records, k) ?? u64.MAX
+            if idx == u64.MAX {
+                fail jd_invalid("核对依据 ${k} 在档案中不存在。")
+            }
+            let r = records[idx]
+            if r.kind != "经历" && !(r.kind == "项目" && is_achievement_record(r)) {
+                fail jd_invalid("核对依据 ${k} 须为经历原文或成果整理记录（当前为「${r.kind}」）。")
+            }
+        }
+    }
+}

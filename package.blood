@@ -1,6 +1,6 @@
 Package {
     name: "mylifeos"
-    version: "0.2.2"
+    version: "0.2.3"
     caps: [.Fs, .Clock, .Random]
     test_caps: [.Fs, .Clock, .Random, .Env, .Process, .Scheduler]
     test_deps: [Dep { name: "verify", source: .Blood }]

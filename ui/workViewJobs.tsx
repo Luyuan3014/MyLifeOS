@@ -6,6 +6,9 @@ import { BriefcaseBusiness, ChevronDown, ChevronUp, Layers, Plus, ShieldCheck, X
 import { Section, SectionHead, Capsule, SegmentBar, Legend, tint } from "./pulse/marks"
 import { HaloDial, Radial, arc, RING } from "./pulse/HaloDial"
 import type { AchievementView, SnapshotRecord } from "./bridge"
+import { JobMatchSection } from "./jobMatchViews"
+import { buildResumeSeedFromMatch } from "./resumeModel"
+import { ResumeWorkbenchDialog, type ResumeOpenSeed } from "./resumeWorkbench"
 import {
   GOOD, KIND_COLORS, KIND_ORDER, QUIET, WARN, achievementTitle, jobGapMatch,
   judgmentAccent, kindColor, makeJobMatrixCols, resolveLinks, statusAccent, titleOf,
@@ -389,7 +392,7 @@ function JobCard({ rec, idx, onOpen }: {
 }
 type SortKey = "recent" | "versions" | "links" | "when"
 
-export function JobsView({ matches, rows, idx, select, edit }: WorkViewProps & { idx: ArchiveIndex }) {
+export function JobsView({ matches, rows, all, book, idx, select, edit, save, startAchievement, resumePreview, resumeExport }: WorkViewProps & { idx: ArchiveIndex }) {
   const jobs = useMemo(() => matches.filter(r => r.kind === "求职"), [matches])
   const allJobs = useMemo(() => rows.filter(r => r.kind === "求职"), [rows])
   const achievements = idx.achievements
@@ -442,8 +445,21 @@ export function JobsView({ matches, rows, idx, select, edit }: WorkViewProps & {
     setJobPage(0)
   }
 
+  const [resumeSeed, setResumeSeed] = useState<ResumeOpenSeed | null>(null)
+  const jobMatchSection = (
+    <JobMatchSection book={book} rows={rows} all={all} select={select} edit={edit} save={save} startAchievement={startAchievement}
+      onOpenResume={(jdKey, jdDraft, matches) => setResumeSeed({ draft: buildResumeSeedFromMatch(jdKey, jdDraft, matches, all), previousKey: null, baseLabel: "目标岗位匹配结果" })}
+      onOpenResumeHome={() => setResumeSeed({ draft: { title: "个人简历", target_title: "", source_key: "", items: [{ requirement: "", text: "", note: "", confirmed: false, links: [] }] }, previousKey: null, baseLabel: "新建定制简历" })} />
+  )
+  const resumeModal = resumeSeed ? (
+    <ResumeWorkbenchDialog seed={resumeSeed} book={book} rows={rows} all={all}
+      select={select} save={save} onPreview={resumePreview} onExport={resumeExport} onClose={() => setResumeSeed(null)} />
+  ) : null
+
   if (allJobs.length === 0 && achievements.length === 0 && rows.filter(r => r.kind === "经历").length === 0) {
     return (
+      <div className="flex flex-col gap-6 min-w-0">
+      {jobMatchSection}
       <Section name="jobs-empty" accent="var(--series-4)">
         <SectionHead title="求职跟进与经历证据" icon={BriefcaseBusiness} accent="var(--series-4)" />
         <EmptyGuide
@@ -462,6 +478,8 @@ export function JobsView({ matches, rows, idx, select, edit }: WorkViewProps & {
           </>}
         />
       </Section>
+      {resumeModal}
+      </div>
     )
   }
 
@@ -495,6 +513,7 @@ export function JobsView({ matches, rows, idx, select, edit }: WorkViewProps & {
 
   return (
     <div className="flex flex-col gap-6 min-w-0">
+      {jobMatchSection}
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)] gap-5 items-start min-w-0">
         <Section name="jobs-evidence" accent="var(--series-3)">
           <SectionHead title="成果与经历证据池" icon={ShieldCheck} accent="var(--series-3)"
@@ -616,6 +635,7 @@ export function JobsView({ matches, rows, idx, select, edit }: WorkViewProps & {
           )}
         </Section>
       )}
+      {resumeModal}
     </div>
   )
 }
