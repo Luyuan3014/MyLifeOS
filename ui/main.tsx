@@ -1,11 +1,10 @@
 import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from "react"
 import {createRoot} from "react-dom/client"
-import {ArrowRight, BookOpen, Check, FolderOpen, History, Layers, Plus, Search, Sparkles, SquarePen, X} from "lucide-react"
+import {ArrowRight, BookOpen, FolderOpen, History, Layers, Plus, Search, Sparkles, SquarePen, X} from "lucide-react"
 import jura from "@fontsource-variable/jura/files/jura-latin-wght-normal.woff2"
 import geist from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2"
 import {EmptyState, PageHeader, PageShell} from "./pulse/chrome"
 import {Section, SectionHead, Capsule, Dot} from "./pulse/marks"
-import {HaloDial, Radial, DialLabel, arc} from "./pulse/HaloDial"
 import {bridge, type SaveValues, type Snapshot, type SnapshotRecord} from "./bridge"
 import {AchievementsPage, AchievementEditor, seedForEdit, seedForNew, type AchFormSeed} from "./achievements"
 import {Today} from "./today"
@@ -21,8 +20,6 @@ try {
     document.fonts.add(new FontFace(name, "url(" + url + ")", {weight: "300 700"}))
 } catch { /* system fallbacks in --jura / --mono */ }
 
-const day = (date: Date) => date.toLocaleDateString("zh-CN", {year: "numeric", month: "long", day: "numeric", weekday: "long"})
-const time = (date: Date) => date.toTimeString().slice(0, 5)
 const warning = "var(--series-4)"
 const status = (r: SnapshotRecord) => statusOf(r)
 const createdLabel = (value: string) => value ? value.slice(0, 16).replace("T", " ") : "时间未知"
@@ -127,26 +124,6 @@ function Editor({original, book, rows, all, cancel, saved}: {
         </div>
       </form>
     </dialog>
-  )
-}
-
-function Clock({now}: {now: Date}) {
-  const angle = (now.getHours() % 12 + now.getMinutes() / 60) * 30
-  return (
-    <div className="orbit">
-      <HaloDial label={"本地时间 " + time(now)} value={time(now)} caption={day(now)} sub="LOCAL TIME">
-        {Array.from({length: 120}, (_, i) => (
-          <Radial key={i} phi={i * 3} r0={i % 10 ? 154 : 147} r1={i % 10 ? 159 : 167}
-            opacity={i % 10 ? 0.65 : 1} stroke={i % 10 ? "var(--pewter)" : "var(--halo)"} width={i % 10 ? 1 : 2} />
-        ))}
-        {[12, 3, 6, 9].map(n => <DialLabel key={n} phi={n * 30} r={193} mono>{String(n).padStart(2, "0")}</DialLabel>)}
-        {["var(--series-6)", "var(--series-2)", "var(--series-5)", "var(--series-4)"].map((color, i) => (
-          <path key={i} d={arc(173, i * 90 + 3, i * 90 + 87)} fill="none" stroke={color} strokeWidth={4} opacity=".85" />
-        ))}
-        <path d={arc(135, 0, angle)} fill="none" stroke="var(--hand)" strokeWidth={6} />
-        <Radial phi={angle} r0={101} r1={183} stroke="var(--hand)" width={3} />
-      </HaloDial>
-    </div>
   )
 }
 
@@ -486,25 +463,16 @@ function App() {
         </main>
       ) : (
         <main id="content" tabIndex={-1} className="landing outline-none focus:outline-none">
-          <div className="min-w-0">
-            <Capsule color="var(--series-6)"><Dot color="var(--series-6)" glow /> 本地档案</Capsule>
-            <h1 className="mt-6 mb-4 text-[34px] sm:text-[44px] font-light leading-tight text-halo">打开我的档案</h1>
-            <p className="m-0 text-ash text-[15.5px] leading-8 max-w-xl">
-              选择已有档案继续记录。首次使用时，选择一个空文件夹，确认后建立档案；所有正文以 Markdown 明文保存在你的设备上。
-            </p>
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <button type="button" className="action primary px-6 py-3" disabled={!ready || busy} onClick={choose}>
-                <FolderOpen size={18} />{busy ? "正在选择…" : "选择档案文件夹"}<ArrowRight size={16} />
-              </button>
-              {!ready && <span className="text-sm text-ash">请在 MyLifeOS 桌面应用中打开以访问本地目录。</span>}
-            </div>
-            <ul className="mt-8 pl-0 list-none space-y-2.5 text-sm text-ash">
-              <li className="flex items-center gap-2"><Check size={15} className="text-halo shrink-0" />修订生成新版本，历史版本与精确引用保留</li>
-              <li className="flex items-center gap-2"><Check size={15} className="text-halo shrink-0" />经历可整理为可核对成果，依据不足时如实提示</li>
-              <li className="flex items-center gap-2"><Check size={15} className="text-halo shrink-0" />右上角可切换 26 套主题的深浅模式</li>
-            </ul>
+          <div className="welcome-card">
+            <p className="welcome-eyebrow">本地个人档案</p>
+            <h1>打开我的档案</h1>
+            <p className="welcome-copy">选择已有档案，或选一个空文件夹开始。内容只保存在本机。</p>
+            <button type="button" className="action primary welcome-primary" disabled={!ready || busy} onClick={choose}>
+              <FolderOpen size={18} />{busy ? "正在选择…" : "选择档案文件夹"}<ArrowRight size={16} />
+            </button>
+            {!ready && <p className="welcome-note">请在 MyLifeOS 桌面应用中打开以访问本地目录。</p>}
+            <p className="welcome-foot">Markdown 明文 · 修订保留历史版本 · 支持 26 套主题</p>
           </div>
-          <Clock now={now} />
         </main>
       )}
 
