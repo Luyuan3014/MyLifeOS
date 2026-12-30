@@ -246,7 +246,7 @@ function AchievementCard({a, all, select, onEdit}: {
   onEdit: (a: AchievementView) => void
 }) {
   const accent = accentForStatus(a.status)
-  return <Section name={`achievement-${a.key}`} accent={accent}>
+  return <Section name={`achievement-${a.key}`} accent={accent} id={`ach-${a.key}`}>
     <SectionHead icon={BriefcaseBusiness} accent={accent} title={a.draft || "（尚未填写行动与结果）"}
       meta={`v${a.version}`}
       actions={<>
@@ -740,14 +740,28 @@ export function AchievementDashboard({ list, select, onEdit }: {
   )
 }
 
-export function AchievementsPage({book, all, select, onNew, onEdit}: {
+export function AchievementsPage({book, all, select, onNew, onEdit, initial}: {
   book: Snapshot
   all: Record<string, SnapshotRecord>
   select: (key: string) => void
   onNew: (sourceKey: string | null) => void
   onEdit: (a: AchievementView) => void
+  initial?: string | null
 }) {
   const list = book.achievements ?? []
+  const focusedInitial = useRef<string | null>(null)
+  useEffect(() => {
+    if (!initial || focusedInitial.current === initial || !book.achievements?.some(a => a.key === initial)) return
+    focusedInitial.current = initial
+    const id = requestAnimationFrame(() => {
+      const el = document.getElementById(`ach-${initial}`)
+      if (!el) return
+      el.scrollIntoView({block: "start", behavior: "auto"})
+      el.setAttribute("tabindex", "-1")
+      el.focus({preventScroll: true})
+    })
+    return () => cancelAnimationFrame(id)
+  }, [book, initial])
   const expLatest = (book.latest || []).map(k => all[k]).filter(r => r && r.kind === "经历").sort((a, b) => (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0)).slice(0, 6)
   return <>
     <PageHeader icon={BriefcaseBusiness} title="经历成果与证据" subtitle="从已有经历手工整理个人行动与结果 · 本地离线 · 无 AI、无导出" actions={<>

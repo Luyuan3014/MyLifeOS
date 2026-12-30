@@ -31,7 +31,7 @@ const mod = require(outfile)
 after(() => rmSync(temp, {recursive: true, force: true}))
 
 const {THEMES, readChoice, balancedColumns, lastRowSpan, stepInGrid,
-  searchLatest, versionsOf, fuzzyScore, recordMatchScore, buildPaletteResults} = mod
+  searchLatest, versionsOf, fuzzyScore, recordMatchScore, buildPaletteResults, headingOf} = mod
 
 const fakeRecord = (over) => ({
   uid: "u1", version: 1, kind: "经历", created: "2026-12-20T09:30:00",
@@ -203,4 +203,12 @@ test("main shell obeys integration contract and leaves CSP unchanged", () => {
   assert.ok(haloCss.includes("--alarm-ink: color-mix(in srgb, var(--flare) 65%, var(--halo));"))
   assert.ok(haloCss.includes("--warn-ink: color-mix(in srgb, var(--warn) 65%, var(--halo));"))
   assert.ok(haloCss.includes("--ink-3: color-mix(in srgb, var(--pewter) 10%, var(--ash));"))
+})
+
+test("headingOf 对严格行动记录显示本人填写的重点，其他记录保持首行", () => {
+  const actionBody = "【MyLifeOS 今日行动 v1】\n- 重点：改好简历\n- 下一步：写第一条经历\n- 状态：进行中\n- 回看："
+  assert.equal(headingOf(fakeRecord({ kind: "项目", body: actionBody })), "改好简历")
+  assert.equal(headingOf(fakeRecord({ kind: "项目", body: "普通项目第一行\n" + actionBody })), "普通项目第一行")
+  assert.equal(headingOf(fakeRecord({ kind: "经历", body: actionBody })), "【MyLifeOS 今日行动 v1】")
+  assert.equal(headingOf(fakeRecord({ kind: "项目", body: "【MyLifeOS 今日行动 v1】\n- 重点：缺字段" })), "【MyLifeOS 今日行动 v1】")
 })

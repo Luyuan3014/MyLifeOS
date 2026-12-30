@@ -7,6 +7,9 @@ import {
   buildArchiveParts, isAchievementRecord, capabilityGroups, capabilityBucket, completenessStats,
   evidenceBreakdown, gapGroups, achievementMatrix, achievementStatuses,
   initialDayClock, resolveSelectedDay, applyDayPick, reconcileDayClock, applyHourSelect, applyHourHover,
+  ACTION_HEADER, ACTION_STATUSES, localDayDiff, validateActionValues, formatActionBody, parseActionBody,
+  isActionRecord, actionTitle, latestKeyMap, buildActionItems, buildRecentProgress, buildStaleReminders,
+  RECENT_PROGRESS_DAYS, STALE_GOAL_DAYS, STALE_ACTION_DAYS,
 } from "./todayModel.ts"
 
 const localIso = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min, 0, 0).toISOString()
@@ -267,4 +270,170 @@ test("Today 跨午夜跟随与手动历史日保留、回今天及切日清小�
   const pickTodayCol = applyDayPick(applyHourSelect(backToday, 9), k3, k3)
   assert.equal(pickTodayCol.pickedDay, null)
   assert.equal(pickTodayCol.hour, null)
+})
+
+function actionRec(o = {}) {
+  const status = o.status || "进行中"
+  const focus = o.focus ?? "完成简历初稿"
+  const next = o.next ?? "重写第一条项目经历"
+  const review = o.review ?? ""
+  const body = o.body ?? `【MyLifeOS 今日行动 v1】\n- 重点：${focus}\n- 下一步：${next}\n- 状态：${status}\n- 回看：${review}`
+  return rec({ kind: "项目", ...o, body })
+}
+
+test("今日行动：严格格式生成、校验与识别，不误认无关原文也不冒充成果", () => {
+  const body = formatActionBody({ focus: "  改简历\n第一行  ", next: "发给朋友\n看一眼", status: "进行中", review: "" })
+  assert.equal(body, `${ACTION_HEADER}\n- 重点：改简历 第一行\n- 下一步：发给朋友 看一眼\n- 状态：进行中\n- 回看：`)
+  assert.deepEqual(parseActionBody(body), { focus: "改简历 第一行", next: "发给朋友 看一眼", status: "进行中", review: "" })
+  assert.deepEqual(parseActionBody(body.replace(/\n/g, "\r\n")), { focus: "改简历 第一行", next: "发给朋友 看一眼", status: "进行中", review: "" })
+  const doneBody = formatActionBody({ focus: "改简历", next: "发给朋友", status: "已完成", review: "朋友已反馈" })
+  assert.equal(parseActionBody(doneBody).status, "已完成")
+  assert.equal(parseActionBody(doneBody).review, "朋友已反馈")
+  assert.equal(validateActionValues({ focus: " ", next: "做", status: "进行中" }), "请填写今日重点。")
+  assert.equal(validateActionValues({ focus: "做", next: "", status: "进行中" }), "请填写下一步行动。")
+  assert.equal(validateActionValues({ focus: "做", next: "做", status: "待定" }), "请选择明确的行动状态（进行中或已完成）。")
+  assert.throws(() => formatActionBody({ focus: "", next: "做", status: "进行中", review: "" }))
+
+  const okRec = actionRec({ uid: "act", body })
+  assert.equal(isActionRecord(okRec), true)
+  assert.equal(isAchievementRecord(okRec), false)
+  assert.equal(recordTitle(okRec), "改简历 第一行")
+  assert.equal(actionTitle(okRec), "改简历 第一行")
+
+  // 仅首行完整等于标记且四行精确匹配才算行动
+  assert.equal(isActionRecord(rec({ kind: "经历", body })), false, "其他类型不识别")
+  assert.equal(isActionRecord(rec({ kind: "项目", body: `说明\n${body}` })), false, "标记不在首行不识别")
+  assert.equal(isActionRecord(rec({ kind: "项目", body: `${ACTION_HEADER}\n- 重点：x\n- 下一步：y\n- 回看：` })), false, "缺字段不识别")
+  assert.equal(isActionRecord(rec({ kind: "项目", body: `${ACTION_HEADER}\n- 重点：x\n- 下一步：y\n- 状态：待定\n- 回看：` })), false, "状态不明确不识别")
+  assert.equal(isActionRecord(rec({ kind: "项目", body: `${body}\n额外一行` })), false, "多余内容不识别")
+  assert.equal(isActionRecord(rec({ kind: "项目", body: `${ACTION_HEADER} 说明\n- 重点：x\n- 下一步：y\n- 状态：进行中\n- 回看：` })), false, "首行带额外文字不识别")
+  const ach = rec({ kind: "项目", body: "【MyLifeOS 成果整理 v1】\n- 个人行动：写清单\n- 结果：交付\n- 量化依据：\n- 能力判断：" })
+  assert.equal(isActionRecord(ach), false)
+  assert.equal(isAchievementRecord(ach), true)
+  assert.ok(ACTION_STATUSES.includes("已完成"))
+})
+
+test("今日行动：状态转换、跨日保留、旧版保留与精确依据", () => {
+  const today = new Date(2026, 11, 29, 10, 0)
+  const todayKey = localDayKey(today)
+  const v1 = actionRec({ uid: "a1", version: 1, key: "a1.1", created: localIso(2026, 12, 20, 9, 0), focus: "投递简历", next: "改第一条", status: "进行中" })
+  const basisOld = rec({ uid: "g", version: 1, key: "g.1", kind: "目标", created: localIso(2026, 12, 1, 9, 0), body: "换成产品岗" })
+  const basisNew = rec({ uid: "g", version: 2, key: "g.2", kind: "目标", created: localIso(2026, 12, 28, 9, 0), body: "换成产品岗（更新）" })
+  const all1 = { "a1.1": v1, "g.1": basisOld, "g.2": basisNew }
+  const active1 = buildActionItems([v1], all1)
+  assert.deepEqual(active1.done, [])
+  assert.equal(active1.active.length, 1)
+  assert.equal(active1.active[0].status, "进行中")
+  assert.equal(active1.active[0].dayKey, "2026-12-20")
+  assert.equal(localDayDiff(active1.active[0].dayKey, todayKey), 9, "未完成行动跨日保留，不按日期自动完成")
+
+  // 关联精确旧版依据：保留 g.1 并标明非最新，缺失链接单独标记
+  const withLink = actionRec({ uid: "a2", version: 1, key: "a2.1", created: localIso(2026, 12, 29, 8, 0), status: "进行中", links: ["g.1", "gone.1", "a1.1"] })
+  const all2 = { ...all1, "a2.1": withLink }
+  const active2 = buildActionItems([v1, withLink], all2).active
+  const a2 = active2.find(i => i.key === "a2.1")
+  assert.ok(a2)
+  assert.deepEqual(a2.links.map(l => [l.key, l.missing, l.isLatest, l.latestKey]), [
+    ["g.1", false, false, "g.2"],
+    ["gone.1", true, false, undefined],
+    ["a1.1", false, true, "a1.1"],
+  ])
+  assert.equal(latestKeyMap(all2).get("g"), "g.2")
+
+  // 完成后修订：同 uid 追加 v2，旧 v1 仍在 all，最新列表只出现已完成项与回看结果
+  const v2 = actionRec({ uid: "a1", version: 2, key: "a1.2", created: localIso(2026, 12, 29, 9, 30), focus: "投递简历", next: "改第一条", status: "已完成", review: "已投出 3 家" })
+  const all3 = { ...all1, "a1.1": v1, "a1.2": v2, "g.2": basisNew }
+  const res3 = buildActionItems([v1, v2], all3)
+  assert.equal(res3.active.length, 0)
+  assert.equal(res3.done.length, 1)
+  assert.equal(res3.done[0].key, "a1.2")
+  assert.equal(res3.done[0].review, "已投出 3 家")
+  assert.equal(all3["a1.1"].body, v1.body, "旧版本不被覆盖")
+
+  // 继续下一步：创建新行动并关联上一行动与依据精确版本
+  const follow = actionRec({ uid: "a3", version: 1, key: "a3.1", created: localIso(2026, 12, 29, 9, 45), focus: "投递简历", next: "补齐作品集链接", status: "进行中", links: ["a1.2", "g.1"] })
+  const res4 = buildActionItems([v2, follow], { ...all3, "a3.1": follow })
+  assert.equal(res4.done.length, 1)
+  assert.equal(res4.active.length, 1)
+  assert.equal(res4.active[0].key, "a3.1")
+  assert.equal(res4.active[0].links[0].key, "a1.2")
+  assert.equal(res4.active[0].links[0].isLatest, true)
+})
+
+test("今日行动：空库、无行动档案、无效记录与需处理/成果隔离", () => {
+  const empty = buildActionItems([], {})
+  assert.deepEqual(empty, { active: [], done: [] })
+  const plain = [
+    rec({ uid: "p", version: 1, kind: "项目", body: "普通项目正文，不是行动" }),
+    rec({ uid: "e", version: 1, kind: "经历", body: "普通经历" }),
+    rec({ uid: "bad", version: 1, kind: "项目", body: "【MyLifeOS 今日行动 v1】\n但格式不对" }),
+  ]
+  assert.deepEqual(buildActionItems(plain, Object.fromEntries(plain.map(r => [r.key, r]))), { active: [], done: [] })
+  // 行动记录不进入需处理/复核列表，也不被识别为成果
+  const processed = actionRec({ uid: "act", version: 1, key: "act.1", created: localIso(2026, 12, 20, 9, 0), links: ["e.1"] })
+  const all = { "act.1": processed, "e.1": plain[1] }
+  assert.equal(isAchievementRecord(processed), false)
+  assert.deepEqual(buildReviewItems([processed], all, []), [])
+  // 无效 created 不进入提醒或近期推进
+  const invalidTime = actionRec({ uid: "x", version: 1, key: "x.1", created: "不是时间" })
+  assert.equal(buildActionItems([invalidTime], { "x.1": invalidTime }).active[0].dayKey, "")
+  assert.deepEqual(buildStaleReminders([invalidTime], new Date(2026, 11, 29, 10, 0)), [])
+})
+
+test("近期推进：按本地区间筛选项目/求职，排除行动与旧记录", () => {
+  const now = new Date(2026, 11, 29, 10, 0)
+  const rows = [
+    rec({ uid: "p1", key: "p1.1", kind: "项目", created: localIso(2026, 12, 29, 9, 0), body: "项目 A" }),
+    rec({ uid: "j1", key: "j1.1", kind: "求职", version: 2, created: localIso(2026, 12, 24, 9, 0), body: "岗位 B" }),
+    rec({ uid: "p13", key: "p13.1", kind: "项目", created: localIso(2026, 12, 16, 23, 59), body: "第 13 天项目" }),
+    rec({ uid: "p14", key: "p14.1", kind: "项目", created: localIso(2026, 12, 15, 0, 1), body: "第 14 天项目" }),
+    rec({ uid: "p2", key: "p2.1", kind: "项目", created: localIso(2026, 12, 10, 9, 0), body: "项目 C（过旧）" }),
+    rec({ uid: "e1", key: "e1.1", kind: "经历", created: localIso(2026, 12, 29, 8, 0), body: "经历" }),
+    actionRec({ uid: "act", key: "act.1", created: localIso(2026, 12, 29, 8, 30) }),
+    rec({ uid: "bad", key: "bad.1", kind: "项目", created: "坏时间", body: "坏" }),
+  ]
+  const items = buildRecentProgress(rows, now)
+  assert.deepEqual(items.map(i => i.key), ["p1.1", "j1.1", "p13.1"])
+  assert.equal(items[0].days, 0)
+  assert.equal(items[1].days, 5)
+  assert.equal(items[2].days, 13, "含今天的 14 个自然日包含第 13 天")
+  assert.equal(items.some(i => i.key === "p14.1"), false, "第 14 天（age=14）已在 14 天窗口外")
+  assert.equal(items[1].title, "岗位 B")
+  assert.equal(items.some(i => i.key === "act.1"), false)
+  assert.deepEqual(buildRecentProgress([], now), [])
+  assert.equal(RECENT_PROGRESS_DAYS, 14)
+})
+
+test("长期未更新提醒：目标与进行中行动按本地保存日期给可解释口径", () => {
+  const now = new Date(2026, 11, 29, 10, 0)
+  const rows = [
+    rec({ uid: "g1", key: "g1.1", kind: "目标", created: localIso(2026, 12, 14, 9, 0), body: "三个月内换到产品岗" }),
+    rec({ uid: "g2", key: "g2.1", kind: "目标", created: localIso(2026, 12, 20, 9, 0), body: "保持运动" }),
+    rec({ uid: "g3", version: 1, key: "g3.1", kind: "目标", created: localIso(2026, 11, 20, 9, 0), body: "旧版目标" }),
+    rec({ uid: "g3", version: 2, key: "g3.2", kind: "目标", created: localIso(2026, 12, 28, 9, 0), body: "刚更新的目标" }),
+    actionRec({ uid: "a1", key: "a1.1", created: localIso(2026, 12, 21, 9, 0), focus: "整理作品集", next: "补两张图", status: "进行中" }),
+    actionRec({ uid: "a2", key: "a2.1", created: localIso(2026, 12, 28, 9, 0), focus: "近期行动", next: "做", status: "进行中" }),
+    actionRec({ uid: "a3", key: "a3.1", created: localIso(2026, 11, 1, 9, 0), focus: "早已完成", next: "做", status: "已完成", review: "完成" }),
+  ]
+  const items = buildStaleReminders(rows, now)
+  assert.deepEqual(items.map(i => i.key).sort(), ["a1.1", "g1.1"])
+  const goal = items.find(i => i.key === "g1.1")
+  assert.equal(goal.sourceLabel, "目标")
+  assert.equal(goal.days, 15)
+  assert.ok(goal.message.includes("保存日 2026-12-14"))
+  assert.ok(goal.message.includes("阈值 14 天"))
+  assert.ok(goal.message.includes("仅提示补记进展"))
+  const action = items.find(i => i.key === "a1.1")
+  assert.equal(action.sourceLabel, "行动 / 承诺")
+  assert.equal(action.days, 8)
+  assert.ok(action.message.includes("保存日 2026-12-21"))
+  assert.ok(action.message.includes("阈值 7 天"))
+  assert.ok(!items.some(i => i.key === "g3.1" || i.key === "g3.2"), "同一目标只按最新版计算")
+  assert.deepEqual(buildStaleReminders([], now), [])
+  assert.equal(STALE_GOAL_DAYS, 14)
+  assert.equal(STALE_ACTION_DAYS, 7)
+  // 未完成跨日保留但日期按本地日历日计算
+  assert.equal(localDayDiff("2026-12-29", "2026-12-29"), 0)
+  assert.equal(localDayDiff("2026-12-28", "2026-12-29"), 1)
+  assert.ok(Number.isNaN(localDayDiff("bad", "2026-12-29")))
 })

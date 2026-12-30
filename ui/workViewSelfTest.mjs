@@ -357,4 +357,7 @@ test("SSR 渲染：空档案与搜索筛选为空时给出可操作引导且无�
 
 test("titleOf 对成果整理正文跳过规范标题行，取个人行动", () => {
   assert.equal(titleOf(ach1Rec), "虚构：重构订单导出链路")
+  const actionRec = rec({ uid: "f000000000000099", kind: "项目", body: "【MyLifeOS 今日行动 v1】\n- 重点：改好简历\n- 下一步：写第一条\n- 状态：进行中\n- 回看：" })
+  assert.equal(titleOf(actionRec), "改好简历")
+  assert.equal(titleOf(rec({ uid: "f000000000000098", kind: "经历", body: "【MyLifeOS 今日行动 v1】\n- 重点：不误认" })), "【MyLifeOS 今日行动 v1】")
 })

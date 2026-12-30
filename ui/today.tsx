@@ -12,9 +12,10 @@ import { PageHeader } from "./pulse/chrome"
 import { Capsule, Dot, Section, SectionHead, SegmentBar, tint, type Part } from "./pulse/marks"
 import type { AchievementView, Snapshot, SnapshotRecord } from "./bridge"
 import { TodayDayRing, WeekBars, Expander } from "./todayCharts"
+import { ActionCenter, QuickCapture, RecentProgressSection, StaleRemindersSection, type TodaySave } from "./todayActions"
 import {
   kindColor, kindLabel, agoLabel, localDayKey, localClockLabel, localDateTimeLabel, recordTitle, hourBucketsForDay,
-  collectVersionEvents, buildWeekDays, buildReviewItems, buildFocusItems, buildArchiveParts, isAchievementRecord,
+  collectVersionEvents, buildWeekDays, buildReviewItems, buildFocusItems, buildArchiveParts, isAchievementRecord, buildActionItems,
   formatDayHeading, initialDayClock, resolveSelectedDay, applyDayPick, reconcileDayClock, applyHourSelect, applyHourHover,
   type VersionEvent, type ReviewItem, type FocusItem,
 } from "./todayModel"
@@ -37,6 +38,7 @@ export type TodayProps = {
   select: (key: string) => void
   book?: Snapshot | null
   all?: Record<string, SnapshotRecord>
+  save: TodaySave
 }
 
 const iconOf = (kind: string): LucideIcon => KIND_ICON[kind] || SquarePen
@@ -195,7 +197,7 @@ function FocusRow({ item, nowMs, select, achievements }: {
 }
 
 function ReviewRow({ item, all, nowMs, select, view }: {
-  item: ReviewItem; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string) => void
+  item: ReviewItem; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string, key?: string | null) => void
 }) {
   const [open, setOpen] = useState(false)
   const statusColor = item.statusLabel === "待确认" ? "var(--series-1)" : item.statusLabel === "待补充" ? "var(--series-2)" : "var(--series-4)"
@@ -220,7 +222,7 @@ function ReviewRow({ item, all, nowMs, select, view }: {
           className="px-2 py-0.5 rounded font-semibold cursor-pointer"
           style={{ background: tint(statusColor, 20), color: "var(--halo)" }}>打开</button>
         {item.source === "achievement" && (
-          <button type="button" onClick={() => view("成果")}
+          <button type="button" onClick={() => view("成果", item.selectKey)}
             className="px-2 py-0.5 rounded font-semibold cursor-pointer"
             style={{ background: tint("var(--series-3)", 18), color: "var(--halo)" }}>去成果核对</button>
         )}
@@ -275,7 +277,7 @@ function ReviewRow({ item, all, nowMs, select, view }: {
 }
 
 function ReviewList({ items, all, nowMs, select, view }: {
-  items: ReviewItem[]; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string) => void
+  items: ReviewItem[]; all: Record<string, SnapshotRecord>; nowMs: number; select: (key: string) => void; view: (page: string, key?: string | null) => void
 }) {
   const [openAll, setOpenAll] = useState(false)
   const shown = openAll ? items : items.slice(0, 3)
@@ -324,7 +326,7 @@ function MotionRow({ e, nowMs, latestSet, achievements, onOpen }: {
   )
 }
 
-export function Today({ now, rows = [], parts = [], edit, view, select, book, all }: TodayProps) {
+export function Today({ now, rows = [], parts = [], edit, view, select, book, all, save }: TodayProps) {
   const safeRows = Array.isArray(rows) ? rows : []
   const safeAll = useMemo(() => {
     if (all && Object.keys(all).length > 0) return all
@@ -363,6 +365,7 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
   const days = useMemo(() => buildWeekDays(events, now, 7), [events, now])
   const review = useMemo(() => buildReviewItems(safeRows, safeAll, achievements), [safeRows, safeAll, achievements])
   const focus = useMemo(() => buildFocusItems(safeRows, safeAll, book?.latest, 2), [safeRows, safeAll, book?.latest])
+  const actionItems = useMemo(() => buildActionItems(safeRows, safeAll), [safeRows, safeAll])
   const todayEvents = useMemo(() => events.filter(e => e.dayKey === todayKey), [events, todayKey])
 
   const archiveParts: Part[] = useMemo(() => {
@@ -387,6 +390,20 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
         {invalid.length > 0 && <Capsule color="var(--series-4)" title="部分版本的保存时间无法解析，未计入时间图">时间异常 {invalid.length}</Capsule>}
         <button type="button" className="action primary" onClick={() => edit({ kind: "经历" })}><Plus size={16} />新记录</button>
       </>} />
+
+      <div data-today-hero className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] items-start gap-4 min-w-0">
+        <ActionCenter rows={safeRows} all={safeAll} achievements={achievements} active={actionItems.active} done={actionItems.done}
+          save={save} select={select} todayKey={todayKey} />
+        <div className="flex flex-col gap-4 min-w-0">
+          <QuickCapture save={save} select={select} />
+          <Section name="review" accent={reviewAccent}>
+            <SectionHead title="待处理判断与成果" icon={ListChecks} accent={reviewAccent} meta={review.length ? `${review.length} 项` : undefined} />
+            {review.length === 0
+              ? <div className="flex items-center gap-2 text-xs text-ash"><CheckCircle2 size={15} className="shrink-0" style={{ color: "var(--series-3)" }} /><span>暂无待复核、待确认判断或待核对成果</span></div>
+              : <ReviewList items={review} all={safeAll} nowMs={nowMs} select={select} view={view} />}
+          </Section>
+        </div>
+      </div>
 
       <div data-today-grid className="grid grid-cols-1 md:grid-cols-2 min-[1120px]:grid-cols-[minmax(0,0.95fr)_minmax(0,1.2fr)_minmax(0,1.05fr)] items-start gap-4 min-w-0">
         {/* DOM 前两张 = 桌面中列（order-2）与 md 首行：24h 表盘 + 周视图；手机最前 */}
@@ -492,15 +509,8 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
           </Section>
         </div>
 
-        {/* 桌面右列（order-3）：需处理 + 近期动态 + 重点与缘由 */}
+        {/* 桌面右列（order-3）：近期动态 + 重点与缘由 + 近期推进 + 长期未更新提醒 */}
         <div className={`${stackCls} min-[1120px]:order-3`} data-today-stack="right">
-          <Section name="review" accent={reviewAccent}>
-            <SectionHead title="需处理事项" icon={ListChecks} accent={reviewAccent} meta={review.length ? `${review.length} 项` : undefined} />
-            {review.length === 0
-              ? <div className="flex items-center gap-2 text-xs text-ash"><CheckCircle2 size={15} className="shrink-0" style={{ color: "var(--series-3)" }} /><span>暂无待复核或待确认的事项</span></div>
-              : <ReviewList items={review} all={safeAll} nowMs={nowMs} select={select} view={page => view(page)} />}
-          </Section>
-
           <Section name="motion" accent="var(--series-2)">
             <SectionHead title="近期动态" icon={History} accent="var(--series-2)"
               meta={events.length ? `${events.length} 次保存` : undefined}
@@ -550,6 +560,8 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
               </>
             )}
           </Section>
+          <RecentProgressSection rows={safeRows} now={now} select={select} />
+          <StaleRemindersSection rows={safeRows} now={now} select={select} />
         </div>
       </div>
 
@@ -559,7 +571,10 @@ export function Today({ now, rows = [], parts = [], edit, view, select, book, al
           <li>时间轴按版本「保存时间」（这一版写入的时刻，本机时区）统计，与记录里的「发生时间」分开；发生时间原文（如「小学时」）在详情中原样保留。</li>
           <li>圆环外圈每根刻度是一次保存、内圈刻度是修订版（第 2 版起），颜色对应记录类型；仅查看今天时显示指向当前时刻的指针。小时按钮与扇形都可用键盘或鼠标点选。</li>
           <li>档案分布每个编号只计最新版一次（「项目」包含成果整理记录）；保存活动按每一次版本保存计数，历史版本也可点开原文。</li>
-          <li>「重点与缘由」按保存时间取最近的目标与决策，不代排优先级；需处理与成果状态直接采用本地 Blood 核对结果。全部指标离线计算，无示例数据。</li>
+          <li>「重点与缘由」按保存时间取最近的目标与决策，不代排优先级；待处理判断与成果状态直接采用本地 Blood 核对结果。全部指标离线计算，无示例数据。</li>
+          <li>「今日重点与下一步」状态由本人选择，不按日期或文字猜测完成；未完成行动跨日保留，修订保留旧版。关联依据指向精确版本，依据有新版时保留旧引用并标「旧版」。</li>
+          <li>「一句话记经历」只保存正文；提交失败会保留输入。</li>
+          <li>「近期推进」按本地保存日期统计近 14 天的项目/求职；「长期未更新提醒」按本地保存日期提示满 14 天的目标与满 7 天的进行中行动/承诺，仅提示补记进展，不代表实际进度。</li>
         </ul>
       </details>
     </div>

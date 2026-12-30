@@ -102,6 +102,8 @@ try {
     # B. 发布标签守卫（仅在合成 git 仓库内创建测试引用）
     $gr = Join-Path $work 'guard-repo'
     Copy-VersionFixtures $gr
+    # 复制件由本测试固定到断言的 0.2.1，避免跟随仓库当前产品版本漂移
+    Invoke-VersionSync -RootDir $gr -Version '0.2.1' -Check $false | Out-Null
     [void](Invoke-FixtureGit $gr @('init', '-q'))
     [void](Invoke-FixtureGit $gr @('config', 'user.name', 'Fixture'))
     [void](Invoke-FixtureGit $gr @('config', 'user.email', 'fixture@example.invalid'))
