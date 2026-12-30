@@ -56,7 +56,9 @@ MyLifeOS/                       软件仓库，可单独克隆与替换
 │   ├── main.blood              桌面 EXE 入口
 │   ├── package.blood           宿主包、Windows 元数据与链接配置
 │   ├── webview_host.c          极薄 C WebView2 宿主与无覆盖改名原语
-│   └── webview_host.h          C ABI 与请求/正文上限
+│   ├── webview_host.h          C ABI 与请求/正文上限
+│   ├── ai_bridge.c             AI 配置凭据、URL 校验、WinHTTP 工作线程与流式回传
+│   └── ai_bridge.h             AI 桥视图、上限与宿主入口
 ├── ui/
 │   ├── main.tsx                会话状态、编辑对话框、10 个视图切换与档案库列表/详情（挂载各仪表盘带）
 │   ├── AppHeader.tsx / shellNav.tsx  三分组本地导航（键盘支持）与模糊匹配、版本列表工具
@@ -101,6 +103,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | --- | --- | --- |
 | 界面 [ui/main.tsx](ui/main.tsx)、[ui/bridge.ts](ui/bridge.ts) 及 ui/ 下视图组件 | 10 个中文视图与仪表盘带、列表详情、编辑与历史查看、Ctrl+K 本地查找、26 套深浅主题；桥请求类型、超时与选档不确定态保护 | 只读当前快照做展示与纯函数派生，不联网、不拼接文件路径或写盘；主题等界面偏好仅存 localStorage；选档不确定时阻止旧页面保存 |
 | 桌面宿主 [native/webview_host.c](native/webview_host.c)、[native/main.blood](native/main.blood) | WebView2 初始化与本地资源映射、系统目录/确认/另存文件对话框（`mylifeos_host_save_file`）、请求边界校验（含 `resume_preview`、`export_resume` 参数）、响应 UTF-16 转换与投递、失败兜底；从 EXE 同目录加载核心 DLL | 不写业务规则；不信任页面传入路径；另存对话框只在本人确认导出后弹出，宿主不自行写导出文件；禁用 DevTools、外部导航、新窗口、通用自动填充与密码保存；缺失 Runtime 显示中文错误与微软官方链接 |
+| AI 原生桥 [native/ai_bridge.c](native/ai_bridge.c)、[native/ai_bridge.h](native/ai_bridge.h) | 仅由 C 宿主拦截 `ai_config`、`ai_configure`、`ai_chat`、`ai_cancel`；单条 Windows 通用凭据原子保存地址、模型与密钥；WinHTTP 工作线程执行 OpenAI 兼容请求，分块回传原始响应体 Base64，支持取消、超时、并发与关窗清理 | 不经过 Blood 核心、不改档案格式；网页仍不能直接联网；只允许 https 或 http 回环地址，拒绝重定向、URL 凭据、查询/片段、头注入与非法参数；密钥不回传、不记录、不进入错误文本；未确认、配置不匹配或切换地址未重填密钥时不发起请求 |
 | 会话编排 [app/session.blood](app/session.blood)、[dll/main.blood](dll/main.blood) | 选档/保存编排、快照 JSON、会话提交与失败恢复、`Session.resume_preview` / `Session.export_resume` 复核与导出编排（`ExportDialog` 服务）、C 宿主适配 | 仅成功投递快照后提交选档会话；取消、失败或 trap 保留原会话；写前记录数量上限 10000；简历导出只在重新复核通过且与预览一致、路径校验通过后用无覆盖发布写出，不写档案记录文件 |
 | 档案核心 [core/archive.blood](core/archive.blood)、[main.blood](main.blood) | `Archive` 载入/保存/检索、`Record` 解析校验、路径隔离、版本/关联/复核与无覆盖原子发布 | 持有格式与写入不变量；不依赖界面、WebView2 或 AI；Blood 包仅声明 `.Fs/.Clock/.Random` |
 | 私人档案 [第 1 版格式](档案格式.md) | UTF-8 Markdown 文件、格式说明和可选附件 | 文件是原始依据；界面快照、统计结果及未来的索引都应能从档案重建；第 1 版格式保持不变 |
@@ -111,7 +114,7 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 
 **写入与修订。** 保存前重新校验目录、重读档案，检查修订依据仍为同类型的最新版本，并在写盘前拒绝超过 10000 个记录版本的档案。写完同目录唯一临时文件并落盘后，通过无覆盖 Win32 原子改名发布，目标已存在时拒绝覆盖。遇到路径失效、格式异常、引用缺失或版本冲突时停止写入并提示用户。修订只追加新版本。请求 JSON 上限 16 MiB、单条正文上限 8 MiB、关联最多 256 条；投递失败或 trap 时保存返回结果不确定提示。
 
-**桥与信任边界。** 页面运行在 `https://app.mylifeos.local` 的本地虚拟主机映射下（`DENY_CORS`），CSP 禁止外部连接、内联脚本与表单提交。宿主仅接受该 origin 的消息，校验 UTF-8、NUL、字段类型与长度上限，拒绝重入和重复响应；所有业务校验与写盘规则留在 Blood 核心。前端桥只暴露 `choose` 与 `save` 两个强类型方法，页面不能指定任意文件路径。
+**桥与信任边界。** 页面运行在 `https://app.mylifeos.local` 的本地虚拟主机映射下（`DENY_CORS`），CSP 禁止外部连接、内联脚本与表单提交。宿主仅接受该 origin 的消息，校验 UTF-8、NUL、字段类型与长度上限，拒绝重入和重复响应；档案校验与写盘由 Blood 核心负责。档案与简历操作使用 `choose`、`save`、`resume_preview`、`export_resume`，页面不能指定任意文件路径。AI 配置和对话由下述原生 AI 桥单独处理。
 
 **v0.2 经历成果首个迭代的桥边界。** 前端仍只调用 `choose` 与 `save`，`SaveValues` 五字段与 C 宿主消息校验完全不变。成果复用 `kind = "项目"` 保存：仅当正文首行完整等于 `【MyLifeOS 成果整理 v1】` 时识别为成果候选；`Archive.save` 写入侧严格校验四个固定字段行并拒写非法格式，`Archive.open`/`reload` 不因旧库中碰巧同名首行但格式不符的项目而阻塞（原文作为普通项目可读，成果视图标 `格式无效` 且 `ready=false`），首行带额外文字的旧项目仍按普通 `项目` 处理。数字与量化依据以当前有效原文为准，按数值与单位类别核对，量化依据中的原文外数字同样阻断已核对，但原文明确记载的比例结果（如效率提升 30%）不因缺少小时数据被误拦。`Snapshot.achievements` 由 Blood `build_achievements` 在生成快照时计算（含 `links` 原样保留、`evidence` 精确版本状态、`draft`、`status`、`ready`、`questions`）；仅成果记录的 `SnapshotRecord.review` 使用成果证据待复核判定，`Archive.needs_review` 与普通判断语义保持不变。
 
@@ -120,6 +123,8 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 **v0.2.3 岗位 JD 匹配边界。** 岗位 JD 复用 `kind = "求职"` 与既有 `choose`/`save` 桥（不新增后台、依赖或 `localStorage` 私人数据，也不迁移第 1 版档案格式）：仅当正文首行完整等于 `【MyLifeOS 岗位JD v1】` 时识别为岗位 JD 候选；`Archive.save` 写入侧调用 `validate_job_jd_body` 校验岗位名称、1–64 条要求与可选「- 核对：序号|已确认或待核实|精确版本编号列表」行，并要求核对编号属于 `links` 且指向经历原文或成果整理记录（非法时返回 `ArchiveError.Invalid` 拒写、不写文件）。`Archive.open`/`reload` 不因旧库中碰巧同首行但格式不符的求职记录阻塞打开。本地拆解（`decomposeJdText`）与候选匹配（`matchJobRequirements`）只在前端纯模型中基于当前快照做确定性规则派生：拆解剥离栏目标题与列表编号、可人工增删改；匹配按中文二元词与英文词重叠给出可解释「命中词」并优先排列当前可用依据，不生成总分或匹配百分比，也不按关键词猜测结果。要求状态由持久化的「核对」行与 `resolveLinkedEvidence` 实时计算：只有本人确认且所有关联依据均为当前有效的经历原文或「已核对」成果时才是「已支持」；有不可用依据或未确认时为「待核实」；无关联依据为「缺少证据」（界面明示不代表不具备能力）。旧链接保留并支持回看新旧原文后手工改引，改引或修改要求后重置本人确认，必须经 `saveToday` 显式保存为新版本才写入档案。
 
 **v0.2.3 简历工作台、内外分离与导出授权边界。** 简历草稿复用 `kind = "求职"` 与既有 `choose`/`save`（首行 `【MyLifeOS 简历草稿 v1】`，格式与拒写约束见[档案格式](档案格式.md)），可保存/重开/修订追加版本；初稿仅从「已核对」成果的本人填写行动与结果生成并保留经历链接，未获支持的要求留空待本人填写，不把岗位要求冒充为既有成果。前端桥在原有 `choose`/`save` 之外新增两个本地方法（方法名均不超过 15 字节，C 宿主 `validate_request` 与 DLL `parse_request` 双层严格校验字段数、类型、布尔值与长度上限）：`resume_preview`（params 仅含 `draft` 四字段对象，每个 item 含 `requirement/text/note/confirmed/links` 五字段且 `confirmed` 必须为布尔值）与 `export_resume`（另含 `expected_text` 与布尔 `confirmed`）；选档不确定时前端桥阻止二者发送。核心复核 `preview_resume(records, draft, extra_paths)` 是导出与预览的唯一来源：条目只有在 `confirmed=true`、所引依据全部为当前有效经历原文（`resolve_evidence` 可用）或当前最新「已核对」成果（`analyze_achievement` `ready` 且非旧版）时具备有效依据；条目中数字与效率/工时表述经 `check_claim_numbers`（复用成果引擎的 `extract_numbers`、单位类别与工时口径）对照当前有效原文核验；`scan_resume_privacy` 拦截档案「人物」名称（首行去括号/冒号前缀）、常见私人备注字样、`【MyLifeOS` 标记、精确版本编号或关联 uid、反斜杠/盘符/相对/附件路径及档案/软件目录字符串。导出文本 `export_text` 只由标题和通过的条目以 `- ` 列表拼接并以换行结尾（UTF-8 无 BOM），其他条目连同原因仅在前端内部核对区展示。`Session.export_resume` 依次校验：`confirmed == true` → 当前会话重算 `preview_resume` 满足 `ready` → `preview.export_text == expected_text`（防预览后修改 TOCTOU）→ 调 `ExportDialog.choose_save_path("简历.md")`（固定中性默认名，不取未经预览隐私核对的内部 `target_title`；由原生 `mylifeos_host_save_file` 弹出 `IFileSaveDialog`，取消返回 `cancelled` 且零落盘）→ `validate_export_target`（绝对路径、`.md`/`.txt`、拒绝 `档案格式.md`/记录编号文件名/系统保留设备名、父目录存在且解析后与 `app_root` 不重叠）→ `core.publish`（`PublishNoReplace` 临时文件写盘后无覆盖改名，清理失败临时文件）。冲突、路径越界或写失败返回明确错误，不覆盖已有文件、不修改会话档案。隐私自动识别基于规则而非语义理解，不保证识别人工未登记的自然人姓名或电话，故 UI 强制展示实际预览并要求本人单独勾选隐私确认后才能点击导出（确认状态在草稿变动、重新预览或导出后自动失效）。`host.lib` 导出清单在 `scripts/build.ps1` 与 `scripts/verify-bridge.ps1` 同步加入 `mylifeos_host_save_file`；桥回归在 `core_rollback_test.c` 中以桩模拟另存对话框并用真实核心 DLL 验证预览、隐私隔离、确认/不一致/取消/重复导出拒绝与字节一致落盘。
+
+**v0.3.0 原生 AI 桥边界。** 新增的 `ai_config`、`ai_configure`、`ai_chat`、`ai_cancel` 只由 C 宿主拦截并复用现有 `JsonCursor` 严格校验顶层与参数字段（拒绝缺字段、重复字段、额外字段、错误类型与越界长度），不进入 Blood 核心，既有档案桥契约、WebView2 本地虚拟域名映射与 CSP 均保持不变，页面仍不能直接联网。配置以一条 Windows 通用凭据（`MyLifeOS.AI`）保存规范化后的 `baseUrl`、`model` 与密钥，单次 `CredReadW` 得到完整快照、单次 `CredWriteW` 整体替换并校验总大小不超过 `CRED_MAX_CREDENTIAL_BLOB_SIZE`；`ai_config` 与 `ai_configure` 只返回 `{baseUrl,model,hasKey}`，密钥永不回传、不写日志、不拼入错误文本，读出的快照损坏时按未配置处理。`apiKey: null` 仅在同一规范化地址下保留已有密钥，地址变化必须重填非空密钥或显式传空串清除；清空地址与模型时同时删除凭据；请求在启动时从同一次读到的快照核对地址与模型并取密钥，切换地址与密钥在同一凭据中原子替换，不会把旧密钥带给新端点。服务地址仅接受 https 或 http 回环地址（`127.0.0.1`、`localhost`、`[::1]`），规范化时小写 scheme/host、去尾斜线，拒绝 URL 凭据、查询、片段、控制字符、空白、反斜杠、点段与非法百分号编码；`ai_chat` 还要求 `confirmed` 为 `true`、当前配置精确匹配、UTF-8 提示词不超过 16 KiB，POST 到 `baseUrl + /chat/completions`，请求体仅含 `model`、`stream:true`、`messages:[{role:"user",content:prompt}]`。网络请求在 WinHTTP 工作线程执行，主线程只做参数校验、快照读取与线程启动；禁用重定向，只接受 2xx 状态，不把服务端错误正文返回页面；成功响应体按读取到的原始字节块独立做标准 Base64，经 `{id,chunk}` 非终态消息投递，结束后发 `{id,ok:true,data:true}`，单请求原始响应累计不超过 1 MiB，最多同时进行 4 个请求，并设置请求总时限与 WinHTTP 超时。`ai_cancel {requestId}` 立即返回 `data:true`，移除活动请求并关闭对应 WinHTTP 请求句柄以中断阻塞中的发送/接收/读取，后续排队或迟到消息全部丢弃；关窗时取消全部活动请求、等待工作线程退出并清理已排队事件后再销毁窗口。`scripts/verify-ai-bridge.ps1` 以隔离的测试凭据名、本地模拟服务与真实构建产物验证 URL 与参数校验、单凭据原子替换、流式字节与 SSE/JSON 参考解析、重定向/HTTP 错误/超限/超时/取消/并发/关窗，以及跨进程配置与密钥持久化；测试不读取或改写真实用户凭据。
 
 **Pulse 视图与上游 UI 映射。** 下表为当前落地的展示层对应关系（来源相对上游 `Observability/src`）。仪表盘只是同一快照的不同读法，不产生新业务记录或后台状态。
 
@@ -182,5 +187,6 @@ MyLifeData/                     独立档案示例，不在软件仓库内
 | 历史可追溯 | 旧版可读，过期修订无法覆盖新内容，直接依据变化会提示复核；成果来源修订后保留旧链接待复核且只能手工修订换版；岗位 JD 与简历草稿修订保留历史版本，旧精确链接在原文更新后仍保留待复核且只能手工改引、改后须重新核对 | `test_evidence_and_revisions`、[会话测试](app/session_tests.blood)、[成果测试](core/achievement_tests.blood)、[JD 测试](core/jobmatch_tests.blood) 与 [简历测试](core/resume_tests.blood)、[简历会话测试](app/resume_session_tests.blood) 的两组改一组与保存重开用例 |
 | 脱离软件 | 移走软件副本并断网，只凭档案说明和普通编辑器能读原文、追溯版本、找到附件 | `test_portable_copy` 覆盖文件关系；独立发布目录离线验收另做 |
 | 迁移恢复 | 复制整个目录到新路径，用全新软件副本打开，逐项核对记录数、原文、历史、引用和附件 | `test_portable_copy` 覆盖档案层；独立发布副本离线修订与历史核对另做 |
+| AI 授权与凭据隔离 | 未配置、配置不匹配或未明确确认时不发起请求；密钥不回传、不入正文或错误、不随地址切换沿用旧密钥；取消与关窗后不再投递迟到消息 | [AI 桥专项验证](scripts/verify-ai-bridge.ps1) 的隔离凭据单元测试、真实本机模拟服务与桌面产物端到端用例 |
 
 涉及持久化格式、授权范围或模块职责的变更，应在同一批修改中更新本文、受影响的[格式说明](档案格式.md)及对应测试。[README](README.md) 保留使用入口，[开发方向](VISION.md) 维护产品路线。

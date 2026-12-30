@@ -135,6 +135,7 @@ function Get-CiStageSet([string]$Root, [string]$PwshExe, [string]$ReportDir, [st
             name = 'bridge-tests'
             run = ({
                 Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot 'scripts\verify-bridge.ps1'), '-ResultPath', (Join-Path $filterReport 'bridge-report.json')) $filterRoot
+                Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot 'scripts\verify-ai-bridge.ps1'), '-ResultPath', (Join-Path $filterReport 'ai-bridge-report.json')) $filterRoot
             }).GetNewClosure()
         },
         [ordered]@{
@@ -144,7 +145,7 @@ function Get-CiStageSet([string]$Root, [string]$PwshExe, [string]$ReportDir, [st
                 foreach ($testName in @('ci-package.test.ps1', 'protection.test.ps1', 'version-release.test.ps1', 'publish-release.test.ps1')) {
                     Invoke-NativeStep $filterPwsh @('-NoProfile', '-File', (Join-Path $filterRoot "scripts\tests\$testName")) $filterRoot
                 }
-                foreach ($uiTest in @('shell.test.mjs', 'todayModel.test.mjs', 'archiveSelfTest.mjs', 'workViewSelfTest.mjs', 'jobMatchSelfTest.mjs', 'resumeSelfTest.mjs')) {
+                foreach ($uiTest in @('shell.test.mjs', 'todayModel.test.mjs', 'archiveSelfTest.mjs', 'workViewSelfTest.mjs', 'jobMatchSelfTest.mjs', 'resumeSelfTest.mjs', 'aiSelfTest.mjs')) {
                     Invoke-NativeStep $nodeExe @((Join-Path $filterRoot "ui\$uiTest")) $filterRoot
                 }
             }).GetNewClosure()

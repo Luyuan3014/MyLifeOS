@@ -5,7 +5,7 @@ import {useCallback, useEffect, useRef, useState, type CSSProperties, type Keybo
 import {ChevronDown, FolderOpen, Search} from "lucide-react"
 import type {Snapshot} from "./bridge"
 import {ThemePicker} from "./ThemePicker"
-import {NAV_GROUPS, tabTitle, type NavGroup} from "./shellNav"
+import {NAV_GROUPS, type NavGroup} from "./shellNav"
 
 const BrandMark = () => (
   <svg viewBox="0 0 24 24" className="w-6 h-6 shrink-0" aria-hidden>
@@ -105,15 +105,15 @@ function GroupNav({groups, tab, counts, onTab}: {
   }
 
   return (
-    <div ref={rootRef} className="relative pb-2.5 pt-0.5">
+    <div ref={rootRef} className="relative pb-2.5">
       <nav aria-label="主导航" className="relative">
-        <ul className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:gap-1.5 list-none m-0 p-0">
+        <ul className="grid grid-cols-3 gap-1 sm:flex sm:flex-wrap sm:gap-1.5 list-none m-0 p-0">
           {groups.map(g => {
             const Icon = g.icon
             const lit = here?.id === g.id
             const isOpen = openId === g.id
             return (
-              <li key={g.id} className="min-w-0 sm:min-w-[148px]"
+              <li key={g.id} className="min-w-0 sm:min-w-[126px]"
                 style={{"--accent": g.accent} as CSSProperties}
                 onBlur={e => {
                   if (isOpen && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) setOpenId(null)
@@ -125,32 +125,28 @@ function GroupNav({groups, tab, counts, onTab}: {
                   aria-label={`${g.label}，${g.items.length} 个栏目${lit ? "，当前分组" : ""}`}
                   onClick={() => setOpenId(isOpen ? null : g.id)}
                   onKeyDown={e => onButtonKey(e, g.id)}
-                  className={"w-full flex items-center gap-1.5 sm:gap-2.5 rounded-md border min-h-[50px] sm:min-h-[44px] px-2 sm:px-3 text-left " +
+                  className={"w-full flex items-center gap-2 rounded-md border min-h-[36px] px-2.5 text-left transition-colors " +
                     (lit
-                      ? "border-[color:color-mix(in_srgb,var(--hand)_45%,transparent)] bg-[color:color-mix(in_srgb,var(--hand)_7%,transparent)] text-hand"
+                      ? "border-transparent bg-[var(--surface-3)] text-halo"
                       : isOpen
-                        ? "border-[color:var(--accent)] bg-[color:var(--surface-3)] text-halo"
-                        : "border-[color:color-mix(in_srgb,var(--accent)_28%,transparent)] text-bone hover:bg-[color:var(--surface-3)]")}>
-                  <Icon aria-hidden className="w-[18px] h-[18px] shrink-0" style={{color: lit ? "var(--hand)" : g.accent}} strokeWidth={1.7} />
-                  <span className="min-w-0 flex flex-col text-left">
-                    <span className={"text-[13.5px] sm:text-[14.5px] leading-5 whitespace-nowrap " + (lit ? "font-bold" : "font-semibold")}>{g.label}</span>
-                    <span className={"text-[12px] leading-4 truncate max-w-[78px] sm:max-w-[150px] " + (lit ? "text-hand font-semibold" : "text-pewter")}>
-                      {lit ? tabTitle(tab) : `${g.items.length} 个栏目`}
-                    </span>
-                  </span>
-                  <ChevronDown aria-hidden className={"ml-auto w-4 h-4 shrink-0 text-pewter max-sm:hidden " + (isOpen ? "rotate-180 text-halo" : "")} />
+                        ? "border-[color:var(--line-2)] bg-[var(--surface-3)] text-halo"
+                        : "border-transparent text-ash hover:bg-[var(--surface-3)] hover:text-halo")}>
+                  <Icon aria-hidden className="w-[16px] h-[16px] shrink-0" style={{color: lit ? "var(--hand)" : g.accent}} strokeWidth={1.7} />
+                  <span className={"text-[13.5px] leading-5 whitespace-nowrap " + (lit ? "font-bold" : "font-semibold")}>{g.label}</span>
+                  <span className="hidden sm:inline text-[11px] leading-4 text-pewter font-normal">{g.items.length}</span>
+                  <ChevronDown aria-hidden className={"ml-auto w-3.5 h-3.5 shrink-0 text-pewter " + (isOpen ? "rotate-180 text-halo" : "")} />
                 </button>
 
                 <div id={`pulse-nav-panel-${g.id}`} hidden={!isOpen}
                   ref={el => {if (el) panels.current.set(g.id, el); else panels.current.delete(g.id)}}
                   className="absolute left-0 right-0 top-full z-50 mt-1.5">
                   <div onKeyDown={onPanelKey}
-                    className="glass-raised rounded-lg px-2 py-2 sm:px-4 sm:py-3 overflow-y-auto overscroll-contain"
-                    style={{maxHeight: maxHeight ?? undefined, borderColor: `color-mix(in srgb, ${g.accent} 45%, transparent)`}}>
+                    className="glass-raised rounded-lg px-2 py-2 sm:px-3 sm:py-3 overflow-y-auto overscroll-contain"
+                    style={{maxHeight: maxHeight ?? undefined}}>
                     <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 px-2 pb-2 mb-1.5 border-b border-[color:var(--line-1)]">
                       <Icon aria-hidden className="self-center w-4 h-4 shrink-0" style={{color: g.accent}} />
-                      <span className="text-[16px] leading-6 font-bold text-halo">{g.label}</span>
-                      <span className="text-[13px] text-ash min-w-0">{g.blurb}</span>
+                      <span className="text-[15px] leading-6 font-bold text-halo">{g.label}</span>
+                      <span className="text-[12.5px] text-ash min-w-0">{g.blurb}</span>
                       <span className="ml-auto font-mono text-[11px] text-pewter">Esc 关闭</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1" role="group" aria-label={`${g.label}栏目`}>
@@ -165,24 +161,21 @@ function GroupNav({groups, tab, counts, onTab}: {
                               close(false)
                               buttons.current.get(g.id)?.focus({preventScroll: true})
                             }}
-                            className={"group flex items-center gap-2.5 min-h-[52px] px-2.5 py-2 rounded-md border-b-2 text-left min-w-0 " +
-                              (current
-                                ? "text-hand border-[color:var(--hand)] bg-[color:color-mix(in_srgb,var(--hand)_8%,transparent)]"
-                                : "text-bone border-transparent hover:bg-[color:var(--surface-3)]")}>
-                            <span aria-hidden className="grid place-items-center w-8 h-8 shrink-0 rounded-md border"
+                            className={"group flex items-center gap-2.5 min-h-[50px] px-2 py-1.5 rounded-md text-left min-w-0 transition-colors " +
+                              (current ? "text-hand bg-[var(--surface-3)]" : "text-bone hover:bg-[var(--surface-3)]")}>
+                            <span aria-hidden className="grid place-items-center w-7 h-7 shrink-0 rounded-md"
                               style={{
                                 color: current ? "var(--hand)" : g.accent,
-                                borderColor: current ? "var(--hand)" : `color-mix(in srgb, ${g.accent} 40%, transparent)`,
-                                background: `color-mix(in srgb, ${g.accent} 10%, transparent)`,
+                                background: current ? "color-mix(in srgb, var(--hand) 10%, transparent)" : "transparent",
                               }}>
                               <ItemIcon className="w-4 h-4" strokeWidth={1.7} />
                             </span>
                             <span className="min-w-0 flex flex-col flex-1">
-                              <span className="flex items-baseline gap-2 text-[14.5px] leading-5 font-semibold">
+                              <span className="flex items-baseline gap-2 text-[14px] leading-5 font-semibold">
                                 <span>{item.label}</span>
                                 {counts[item.id] !== undefined && <span className="font-mono text-[12px] text-pewter font-normal">{counts[item.id]}</span>}
                               </span>
-                              <span className="text-[12.5px] leading-[18px] text-ash break-words">{item.description}</span>
+                              <span className="text-[12px] leading-[17px] text-ash break-words">{item.description}</span>
                             </span>
                           </button>
                         )
@@ -204,49 +197,47 @@ export function AppHeader({book, tab, now, counts, chooseBusy, saving = false, c
   chooseBusy: boolean; saving?: boolean; canChoose: boolean
   onTab: (tab: string) => void; onChoose: () => void; onSearch: () => void
 }) {
-  const pageTitle = book ? tabTitle(tab) : "欢迎"
   const brandInner = (
     <>
       <BrandMark />
-      <span className="hidden sm:inline shrink-0 text-[20px] leading-7 font-bold tracking-[0.03em] text-halo">MyLifeOS</span>
-      <span className="hidden md:inline text-[14px] text-ash pl-2.5 border-l border-[color:var(--line-2)]">Pulse</span>
-      <span className="sm:pl-2.5 sm:border-l border-[color:var(--line-2)] text-[17px] sm:text-[20px] leading-7 font-normal text-halo truncate max-w-[42vw] sm:max-w-none" title={pageTitle}>
-        {pageTitle}
-      </span>
+      <span className="shrink-0 text-[17px] sm:text-[20px] leading-7 font-bold tracking-[0.03em] text-halo">MyLifeOS</span>
+      <span className="hidden md:inline text-[13px] text-ash pl-2 border-l border-[color:var(--line-2)]">Pulse</span>
     </>
   )
 
   return (
     <header className="pulse-app-header relative lg:sticky lg:top-0 z-40">
       <div className="max-w-[1680px] mx-auto px-3 sm:px-8">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2.5 pb-2 sm:pt-3 sm:pb-2.5">
+        <div className="flex items-center gap-x-3 gap-y-1 pt-2.5 pb-2">
           {book
             ? <button type="button" onClick={() => onTab("今日")} aria-label="MyLifeOS Pulse，返回今日"
                 className="flex items-center gap-2 sm:gap-2.5 min-w-0 text-left rounded-md">{brandInner}</button>
             : <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">{brandInner}</div>}
 
-          <div className="order-2 sm:order-2 flex items-center gap-2 text-[12px] text-ash whitespace-nowrap max-sm:hidden">
-            <span>{shortDayFmt.format(now)}</span>
-            <span className="text-pewter" aria-hidden>·</span>
-            <span className="font-mono text-halo">{now.toTimeString().slice(0, 5)}</span>
-          </div>
-
-          <div className="order-3 ml-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            <button type="button" onClick={onSearch} title="全局快速查找与跳转 (Ctrl+K)" aria-label="全局快速查找与跳转，快捷键 Ctrl+K"
-              className="flex items-center justify-center gap-2 h-9 px-2 sm:px-2.5 rounded-md text-ash hover:text-halo hover:bg-[color:var(--surface-3)] border border-transparent hover:border-[color:var(--line-1)]">
-              <Search className="w-4 h-4 shrink-0" strokeWidth={1.7} />
-              <kbd className="hidden md:inline font-mono text-[11px] text-pewter">Ctrl K</kbd>
-            </button>
+          <div className="ml-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <span className="text-[12px] text-ash whitespace-nowrap">
+              {shortDayFmt.format(now)}
+              <span className="hidden sm:inline"> · <span className="font-mono text-halo">{now.toTimeString().slice(0, 5)}</span></span>
+            </span>
+            {book && (
+              <button type="button" onClick={onSearch} title="全局快速查找与跳转 (Ctrl+K)" aria-label="全局快速查找与跳转，快捷键 Ctrl+K"
+                className="flex items-center justify-center gap-2 h-8 px-2 sm:px-2.5 rounded-md text-ash hover:text-halo hover:bg-[color:var(--surface-3)]">
+                <Search className="w-4 h-4 shrink-0" strokeWidth={1.7} />
+                <kbd className="hidden md:inline font-mono text-[11px] text-pewter">Ctrl K</kbd>
+              </button>
+            )}
             <ThemePicker />
-            <button type="button" onClick={onChoose} disabled={!canChoose || chooseBusy || saving}
-              title={saving ? "正在保存今日记录，请稍候再切换档案" : book ? `切换档案目录（当前：${book.folder}）` : "选择本地档案目录"}
-              aria-label={book ? `切换档案目录，当前 ${book.folder}` : "选择档案目录"}
-              className={"action !min-h-[36px] !px-2 sm:!px-3 max-w-[120px] sm:max-w-[230px] " + (book ? "" : "primary")}>
-              <FolderOpen className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline truncate">
-                {chooseBusy ? "正在选择…" : saving ? "正在保存…" : book ? folderLabel(book.folder) : "选择档案"}
-              </span>
-            </button>
+            {book && (
+              <button type="button" onClick={onChoose} disabled={!canChoose || chooseBusy || saving}
+                title={saving ? "正在保存今日记录，请稍候再切换档案" : `切换档案目录（当前：${book.folder}）`}
+                aria-label={`切换档案目录，当前 ${book.folder}`}
+                className="action !min-h-[34px] !px-2 sm:!px-3 max-w-[120px] sm:max-w-[230px]">
+                <FolderOpen className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline truncate">
+                  {chooseBusy ? "正在选择…" : saving ? "正在保存…" : folderLabel(book.folder)}
+                </span>
+              </button>
+            )}
           </div>
         </div>
         {book && <GroupNav groups={NAV_GROUPS} tab={tab} counts={counts} onTab={onTab} />}

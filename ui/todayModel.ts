@@ -37,6 +37,8 @@ export function kindLabel(kind: string): string {
 }
 
 export const ACHIEVEMENT_HEADER = "【MyLifeOS 成果整理 v1】"
+const JOB_JD_HEADER = "【MyLifeOS 岗位JD v1】"
+const RESUME_HEADER = "【MyLifeOS 简历草稿 v1】"
 
 export function isAchievementRecord(r: SnapshotRecord | undefined): boolean {
   return !!r && r.kind === "项目" && (r.body || "").trim().split(/\r?\n/)[0] === ACHIEVEMENT_HEADER
@@ -99,7 +101,7 @@ export function parseActionBody(body: string): ActionBody | null {
   return { focus, next, status: status as ActionStatus, review }
 }
 
-export function isActionRecord(r: SnapshotRecord | undefined): boolean {
+export function isActionRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): boolean {
   return !!r && r.kind === "项目" && parseActionBody(r.body) !== null
 }
 
@@ -571,6 +573,62 @@ export interface ActionItem {
   status: ActionStatus
   review: string
   links: ActionBasisLink[]
+}
+
+export type HomeStage = "empty" | "ready" | "active" | "done"
+
+export const HOME_HEADINGS: Record<HomeStage, { title: string }> = {
+  empty: { title: "今天想推进什么？" },
+  ready: { title: "今天想推进什么？" },
+  active: { title: "今天先推进这一件" },
+  done: { title: "没有进行中的行动" },
+}
+
+export function resolveHomeStage(rows: SnapshotRecord[], activeCount: number, doneCount: number): HomeStage {
+  if (activeCount > 0) return "active"
+  if (doneCount > 0) return "done"
+  return rows.length > 0 ? "ready" : "empty"
+}
+
+export interface RecentRecordItem {
+  key: string
+  uid: string
+  kind: string
+  title: string
+  createdMs: number
+  dayKey: string
+  record: SnapshotRecord
+}
+
+/** 严格行动、成果、岗位 JD 与简历草稿含内部元数据或关联编号，不进入续做输入或 AI。 */
+export function isStructuredContinuationRecord(r: Pick<SnapshotRecord, "kind" | "body"> | undefined): boolean {
+  if (!r) return false
+  const body = (r.body || "").replace(/\r\n?/g, "\n")
+  const structuredHeader = [ACHIEVEMENT_HEADER, JOB_JD_HEADER, RESUME_HEADER]
+    .some(header => body === header || body.startsWith(header + "\n"))
+  return isActionRecord(r) || structuredHeader
+}
+
+/** 最新记录里可继续的条目：排除结构化条目，保留精确 key 与完整正文供带入输入框。 */
+export function buildRecentRecords(rows: SnapshotRecord[], limit = 4): RecentRecordItem[] {
+  const createdMs = (r: SnapshotRecord) => {
+    const value = Date.parse(r.created)
+    return Number.isFinite(value) ? value : 0
+  }
+  const latest = [...latestRowsByUid(rows).values()].filter(r => !isStructuredContinuationRecord(r))
+  latest.sort((a, b) => createdMs(b) - createdMs(a) || b.version - a.version || a.key.localeCompare(b.key))
+  return latest.slice(0, Math.max(0, limit)).map(r => {
+    const ms = createdMs(r)
+    return {
+      key: r.key,
+      uid: r.uid,
+      kind: r.kind,
+      title: recordTitle(r),
+      createdMs: ms,
+      dayKey: ms ? localDayKey(new Date(ms)) : "",
+      record: r,
+    }
+  })
 }
 
 function latestRowsByUid(rows: SnapshotRecord[]): Map<string, SnapshotRecord> {
