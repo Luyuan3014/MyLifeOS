@@ -29,7 +29,7 @@ internal class VaultTestDirectory : ArchiveDirectory {
     private val nodes = LinkedHashMap<String, Node>()
     private var nextId = 1
 
-    var rootId: String = "vault-root"
+    var rootId: String = nextRootDefaultId()
         set(value) {
             field = value
             rootNode.id = value
@@ -63,6 +63,7 @@ internal class VaultTestDirectory : ArchiveDirectory {
     var afterWriteHook: ((ArchiveDocument) -> Unit)? = null
     var beforeRenameHook: (() -> Unit)? = null
     var afterRenameHook: (() -> Unit)? = null
+    var onEachRename: ((Int) -> Unit)? = null
 
     var createCalls = 0
     var writeCalls = 0
@@ -150,6 +151,7 @@ internal class VaultTestDirectory : ArchiveDirectory {
 
     override fun renameDocument(document: ArchiveDocument, newName: String): ArchiveDocument? {
         renameCalls++
+        onEachRename?.invoke(renameCalls)
         val hook = beforeRenameHook
         beforeRenameHook = null
         hook?.invoke()
@@ -271,4 +273,10 @@ internal class VaultTestDirectory : ArchiveDirectory {
         nodes.values.firstOrNull { it.parentId == parentId && it.name == name }
 
     private fun nextDocId(): String = "vnode-${nextId++}"
+
+    private companion object {
+        private val rootSequence = java.util.concurrent.atomic.AtomicInteger(1)
+
+        fun nextRootDefaultId(): String = "vault-root-${rootSequence.getAndIncrement()}"
+    }
 }

@@ -435,7 +435,7 @@ internal object VaultCrypto {
     fun idsContain(ids: List<ByteArray>, target: ByteArray): Boolean =
         ids.any { MessageDigest.isEqual(it, target) }
 
-    private fun validateSegment(segment: String) {
+    internal fun validateSegment(segment: String) {
         if (segment.isEmpty()) throw IllegalArgumentException("路径包含空段。")
         if (segment == "." || segment == "..") throw IllegalArgumentException("路径包含点段。")
         if (segment.first() == ' ' || segment.last() == ' ') {

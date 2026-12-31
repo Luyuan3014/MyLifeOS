@@ -290,7 +290,8 @@ class VaultStoreTest {
         val boot = VaultStore.createNew(fake, TEST_PASSWORD, uidGeneratorOf("0123456789abcdef"))
         boot.store.save(Draft("经历", "用于篡改测试的正文"))
         val goodVaultHeader = fake.bytesOf(VaultCrypto.VAULT_FILE_NAME)!!
-        val targetEnc = fake.rootNames().filter { it.endsWith(".enc") }.sorted().last()
+        val initialGuideEnc = VaultCrypto.idToFileName(VaultCrypto.parseVaultFile(goodVaultHeader).initialIds.single())
+        val targetEnc = fake.rootNames().single { it.endsWith(".enc") && it != initialGuideEnc }
         val goodEncBytes = fake.bytesOf(targetEnc)!!
 
         fake.replaceBytes(targetEnc, goodEncBytes.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() })
@@ -343,11 +344,15 @@ class VaultStoreTest {
         expectThrows(VaultException::class.java) { VaultStore.openWithPassword(fake, TEST_PASSWORD) }
         fake.markLink(VaultCrypto.VAULT_FILE_NAME, false)
 
-        fake.removePath(targetEnc)
+        val savedGuideBytes = fake.bytesOf(initialGuideEnc)!!
+        fake.removePath(initialGuideEnc)
         expectThrows(VaultException::class.java) { VaultStore.openWithPassword(fake, TEST_PASSWORD) }
-        fake.putFile(targetEnc, goodEncBytes)
-
+        fake.putFile(initialGuideEnc, savedGuideBytes)
         assertEquals(1, VaultStore.openWithPassword(fake, TEST_PASSWORD).second.size)
+
+        fake.removePath(targetEnc)
+        val afterAppendedDeleted = VaultStore.openWithPassword(fake, TEST_PASSWORD)
+        assertTrue(afterAppendedDeleted.second.isEmpty())
         assertEquals(0, fake.deleteCalls)
     }
 
