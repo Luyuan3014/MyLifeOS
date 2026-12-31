@@ -633,6 +633,18 @@ class VaultRecoveryTests(unittest.TestCase):
             vr.validate_relative_path("附件/a\x00b")
         self.assertEqual(vr.validate_relative_path("附件/mid\ufeffmark.bin"), "attachment")
 
+    def test_zero_byte_attachment_and_shortest_attachment_path(self) -> None:
+        shortest = "附件/a"  # 8 UTF-8 bytes: shortest legal attachment path
+        self.assertEqual(len(shortest.encode("utf-8")), 8)
+        items = [(vr.GUIDE_NAME.encode(), guide_bytes(), True), (shortest.encode(), b"", True)]
+        vault = build_custom_vault(self.base / "empty-att", items)
+        out = self.base / "empty-att-out"
+        summary = vr.recover_vault(vault, out, password=None, recovery_key=RECOVERY_KEY.hex())
+        self.assertEqual(summary.attachments, 1)
+        exported = tree_files(out)
+        self.assertEqual(exported[shortest], b"")
+        self.assertTrue((out / "附件" / "a").is_file())
+
     def _attachment_path_of_bytes(self, total_bytes: int) -> str:
         prefix = "附件/"
         overhead = len(prefix.encode("utf-8"))  # 7
