@@ -16,8 +16,9 @@ extern "C" {
  *   （nNumberOfLinks > 1）或非磁盘常规文件一律拒绝。
  * - 封包均为 AES-256-GCM：nonce12 || ciphertext || tag16，每次全新 CSPRNG nonce。M 32 字节、R 32 字节、
  *   salt 16 字节由 BCryptGenRandom 生成。
- * - K = Argon2id(password_utf8, salt16, t=3, m=65536 KiB, p=4, out=32, version=19)。创建密码要求 UTF-8
- *   无 BOM、禁 NUL、<=1024 字节、Unicode 码点数 >=12。
+ * - K = Argon2id(password_utf8, salt16, t=3, m=65536 KiB, p=4, out=32, version=19)。创建密码按输入字符原样
+ *   UTF-8 字节传入，不剥离也不添加 BOM（实际首字符为 U+FEFF 时保留其 EF BB BF 字节并计入码点数），
+ *   禁止 NUL、<=1024 字节、Unicode 码点数 >=12；仅路径禁止前导 BOM。
  * - H = "MLV1"(4D 4C 56 31) || salt16 || uint32_be(N) || N 个原始 32 字节 ID（无符号字节严格递增，
  *   1<=N<=100000，仅初始对象入 H，后续追加不改 H）。总长 24+32*N+120 必须严格匹配文件大小。
  * - vault.mlv = H || wrapK(60B, AAD=H||0x50) || wrapR(60B, AAD=H||0x52)，wrap 明文均为 32 字节 M；
@@ -28,9 +29,11 @@ extern "C" {
  * - 路径总长 1..4096 UTF-8 字节、每段 1..255 字节，仅限 档案格式.md、<编号>.<版本>.md（编号 16 小写 hex，
  *   版本为无前导零十进制 1..9223372036854775807）及 附件/ 下安全多层相对路径（分隔符仅 /）。拒绝空段、
  *   段恰为 . 或 ..（允许 .hidden）、Unicode Cc 控制字符（C0 U+0000..001F、DEL U+007F、C1 U+0080..009F）、
- *   反斜杠、冒号与 Windows 非法字符（* ? " < > |）、设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9 含带扩展名、
- *   CONIN$/CONOUT$，ASCII 大小写不敏感）、段首/段尾空格（0x20）、段尾点、U+FEFF 及非法 UTF-8。库内恰有一个
- *   初始 档案格式.md。
+ *   反斜杠、冒号与 Windows 非法字符（* ? " < > |）、设备名、段首/段尾空格（0x20）、段尾点、整条路径前导
+ *   UTF-8 BOM（EF BB BF）及非法 UTF-8。库内恰有一个初始 档案格式.md。设备名判定：取段首个点前的基名并去掉
+ *   其末尾 ASCII 空格，仅 ASCII 字母不分大小写，拒绝 CON、PRN、AUX、NUL、CONIN$、CONOUT$ 及 COM/LPT 后接
+ *   1..9 或上标 ¹²³（U+00B9/U+00B2/U+00B3），含带扩展名。路径中间的 U+FEFF 是数据允许保留（仅禁止整条路径
+ *   以 BOM 开头）。
  * - 冲突键（仅判重，绝不改存储路径字节）：每段 s 的键为 CK(s) = NFC_15.0( 对 NFC_15.0(s) 中每个 Unicode
  *   码点单独做无条件小写后拼接 )，段间以 / 连接。小写取固定 Unicode 15.0 单码点 chr(cp).lower() 结果
  *   （UnicodeData.txt 简单小写 + SpecialCasing.txt 非恒等无条件项 U+0130->0069 0307），不按 UTF-16 代码
@@ -69,16 +72,22 @@ extern "C" {
  * 1. 先运行 scripts/setup-vault-deps.ps1：下载 P-H-C/phc-winner-argon2 固定提交
  *    62358ba2123abd17fccf2a108a301d4b52c01a7c（tag 20190702），校验固定 zip SHA-256 后用 clang 编译静态库
  *    native/vendor/argon2/x64/argon2.lib（头文件目录 native/vendor/argon2/include）。
- * 2. 在接入包 Ffi.windows.Link 追加（相对 native/package.blood 目录；其他目录包按相对位置调整）：
- *      c_sources:    "vault.c"（只加 vault.c，勿加 vault_selftest.c）
- *      include_dirs: "vendor/argon2/include"
- *      lib_dirs:     "vendor/argon2/x64"
- *      libs:         "argon2", "bcrypt", "normaliz"
- *    无需额外 c_flags 或 .def；vault.c 自带 #define A2_VISCTL 1 避免 argon2.h 的 __declspec(dllexport)。
+ *    脚本同时把 argon2.lib 与 vault.lib 编译为可复现静态库（native/vendor/argon2/x64/argon2.lib 与
+ *    native/vendor/vault/vault.lib）；传入 -ExtraLibDirs vendor,dll/vendor 会把两份 .lib 一并复制到这些
+ *    包内 vendor 目录，避免集成侧重复编写 C 编译接线。
+ * 2. Blood 的 c_sources/lib_dirs/include_dirs 禁止 ../（仅限包内路径），跨目录包推荐沿用 publish.lib
+ *    静态库模式。在调用 vault 的包的 Ffi.windows.Link 中合并追加：
+ *      lib_dirs: "vendor"（保持已有 vendor 项）
+ *      libs:     追加 "vault", "argon2", "bcrypt", "normaliz"（保留原有 "publish"/"host" 等）
+ *    并把下方 11 个 "mylifeos_vault_*" 符号加入该包 Ffi.symbols（跨包引用时按现有 publish_no_replace
+ *    规则加入 dll 导出 symbols 并保持 Dep allow_ffi: true）。无需 host.def 或 .def 导出；vault.c 自带
+ *    #define A2_VISCTL 1 避免 argon2.h 的 __declspec(dllexport)。
+ *    若直接在 native/package.blood（包内即 native 目录）接入，也可改走 c_sources: "vault.c"、
+ *    include_dirs: "vendor/argon2/include"、lib_dirs: "vendor/argon2/x64"（此时勿重复链 vault.lib）。
  * 3. 纯 C：clang -std=c11 -O2 -I native -I native/vendor/argon2/include -c native/vault.c，链接
  *    argon2.lib bcrypt.lib normaliz.lib（kernel32/ucrt 默认链接）。
  *    注：冲突键 Unicode 15.0 小写静态区间表位于 native/vault_unicode_tables.h（随仓库分发，接入零额外
- *    步骤）；scripts/build-vault-tables.ps1 为可复现生成脚本，-Check 可离线校验其未被手工改动。
+ *    步骤）；scripts/build-vault-tables.ps1 为可复现生成脚本，-Check 配合 -SourceDir（本地 UCD 目录）可离线校验。
  *
  * Blood extern service 绑定（参数均为切片或标量，无需 struct ABI；把 11 个符号加入 Ffi.symbols 及跨包导出列表）：
  *   pub shareable extern service VaultNative {
