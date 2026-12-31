@@ -212,7 +212,7 @@ def _validate_segment(seg: str) -> None:
     if seg[0] == " " or seg[-1] == " " or seg.endswith("."):
         raise PathSafetyError("路径段首尾不得为空格或结尾点。")
     for ch in seg:
-        if unicodedata.category(ch) == "Cc" or ch in WINDOWS_FORBIDDEN_CHARS or ch == "\ufeff":
+        if unicodedata.category(ch) == "Cc" or ch in WINDOWS_FORBIDDEN_CHARS:
             raise PathSafetyError("路径含控制字符或 Windows 禁用字符。")
     stem = seg.split(".", 1)[0].rstrip(" ").upper()
     if stem in WINDOWS_DEVICES:

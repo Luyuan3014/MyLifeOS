@@ -581,7 +581,6 @@ class VaultRecoveryTests(unittest.TestCase):
             "附件/del\x7fhere.bin",
             "附件/c1\x85here.bin",
             "附件/c0\x1fhere.bin",
-            "附件/bom\ufeffinside.bin",
             "附件/a<b.bin",
             "附件/a>b.bin",
             "附件/a:b.bin",
@@ -632,6 +631,7 @@ class VaultRecoveryTests(unittest.TestCase):
         # Direct NUL-in-string check (NUL byte in packet is the delimiter by definition).
         with self.assertRaises(vr.PathSafetyError):
             vr.validate_relative_path("附件/a\x00b")
+        self.assertEqual(vr.validate_relative_path("附件/mid\ufeffmark.bin"), "attachment")
 
     def _attachment_path_of_bytes(self, total_bytes: int) -> str:
         prefix = "附件/"
