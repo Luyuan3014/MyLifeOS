@@ -1,0 +1,195 @@
+{
+  "schema": "mlv1-interop-vectors-v1",
+  "unicode_version": "15.0.0",
+  "warning": "全部数据公开虚构，使用固定测试密钥与确定性测试 nonce；严禁用于真实档案。生产 nonce 必须每次由安全随机源生成。",
+  "argon2id": {
+    "version": 19,
+    "m_kib": 65536,
+    "t": 3,
+    "p": 4,
+    "hash_len": 32
+  },
+  "kdf_kat": [
+    {
+      "password_utf8_hex": "e8999ae69e84e4ba92e9809ae58fa3e4bba42de69dbee9a38ee785aee88c972de4b8b4e6b88ae7bea1e9b1bc2d65cc812df09f949032303236",
+      "salt_hex": "000102030405060708090a0b0c0d0e0f",
+      "k_hex": "dc47341e1c685c4fae88614e0674601231e35b33a2fed5cf2454783e5058b8e2"
+    },
+    {
+      "password_utf8_hex": "e8999ae69e84e6b58be8af95e58fa3e4bba42de69dbee9a38ee785aee88c972d32303236",
+      "salt_hex": "00000000000000000000000000000000",
+      "k_hex": "dc55e54c89f35279d5a48006fec7f696d8afce5c31bc2e1f8823c6c2277481fd"
+    }
+  ],
+  "conflict_key_cases": [
+    {
+      "segment": "ΟΣ-Α",
+      "key_utf8_hex": "cebfcf832dceb1"
+    },
+    {
+      "segment": "İ",
+      "key_utf8_hex": "69cc87"
+    },
+    {
+      "segment": "ß",
+      "key_utf8_hex": "c39f"
+    },
+    {
+      "segment": "ss",
+      "key_utf8_hex": "7373"
+    },
+    {
+      "segment": "Ꭰ",
+      "key_utf8_hex": "eaadb0"
+    },
+    {
+      "segment": "café",
+      "key_utf8_hex": "636166c3a9"
+    },
+    {
+      "segment": "café",
+      "key_utf8_hex": "636166c3a9"
+    },
+    {
+      "segment": "straße",
+      "key_utf8_hex": "73747261c39f65"
+    },
+    {
+      "segment": "ΟΣ",
+      "key_utf8_hex": "cebfcf83"
+    }
+  ],
+  "vaults": [
+    {
+      "id": "main-vault",
+      "directory": "main-vault",
+      "description": "初始 H（N=4）含说明、2 条不同 UID 记录版本与嵌套二进制附件；H 外追加 .2 与跳号 .7 记录版本。",
+      "password": "虚构互通口令-松风煮茗-临渊羡鱼-é-🔐2026",
+      "password_utf8_hex": "e8999ae69e84e4ba92e9809ae58fa3e4bba42de69dbee9a38ee785aee88c972de4b8b4e6b88ae7bea1e9b1bc2d65cc812df09f949032303236",
+      "password_codepoints": 25,
+      "password_utf8_bytes": 57,
+      "recovery_key_hex": "a250add0835fd1771c006badb16ae5af09ed215cc69bf538012c76a37e4ecd67",
+      "master_key_hex": "4bd6c22951a02c9b20e64c17799b3aef72d51aa0e991541b5c48215662fe4dc6",
+      "salt_hex": "aa7b8c9dc960d7031b22bcb44e664785",
+      "header_hex": "4d4c5631aa7b8c9dc960d7031b22bcb44e66478500000004418c8b1d654580aa3f1f932488969dec44f61569492062381214cfb347e16bd28a3f6fe0e70bc6d8305ba378921a94132b41140fdb0def621b3473f1231c59799b88f905f65d89726692f92f8181c5474315ba8a8e1212db47cc7e8b8cd9705ce46c4b23f340bbea5bfc5841a8ba77b73a440dfad8bf0dd25527af5bd0eb732a",
+      "initial_ids_hex": [
+        "418c8b1d654580aa3f1f932488969dec44f61569492062381214cfb347e16bd2",
+        "8a3f6fe0e70bc6d8305ba378921a94132b41140fdb0def621b3473f1231c5979",
+        "9b88f905f65d89726692f92f8181c5474315ba8a8e1212db47cc7e8b8cd9705c",
+        "e46c4b23f340bbea5bfc5841a8ba77b73a440dfad8bf0dd25527af5bd0eb732a"
+      ],
+      "password_slot_hex": "525ce1ae6d6a0a8ddb2d8f945f8cf11fd1ee9c4a728dcfab6b4c89120552cf98cbde7a6ad5f939c565b9e6a001576abbfbfdc981b72324b4402e2094",
+      "recovery_slot_hex": "c1f9c6b691e9ff04f428fc450504268f84cd0140c6e516d9cd3de06129380a5e51fa56a2f6906cb0594f5761b1a2f5967125f79c28ecc37996376200",
+      "vault_mlv_size": 272,
+      "vault_mlv_sha256": "c5b7da68b87931515e98d7dda7a3f9e04996d2eb7ada7d4bd645efb805fb8d2e",
+      "objects": [
+        {
+          "path": "0123456789abcdef.1.md",
+          "kind": "record",
+          "in_initial_h": true,
+          "id_hex": "9b88f905f65d89726692f92f8181c5474315ba8a8e1212db47cc7e8b8cd9705c",
+          "filename": "9b88f905f65d89726692f92f8181c5474315ba8a8e1212db47cc7e8b8cd9705c.enc",
+          "packet_size": 271,
+          "packet_sha256": "06a9bcc43e2c5b95fccf8d5619e02c97b2d420123c5bc4f33a0eb5c476e712db",
+          "content_size": 221,
+          "content_sha256": "8749c96a86c0ed9cffc63f24236f83f98bf486447ec945e460d9cc78bbb65d05",
+          "content_base64": "IyDnu4/ljoYKCi0g6K6w5b2V5pe26Ze077yaMjAyNi0wMy0wMVQxMjowMDowMCswODowMAotIOWPkeeUn+aXtumXtO+8mue6piAyMDIwIOW5tOaYpQotIOWIpOaWreeKtuaAge+8mgotIOWFs+iBlO+8mgoKLS0tCuiZmuaehOe7j+WOhuesrOS4gOeJiOWOn+aWh++8muaYpeawtOWIneeUn++8jOaYpeael+WIneebm+OAggrnrKzkuozooYzkv53nlZnljp/mlofmoIfngrnkuI7nqbrmoLzjgII="
+        },
+        {
+          "path": "0123456789abcdef.2.md",
+          "kind": "record",
+          "in_initial_h": false,
+          "id_hex": "9918dfb6132be8dfc3a6d98dda2ba8b16b51b6d33e58aeccb6552f91d8b66e72",
+          "filename": "9918dfb6132be8dfc3a6d98dda2ba8b16b51b6d33e58aeccb6552f91d8b66e72.enc",
+          "packet_size": 315,
+          "packet_sha256": "449a812d5fd89133c63d91cb100e0ed9a90852a313f254521f4c4f301b137d59",
+          "content_size": 265,
+          "content_sha256": "bda229a46f93b20563ed07ec02cb96ecd0b56dc4607e72ccd1aef85ffe39c34b",
+          "content_base64": "IyDnu4/ljoYKCi0g6K6w5b2V5pe26Ze077yaMjAyNi0wMy0wM1QwODowMDowMCswODowMAotIOWPkeeUn+aXtumXtO+8mue6piAyMDIwIOW5tOaYpQotIOWIpOaWreeKtuaAge+8mgotIOWFs+iBlO+8mgoKLS0tCuiZmuaehOe7j+WOhuesrOS6jOeJiOS/ruiuou+8muWKoOWFpeS6hiBDUkxGIOWOn+Wni+Wtl+iKgua1i+ivleOAgg0K5LiK5LiA6KGM5LiO5pys6KGM5LmL6Ze05piv55yf5a6eIENSTEYg5a2X6IqC77yM5Y6G5Y+yIHYxIOS5n+WujOaVtOS/neeVmeOAgg=="
+        },
+        {
+          "path": "0123456789abcdef.7.md",
+          "kind": "record",
+          "in_initial_h": false,
+          "id_hex": "4686ec5660e64cd0d56614c18608350bfe5e6ea957be0924b4d4dbcee2a938f3",
+          "filename": "4686ec5660e64cd0d56614c18608350bfe5e6ea957be0924b4d4dbcee2a938f3.enc",
+          "packet_size": 300,
+          "packet_sha256": "ba403d80e9a17031ffd9d27f9e5bf55c2e48b565e7182064e595023cd0c16b97",
+          "content_size": 250,
+          "content_sha256": "4644dbf4079840cd1807368f0ed836f5b0fee93b0cef2d52491ec25ff1477e11",
+          "content_base64": "IyDnu4/ljoYKCi0g6K6w5b2V5pe26Ze077yaMjAyNi0wMy0xMFQxODo0NTowMCswODowMAotIOWPkeeUn+aXtumXtO+8mue6piAyMDIwIOW5tOaYpQotIOWIpOaWreeKtuaAge+8mgotIOWFs+iBlO+8mgoKLS0tCuiZmuaehOe7j+WOhuesrOS4g+eJiO+8muWNj+iuruWFgeiuuOeJiOacrOi3s+WPt++8iDMg6IezIDYg5LuO5pyq5YaZ5YWl5oiW5LiN5Zyo5q2k5bqT77yJ77yM5omA5pyJ546w5a2Y54mI5pys5Z2H6aG75a+85Ye644CC8J+UkA=="
+        },
+        {
+          "path": "fedcba9876543210.1.md",
+          "kind": "record",
+          "in_initial_h": true,
+          "id_hex": "418c8b1d654580aa3f1f932488969dec44f61569492062381214cfb347e16bd2",
+          "filename": "418c8b1d654580aa3f1f932488969dec44f61569492062381214cfb347e16bd2.enc",
+          "packet_size": 288,
+          "packet_sha256": "f7866585163e1701101dcc5bf3de7cd8d7d3d311ff27f7512949c71308df17af",
+          "content_size": 238,
+          "content_sha256": "edae09b5912d82d1988f2e00fd88c204fac548b39adb4dc8ba7c623a901d61b6",
+          "content_base64": "IyDliKTmlq0KCi0g6K6w5b2V5pe26Ze077yaMjAyNi0wMy0wMlQwOTozMDowMCswODowMAotIOWPkeeUn+aXtumXtO+8mjIwMjYg5bm05pilCi0g5Yik5pat54q25oCB77ya5b6F56Gu6K6kCi0g5YWz6IGU77yaWzAxMjM0NTY3ODlhYmNkZWYuMV0oMDEyMzQ1Njc4OWFiY2RlZi4xLm1kKQoKLS0tCuiZmuaehOWIpOaWreato+aWh++8muiupOS4uuWBmuS6i+i4j+WunuWPr+mdoO+8iOS7hea1i+ivleaVsOaNru+8ieOAgg=="
+        },
+        {
+          "path": "档案格式.md",
+          "kind": "guide",
+          "in_initial_h": true,
+          "id_hex": "8a3f6fe0e70bc6d8305ba378921a94132b41140fdb0def621b3473f1231c5979",
+          "filename": "8a3f6fe0e70bc6d8305ba378921a94132b41140fdb0def621b3473f1231c5979.enc",
+          "packet_size": 325,
+          "packet_sha256": "7280a8059b32eb45eca220006a9bcf70a3188b85cf3802cf79b9697e24e8ab44",
+          "content_size": 281,
+          "content_sha256": "c48221f8e5bafaf9ed244069864e8074807d59201d3fd0dcb59828a1fb303430",
+          "content_base64": "IyBNeUxpZmVPUyDmoaPmoYggwrcg56ysIDEg54mICgrmnKzmlofku7bmmK/lhazlvIDomZrmnoTnmoQgTUxWMSDkupLpgJrmtYvor5Xor7TmmI7vvIhtYWluLXZhdWx0IOi/geenu+Wei+WIneWni+a4heWNle+8ie+8jOS4jeWxnuS6juS7u+S9leecn+WunuS4quS6uuaho+ahiOOAggrmr4/mnaHorrDlvZXmlofku7blkI3kuLog57yW5Y+3LueJiOacrC5tZO+8jOmZhOS7tuS9jeS6jiDpmYTku7YvIOS4i++8m+ato+aWh+S4reeahOmTvuaOpeS4jeS8muiiq+aBouWkjeW3peWFt+aJk+W8gOOAggo="
+        },
+        {
+          "path": "附件/原始样本/二进制 0-255.bin",
+          "kind": "attachment",
+          "in_initial_h": true,
+          "id_hex": "e46c4b23f340bbea5bfc5841a8ba77b73a440dfad8bf0dd25527af5bd0eb732a",
+          "filename": "e46c4b23f340bbea5bfc5841a8ba77b73a440dfad8bf0dd25527af5bd0eb732a.enc",
+          "packet_size": 1359,
+          "packet_sha256": "6dc6e4ff2450aec0cf8a9948dd6193d6c2ebf49276de95cd91dd82274e7cb581",
+          "content_size": 1291,
+          "content_sha256": "137f23b23c616a24e4f24721b385856d5d06327a17413da4b9606b70c883a8b2",
+          "content_base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wD//kJPTf8NCgCA//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eDf3t3c29rZ2NfW1dTT0tHQz87NzMvKycjHxsXEw8LBwL++vby7urm4t7a1tLOysbCvrq2sq6qpqKempaSjoqGgn56dnJuamZiXlpWUk5KRkI+OjYyLiomIh4aFhIOCgYB/fn18e3p5eHd2dXRzcnFwb25tbGtqaWhnZmVkY2JhYF9eXVxbWllYV1ZVVFNSUVBPTk1MS0pJSEdGRURDQkFAPz49PDs6OTg3NjU0MzIxMC8uLSwrKikoJyYlJCMiISAfHh0cGxoZGBcWFRQTEhEQDw4NDAsKCQgHBgUEAwIBAA=="
+        }
+      ]
+    },
+    {
+      "id": "new-vault",
+      "directory": "new-vault",
+      "description": "新建空加密库：初始 H 仅含唯一 档案格式.md（N=1）。",
+      "password": "纯中文虚构恢复口令甲乙丙丁戊己庚辛壬癸",
+      "password_utf8_hex": "e7baafe4b8ade69687e8999ae69e84e681a2e5a48de58fa3e4bba4e794b2e4b999e4b899e4b881e6888ae5b7b1e5ba9ae8be9be5a3ace799b8",
+      "password_codepoints": 19,
+      "password_utf8_bytes": 57,
+      "recovery_key_hex": "4d298430adfc8d06034454e028c5d4e96e9a1bd7eca16a2907604894df6da84b",
+      "master_key_hex": "e79e6d4b0f906905834949bd56e9dc5ec97e90b5988c73d18a9e3044e076990b",
+      "salt_hex": "1606ebc2604990becfa27288c0f8d731",
+      "header_hex": "4d4c56311606ebc2604990becfa27288c0f8d73100000001d5e592f409d30a173fb99254981ee8977e44af20efeeb1654438ca4993b340d9",
+      "initial_ids_hex": [
+        "d5e592f409d30a173fb99254981ee8977e44af20efeeb1654438ca4993b340d9"
+      ],
+      "password_slot_hex": "946481fe45d67aab570aded126be060212950924a8a1fd59a412bbdd08c9322ccc6c380bff35e67e494b3fc29bbb836dd6be49b0ffe4d87a0cbd3fa8",
+      "recovery_slot_hex": "03b3c34942930cb2243f0e67d956f768e363dbe4ae14eccf12f7e99dafe873d33b733bdcf8e11f65dbf06ecb5f5a8de7674c27cb7e000745f1a28957",
+      "vault_mlv_size": 176,
+      "vault_mlv_sha256": "312fe03601408c57868bf17f42b359e6d5a9dcc57111df36f60b069d77c99cdc",
+      "objects": [
+        {
+          "path": "档案格式.md",
+          "kind": "guide",
+          "in_initial_h": true,
+          "id_hex": "d5e592f409d30a173fb99254981ee8977e44af20efeeb1654438ca4993b340d9",
+          "filename": "d5e592f409d30a173fb99254981ee8977e44af20efeeb1654438ca4993b340d9.enc",
+          "packet_size": 319,
+          "packet_sha256": "29bda99988bd5b0dfb7915883024f5003d14b64d869f8567bf5aae92240a77b4",
+          "content_size": 275,
+          "content_sha256": "882bcdc9670468b45209c213eb6a34ab2e39dd0b3319848cde95bc251c778566",
+          "content_base64": "IyBNeUxpZmVPUyDmoaPmoYggwrcg56ysIDEg54mICgrmnKzmlofku7bmmK/lhazlvIDomZrmnoTnmoQgTUxWMSDkupLpgJrmtYvor5Xor7TmmI7vvIhuZXctdmF1bHQg5paw5bu656m65bqTIE49Me+8ie+8jOS4jeWxnuS6juS7u+S9leecn+WunuS4quS6uuaho+ahiOOAggrmr4/mnaHorrDlvZXmlofku7blkI3kuLog57yW5Y+3LueJiOacrC5tZO+8jOmZhOS7tuS9jeS6jiDpmYTku7YvIOS4i++8m+ato+aWh+S4reeahOmTvuaOpeS4jeS8muiiq+aBouWkjeW3peWFt+aJk+W8gOOAggo="
+        }
+      ]
+    }
+  ]
+}
