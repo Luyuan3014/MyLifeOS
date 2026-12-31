@@ -37,7 +37,7 @@ priv fn invalid(message: str) -> ArchiveError {
     ArchiveError { kind: ArchiveErrorKind.Invalid, message: message.clone() }
 }
 
-priv fn ensure_record_capacity(count: u64) fails { ArchiveError } {
+pub fn ensure_record_capacity(count: u64) fails { ArchiveError } {
     if count >= MAX_RECORDS {
         fail invalid("档案记录数量已达上限（10000 条），请先整理或新建档案。")
     }
@@ -254,18 +254,17 @@ priv fn state_valid(state: str) -> bool {
     false
 }
 
-pub fn Record.read(path: str, uid: str, version: u64) -> Record needs { std.sys.Fs } fails { ArchiveError } {
-    let text = read_markdown(path)?
+pub fn parse_record_markdown(name: str, uid: str, version: u64, text: str) -> Record fails { ArchiveError } {
     let sep = "\n\n---\n"
     let at = text.find(sep) ?? u64.MAX
-    if at == u64.MAX { fail invalid("${file_name_of(path)} 格式有误，请核对原件。") }
+    if at == u64.MAX { fail invalid("${name} 格式有误，请核对原件。") }
     let header = text[0..at].clone()
     let body = text[at + sep.len()..].clone()
     let fields = header.split("\n")
-    if fields.len() != 6u64 { fail invalid("${file_name_of(path)} 格式有误，请核对原件。") }
+    if fields.len() != 6u64 { fail invalid("${name} 格式有误，请核对原件。") }
     let first = fields[0]
     if first.len() < 2u64 || !first.starts_with("# ") {
-        fail invalid("${file_name_of(path)} 格式有误，请核对原件。")
+        fail invalid("${name} 格式有误，请核对原件。")
     }
     let record = Record {
         uid: uid.clone(),
@@ -278,9 +277,14 @@ pub fn Record.read(path: str, uid: str, version: u64) -> Record needs { std.sys.
         body,
     }
     if record.markdown() != text {
-        fail invalid("${file_name_of(path)} 格式有误，请核对原件。")
+        fail invalid("${name} 格式有误，请核对原件。")
     }
     record
+}
+
+pub fn Record.read(path: str, uid: str, version: u64) -> Record needs { std.sys.Fs } fails { ArchiveError } {
+    let text = read_markdown(path)?
+    parse_record_markdown(file_name_of(path), uid, version, text)?
 }
 
 pub fn Record.validate(r: Record, records: Vec<Record>) fails { ArchiveError } {
@@ -424,7 +428,7 @@ pub fn check_root(path: str, app_root: str) -> str needs { std.sys.Fs } fails { 
     root
 }
 
-priv fn hex_lower(bytes: [u8]) -> str {
+pub fn hex_lower(bytes: [u8]) -> str {
     let hex = "0123456789abcdef"
     let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
     for b in bytes {
@@ -554,6 +558,29 @@ pub struct Archive {
     pub root_id: Option<std.sys.FileId>,
     pub records: Vec<Record>,
     pub latest: Vec<Record>,
+    pub vault_session: i64 = 0i64,
+}
+
+pub fn record_leaf_name(r: Record) -> str {
+    record_filename(r)
+}
+
+pub fn load_guide_template(app_root: str) -> str needs { std.sys.Fs } fails { ArchiveError } {
+    let template = std.sys.Fs.read_text(join_path(app_root, GUIDE)) catch {
+        std.sys.IoError { kind, .. } => fail map_io(kind, "未找到档案格式说明。"),
+        std.Malformed { .. } => fail invalid("档案格式说明不是有效 UTF-8。"),
+    }
+    let template = normalize_newlines(template)
+    if !template.starts_with("# MyLifeOS 档案 · 第 1 版\n") {
+        fail invalid("档案格式说明无效，请核对软件目录中的档案格式.md。")
+    }
+    template
+}
+
+pub fn check_guide_text(guide_text: str) fails { ArchiveError } {
+    if !guide_text.starts_with("# MyLifeOS 档案 · 第 1 版\n") {
+        fail invalid("未找到兼容的档案说明。请选择已有档案或空文件夹。")
+    }
 }
 
 priv fn dir_identity(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } fails { ArchiveError } {
@@ -575,18 +602,11 @@ pub fn Archive.open(
     }
     let empty = entries.len() == 0u64
     if initialize && empty {
-        let template = std.sys.Fs.read_text(join_path(app_root, GUIDE)) catch {
-            std.sys.IoError { kind, .. } => fail map_io(kind, "未找到档案格式说明。"),
-            std.Malformed { .. } => fail invalid("档案格式说明不是有效 UTF-8。"),
-        }
-        let template = normalize_newlines(template)
-        if !template.starts_with("# MyLifeOS 档案 · 第 1 版\n") {
-            fail invalid("档案格式说明无效，请核对软件目录中的档案格式.md。")
-        }
+        let template = load_guide_template(app_root)?
         publish(guide, template)?
     }
     let root_id = dir_identity(root)?
-    let archive = Archive { root, app_root: app_root.clone(), root_id, records: [], latest: [] }
+    let archive = Archive { root, app_root: app_root.clone(), root_id, records: [], latest: [], vault_session: 0i64 }
     archive.reload()?
     archive
 }
@@ -616,9 +636,7 @@ pub fn Archive.reload(mut a: Archive) needs { std.sys.Fs } fails { ArchiveError 
         fail invalid("未找到兼容的档案说明。请选择已有档案或空文件夹。")
     }
     let guide_text = read_markdown(guide)?
-    if !guide_text.starts_with("# MyLifeOS 档案 · 第 1 版\n") {
-        fail invalid("未找到兼容的档案说明。请选择已有档案或空文件夹。")
-    }
+    check_guide_text(guide_text)?
     let entries = std.sys.Fs.list(a.root) catch {
         std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案目录失败。"),
     }
@@ -626,7 +644,6 @@ pub fn Archive.reload(mut a: Archive) needs { std.sys.Fs } fails { ArchiveError 
     for entry in entries { names.push(entry.name.clone()) }
     names.sort()
     let records: Vec<Record> = []
-    let latest: Vec<Record> = []
     for name in names {
         match classify_record_filename(name.clone()) {
             RecordFilename.Valid { uid, version } => {
@@ -634,25 +651,57 @@ pub fn Archive.reload(mut a: Archive) needs { std.sys.Fs } fails { ArchiveError 
                 let normalized_body = normalize_newlines(record.body.clone())
                 record.body = normalized_body
                 records.push(record.clone())
-                let found = false
-                for i in 0..latest.len() {
-                    if latest[i].uid == record.uid {
-                        if record.version > latest[i].version { latest[i] = record.clone() }
-                        found = true
-                        break
-                    }
-                }
-                if !found { latest.push(record.clone()) }
             },
             RecordFilename.Overflow => fail invalid("${name} 格式有误，版本号超出支持范围。"),
             RecordFilename.NotMatch => (),
         }
+    }
+    a.set_loaded_records(move records)?
+}
+
+pub fn Archive.set_loaded_records(mut a: Archive, move records: Vec<Record>) fails { ArchiveError } {
+    let latest: Vec<Record> = []
+    for i in 0..records.len() {
+        let record = records[i]
+        let found = false
+        for j in 0..latest.len() {
+            if latest[j].uid == record.uid {
+                if record.version > latest[j].version { latest[j] = record.clone() }
+                found = true
+                break
+            }
+        }
+        if !found { latest.push(record.clone()) }
     }
     for i in 0..records.len() {
         records[i].validate(records)?
     }
     a.records = records
     a.latest = latest
+}
+
+pub fn Archive.apply_decrypted_entries(mut a: Archive, guide_text: str, names: Vec<str>, texts: Vec<str>) fails { ArchiveError } {
+    if names.len() != texts.len() {
+        fail invalid("加密档案对象索引不一致，已拒绝加载。")
+    }
+    check_guide_text(guide_text)?
+    let order: Vec<u64> = []
+    for i in 0..names.len() { order.push(i) }
+    order.sort_by({ x, y => names[x].cmp(names[y]) })
+    let records: Vec<Record> = []
+    for idx in order {
+        let name = names[idx]
+        match classify_record_filename(name.clone()) {
+            RecordFilename.Valid { uid, version } => {
+                let parsed = parse_record_markdown(name, uid, version, texts[idx])?
+                parsed.body = normalize_newlines(parsed.body.clone())
+                records.push(parsed)
+            },
+            RecordFilename.Overflow => fail invalid("${name} 格式有误，版本号超出支持范围。"),
+            RecordFilename.NotMatch => (),
+        }
+    }
+    a.set_loaded_records(move records)?
 }
 
 pub fn Archive.save(
@@ -681,6 +730,66 @@ pub fn Archive.save_new_uid(
     a.save_internal(body, kind, when, "", links, .None, .Some(uid.clone()))?
 }
 
+pub fn Archive.revision_next_version(a: Archive, prev: Record, kind: str) -> u64 fails { ArchiveError } {
+    let idx = latest_index(a.latest, prev.uid) ?? u64.MAX
+    if idx == u64.MAX || a.latest[idx] != prev || prev.kind != kind {
+        fail invalid("只能修订同类型的最新版本。请重新打开档案。")
+    }
+    if prev.version == std.u64.MAX {
+        fail invalid("版本号超出范围。")
+    }
+    prev.version + 1u64
+}
+
+pub fn Archive.validate_candidate(
+    a: Archive,
+    uid: str,
+    version: u64,
+    body: str,
+    kind: str,
+    when: str,
+    state: str,
+    links: Vec<str>,
+    created: str,
+) -> Record fails { ArchiveError } {
+    ensure_record_capacity(a.records.len())?
+    let record = Record {
+        uid: uid.clone(),
+        version,
+        kind: kind.clone(),
+        created: created.clone(),
+        when: when.clone(),
+        state: state.clone(),
+        links: clone_strings(links),
+        body: body.clone(),
+    }
+    if record.kind == "项目" && is_achievement_body(record.body) {
+        validate_achievement_body(record.body)?
+    }
+    record.validate(a.records)?
+    validate_plan_for_save(record.kind, record.body, record.when, record.links, a.records, record.uid)?
+    if record.kind == "求职" && is_job_jd_body(record.body) {
+        validate_job_jd_body(record.body, record.links, a.records)?
+    }
+    if record.kind == "求职" && is_resume_body(record.body) {
+        validate_resume_body(record.body, record.links, a.records)?
+    }
+    record
+}
+
+pub fn Archive.accept_record(mut a: Archive, record: Record) {
+    a.records.push(record.clone())
+    let found = false
+    for i in 0..a.latest.len() {
+        if a.latest[i].uid == record.uid {
+            a.latest[i] = record.clone()
+            found = true
+            break
+        }
+    }
+    if !found { a.latest.push(record.clone()) }
+}
+
 priv fn Archive.save_internal(
     mut a: Archive,
     body: str,
@@ -696,15 +805,8 @@ priv fn Archive.save_internal(
     let uid: str = ""
     let version: u64 = 1u64
     if previous is .Some(prev) {
-        let idx = latest_index(a.latest, prev.uid) ?? u64.MAX
-        if idx == u64.MAX || a.latest[idx] != prev || prev.kind != kind {
-            fail invalid("只能修订同类型的最新版本。请重新打开档案。")
-        }
-        if prev.version == std.u64.MAX {
-            fail invalid("版本号超出范围。")
-        }
+        version = a.revision_next_version(prev, kind)?
         uid = prev.uid.clone()
-        version = prev.version + 1u64
     } else {
         if fixed_uid is .Some(fu) {
             if latest_index(a.latest, fu) is .Some(_) {
@@ -740,38 +842,9 @@ priv fn Archive.save_internal(
         }
     }
     let created = now_local_iso()?
-    let record = Record {
-        uid: uid.clone(),
-        version,
-        kind: kind.clone(),
-        created,
-        when: when.clone(),
-        state: state.clone(),
-        links: clone_strings(links),
-        body: body.clone(),
-    }
-    if record.kind == "项目" && is_achievement_body(record.body) {
-        validate_achievement_body(record.body)?
-    }
-    record.validate(a.records)?
-    validate_plan_for_save(record.kind, record.body, record.when, record.links, a.records, record.uid)?
-    if record.kind == "求职" && is_job_jd_body(record.body) {
-        validate_job_jd_body(record.body, record.links, a.records)?
-    }
-    if record.kind == "求职" && is_resume_body(record.body) {
-        validate_resume_body(record.body, record.links, a.records)?
-    }
+    let record = a.validate_candidate(uid, version, body, kind, when, state, links, created)?
     publish(join_path(a.root, record_filename(record)), record.markdown())?
-    a.records.push(record.clone())
-    let found = false
-    for i in 0..a.latest.len() {
-        if a.latest[i].uid == record.uid {
-            a.latest[i] = record.clone()
-            found = true
-            break
-        }
-    }
-    if !found { a.latest.push(record.clone()) }
+    a.accept_record(record)
     record
 }
 
