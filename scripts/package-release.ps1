@@ -139,7 +139,16 @@ function Assert-PortableBundle([string]$ZipPath, [string]$Sha256SumsPath, [strin
     $lines = @($sumsText -split "`n" | Where-Object { $_.Trim() })
     if ($lines.Count -eq 0) { throw 'SHA256SUMS.txt 为空。' }
     $matching = @()
+    $apkName = $zipName -creplace '-windows-x64\.zip$', '-android.apk'
+    $apkSeen = $false
     foreach ($line in $lines) {
+        if ($line -cmatch '^([0-9a-f]{64})  (MyLifeOS-v\d+\.\d+\.\d+-android\.apk)$') {
+            if ($apkSeen -or $Matches[2] -cne $apkName) { throw 'APK 校验条目重复或版本不一致。' }
+            $apkSeen = $true
+            $apkPath = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ZipPath))) $apkName
+            if ((Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'APK SHA-256 与 SHA256SUMS.txt 不一致。' }
+            continue
+        }
         if ($line -notmatch '^([0-9a-fA-F]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*\.zip)$') { throw "SHA256SUMS.txt 行格式非法：$line" }
         if ($Matches[2] -ceq $zipName) { $matching += $Matches[1].ToLowerInvariant() }
     }

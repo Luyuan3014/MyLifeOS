@@ -65,8 +65,20 @@ function Invoke-ReleaseGuard([string]$Tag, [string]$RepoRoot, [string]$MainRef =
 
     Assert-VersionConsistency $root $version | Out-Null
 
+    $android = Invoke-GitReadOnly @('ls-tree', '--name-only', $commit, '--', 'android/app/build.gradle.kts') $root
+    if ($android.ExitCode -ne 0) { throw '无法核对标签中的安卓工程。' }
+    $apk = $null
+    $lines = @($msgRes.Output -split '\r?\n' | Where-Object { $_ -match '^Android-APK:' })
+    if ($android.Output -or $lines.Count) {
+        if ($lines.Count -ne 1 -or $lines[0] -cnotmatch '^Android-APK: ([0-9a-f]{64}) ([1-9][0-9]{0,9})$') {
+            throw '标签说明须包含唯一一行 Android-APK: <小写 SHA-256> <字节数>。'
+        }
+        $apk = @{ sha256 = $Matches[1]; size = [int64]$Matches[2] }
+    }
+
     $summary = [ordered]@{
         ok = $true
+        apk = $apk
         tag = $Tag
         version = $version
         commit = $commit
