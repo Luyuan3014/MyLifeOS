@@ -5,6 +5,11 @@ pub extern service Host {
     fn choose_folder(mut out: [u8]) -> i64 = "mylifeos_host_choose_folder"
     fn confirm_create(message: [u8]) -> i32 = "mylifeos_host_confirm_create"
     fn save_file(suggest: [u8], mut out: [u8]) -> i64 = "mylifeos_host_save_file"
+    fn choose_dir(title: [u8], mut out: [u8]) -> i64 = "mylifeos_host_choose_dir"
+    fn confirm_warning(title: [u8], message: [u8]) -> i32 = "mylifeos_host_confirm_warning"
+    fn password_prompt(title: [u8], message: [u8], mut out: [u8]) -> i64 = "mylifeos_host_password_prompt"
+    fn unlock_prompt(title: [u8], message: [u8], mut mode: i32, mut out: [u8]) -> i64 = "mylifeos_host_unlock_prompt"
+    fn show_recovery(recovery: [u8]) -> i32 = "mylifeos_host_show_recovery"
 }
 
 pub layer DesktopDialog: mylifeos.app.ArchiveDialog needs { Host } {
@@ -33,6 +38,68 @@ pub layer DesktopExportDialog: mylifeos.app.ExportDialog needs { Host } {
             .Ok(s) => .Some(s),
             .Err(_) => .None,
         }
+    }
+
+    fn confirm_plaintext_risk(path: str) -> bool {
+        let message = "目标位置：${path}\n\n当前打开的是加密档案，但导出的简历将是未加密的本地明文文件（不受档案密码保护）。\n请确认已核对隐私，并会自行承担明文文件被读取或外泄的风险。是否继续导出？"
+        Host.confirm_warning("导出明文简历风险确认", message) == 1
+    }
+}
+
+priv fn wipe_secret_buf(mut b: [u8]) needs { mylifeos.app.VaultNative } {
+    let _ = mylifeos.app.VaultNative.zero(mut b)
+}
+
+priv fn buf_to_secret_string(buf: [u8], n: i64) -> Option<str> {
+    if n <= 0i64 || n.to_u64() > buf.len() { return .None }
+    match try std.text.from_utf8_slice(buf[0..n.to_u64()]) {
+        .Ok(s) => if s.len() > 0u64 { .Some(s) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+pub layer DesktopVaultPrompt: mylifeos.app.VaultPrompt needs { Host, mylifeos.app.VaultNative } {
+    fn choose_folder(title: str) -> Option<str> {
+        let buf: [u8; 32768] = [0u8; 32768]
+        let n = Host.choose_dir(title, mut buf)
+        if n <= 0i64 || n.to_u64() > buf.len() { return .None }
+        match try std.text.from_utf8_slice(buf[0..n.to_u64()]) {
+            .Ok(s) => .Some(s),
+            .Err(_) => .None,
+        }
+    }
+
+    fn new_password(title: str, message: str) -> Option<str> {
+        let buf: [u8; 2048] = [0u8; 2048]
+        defer wipe_secret_buf(mut buf)
+        let n = Host.password_prompt(title, message, mut buf)
+        buf_to_secret_string(buf, n)
+    }
+
+    fn unlock_credential(title: str, message: str) -> Option<mylifeos.app.VaultCredential> {
+        let buf: [u8; 2048] = [0u8; 2048]
+        defer wipe_secret_buf(mut buf)
+        let mode = 0i32
+        let n = Host.unlock_prompt(title, message, mut mode, mut buf)
+        let s = match buf_to_secret_string(buf, n) {
+            .Some(t) => t,
+            .None => return .None,
+        }
+        if mode == 1i32 {
+            .Some(mylifeos.app.VaultCredential.Password { value: s })
+        } else if mode == 2i32 {
+            .Some(mylifeos.app.VaultCredential.Recovery { value: s })
+        } else {
+            .None
+        }
+    }
+
+    fn confirm_recovery_saved(recovery_hex: str) -> bool {
+        Host.show_recovery(recovery_hex) == 1
+    }
+
+    fn confirm_warning(title: str, message: str) -> bool {
+        Host.confirm_warning(title, message) == 1
     }
 }
 
@@ -96,6 +163,8 @@ priv enum RequestError {
 
 priv enum ParsedRequest {
     Choose { id: str },
+    VaultCreate { id: str },
+    VaultMigrate { id: str },
     Save { id: str, values: mylifeos.app.SaveValues, previous: Option<str> },
     PlanSave { id: str, batch_id: str, confirmed: bool, items: Vec<mylifeos.app.PlanSaveItemInput> },
     Refresh { id: str },
@@ -208,6 +277,13 @@ priv fn parse_request(req: [u8]) -> Result<ParsedRequest, RequestError> {
     if method == "refresh" {
         if params.len() != 0u64 { return .Err(RequestError.BadParams) }
         return .Ok(ParsedRequest.Refresh { id })
+    }
+    if method == "vault_create" || method == "vault_migrate" {
+        if params.len() != 0u64 { return .Err(RequestError.BadParams) }
+        if method == "vault_create" {
+            return .Ok(ParsedRequest.VaultCreate { id: id.clone() })
+        }
+        return .Ok(ParsedRequest.VaultMigrate { id: id.clone() })
     }
     if method == "plan_save" {
         if params.len() != 3u64 { return .Err(RequestError.BadParams) }
@@ -487,21 +563,41 @@ priv fn send_plan_save(id: str, data: mylifeos.app.PlanSaveOutcome) -> bool need
     Host.respond(std.json.encode(response)) == 0
 }
 
+priv fn deliver_choose(id: str, move outcome: mylifeos.app.ChooseOutcome, mut session: mylifeos.app.Session) -> bool needs { Host, mylifeos.app.VaultNative } {
+    match move outcome {
+        mylifeos.app.ChooseOutcome.Cancelled => {
+            let _ = send_choose(id, .None)
+        },
+        mylifeos.app.ChooseOutcome.Ok { book, snapshot } => {
+            if send_choose(id, .Some(snapshot)) {
+                mylifeos.app.Session.commit_choose(mut session, move book)
+            } else {
+                mylifeos.app.close_archive_storage(mut book)
+            }
+        },
+        mylifeos.app.ChooseOutcome.Error { message } => {
+            send_error(id, message)
+        },
+    }
+    true
+}
+
 priv fn dispatch(
     request: ParsedRequest,
     mut session: mylifeos.app.Session,
-) -> bool needs { Host, mylifeos.app.ArchiveDialog, mylifeos.app.ExportDialog, mylifeos.core.PublishNoReplace, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+) -> bool needs { Host, mylifeos.app.ArchiveDialog, mylifeos.app.ExportDialog, mylifeos.app.VaultPrompt, mylifeos.app.VaultNative, mylifeos.core.PublishNoReplace, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     match request {
-        ParsedRequest.Choose { id } => match mylifeos.app.Session.choose_pending(session) {
-            mylifeos.app.ChooseOutcome.Cancelled => {
-                let _ = send_choose(id, .None)
-            },
-            mylifeos.app.ChooseOutcome.Ok { book, snapshot } => {
-                if send_choose(id, .Some(snapshot)) {
-                    mylifeos.app.Session.commit_choose(mut session, move book)
-                }
-            },
-            mylifeos.app.ChooseOutcome.Error { message } => send_error(id, message),
+        ParsedRequest.Choose { id } => {
+            let outcome = mylifeos.app.Session.choose_pending(session)
+            let _ = deliver_choose(id, move outcome, mut session)
+        },
+        ParsedRequest.VaultCreate { id } => {
+            let outcome = mylifeos.app.Session.create_vault_pending(session)
+            let _ = deliver_choose(id, move outcome, mut session)
+        },
+        ParsedRequest.VaultMigrate { id } => {
+            let outcome = mylifeos.app.Session.migrate_vault_pending(session)
+            let _ = deliver_choose(id, move outcome, mut session)
         },
         ParsedRequest.Save { id, values, previous } => match mylifeos.app.Session.save(mut session, values, previous) {
             mylifeos.app.SessionResult.Ok { snapshot } => send_save(id, snapshot),
@@ -530,7 +626,7 @@ priv fn dispatch(
 
 @export("mylifeos_handle_request")
 pub fn handle_request(req: [u8], app_root: [u8], mut state: u64) -> i32 {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Host, mylifeos.Win32PublishSys, mylifeos.Win32Publish, DesktopDialog, DesktopExportDialog } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Host, mylifeos.Win32PublishSys, mylifeos.Win32Publish, mylifeos.app.VaultNative, DesktopDialog, DesktopExportDialog, DesktopVaultPrompt } {
         let root = match try std.text.from_utf8_slice(app_root) {
             .Ok(s) => s,
             .Err(_) => {
@@ -565,6 +661,22 @@ pub fn handle_request(req: [u8], app_root: [u8], mut state: u64) -> i32 {
                 send_error(safe_id_of(req), "会话状态不可用，请重新启动程序。")
                 1
             },
+        }
+    }
+}
+
+@export("mylifeos_close_core")
+pub fn close_core(mut state: u64) -> i32 {
+    let handle = state
+    state = 0u64
+    if handle == 0u64 { return 0 }
+    provide { mylifeos.app.VaultNative } {
+        match std.hot.try_box_take<mylifeos.app.Session>(handle) {
+            .Some(s) => {
+                mylifeos.app.Session.close(mut s)
+                0i32
+            },
+            .None => 0i32,
         }
     }
 }

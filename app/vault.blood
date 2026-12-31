@@ -1,0 +1,280 @@
+namespace mylifeos.app
+
+pub shareable extern service VaultNative {
+    fn create(dir: [u8], password: [u8], guide: [u8], mut recovery: [u8]) -> i64 = "mylifeos_vault_create"
+    fn unlock_password(dir: [u8], password: [u8]) -> i64 = "mylifeos_vault_unlock_password"
+    fn unlock_recovery(dir: [u8], hex: [u8]) -> i64 = "mylifeos_vault_unlock_recovery"
+    fn migrate(src: [u8], dst: [u8], password: [u8], mut recovery: [u8]) -> i64 = "mylifeos_vault_migrate"
+    fn close(session: i64) -> i32 = "mylifeos_vault_close"
+    fn reload(session: i64) -> i32 = "mylifeos_vault_reload"
+    fn count(session: i64) -> i64 = "mylifeos_vault_count"
+    fn name(session: i64, index: u64, mut out: [u8]) -> i64 = "mylifeos_vault_name"
+    fn data(session: i64, index: u64, mut out: [u8]) -> i64 = "mylifeos_vault_data"
+    fn append(session: i64, name: [u8], data: [u8]) -> i32 = "mylifeos_vault_append"
+    fn zero(mut p: [u8]) -> i32 = "mylifeos_vault_zero"
+}
+
+pub enum VaultCredential {
+    Password { value: str },
+    Recovery { value: str },
+}
+
+pub service VaultPrompt {
+    fn choose_folder(title: str) -> Option<str>;
+    fn new_password(title: str, message: str) -> Option<str>;
+    fn unlock_credential(title: str, message: str) -> Option<VaultCredential>;
+    fn confirm_recovery_saved(recovery_hex: str) -> bool;
+    fn confirm_warning(title: str, message: str) -> bool;
+}
+
+pub fn password_create_error(pw: str) -> Option<str> {
+    let n = pw.len()
+    if n == 0u64 { return .Some("密码不能为空。") }
+    if n > 1024u64 { return .Some("密码 UTF-8 长度不能超过 1024 字节。") }
+    for i in 0..n {
+        if pw.byte(i) == 0u8 { return .Some("密码不能包含 NUL 字符。") }
+    }
+    let cp = 0u64
+    for i in 0..n {
+        if (pw.byte(i) & 0xC0u8) != 0x80u8 { cp = cp + 1u64 }
+    }
+    if cp < 12u64 { return .Some("密码至少需要 12 个 Unicode 码点（首尾空格计入）。") }
+    .None
+}
+
+pub fn password_unlock_error(pw: str) -> Option<str> {
+    let n = pw.len()
+    if n == 0u64 { return .Some("密码不能为空。") }
+    if n > 1024u64 { return .Some("密码 UTF-8 长度不能超过 1024 字节。") }
+    for i in 0..n {
+        if pw.byte(i) == 0u8 { return .Some("密码不能包含 NUL 字符。") }
+    }
+    .None
+}
+
+pub fn is_strict_recovery_hex(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for i in 0..64u64 {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn vault_error_message(code: i64, action: str) -> str {
+    if code == 51801i64 { return "${action}失败：加密档案头格式非法或已损坏。" }
+    if code == 51802i64 { return "${action}失败：密码或恢复密钥错误，或档案头认证未通过。" }
+    if code == 51803i64 { return "${action}失败：加密档案内对象认证失败或已被篡改，已拒绝加载。" }
+    if code == 51804i64 { return "${action}失败：档案内路径不合法或写入对象名无效。" }
+    if code == 51805i64 { return "${action}失败：档案内路径存在冲突。" }
+    if code == 51806i64 { return "${action}失败：加密档案目录不完整或含未知文件（不能混入明文 Markdown 或其他文件）。" }
+    if code == 51807i64 { return "${action}失败：目录包含链接、重解析点、硬链接或非普通文件，已拒绝。" }
+    if code == 51808i64 { return "${action}失败：目标文件夹非空，请选择已存在的空文件夹。" }
+    if code == 51809i64 { return "${action}失败：源目录与目标目录相同、互相包含或指向同一位置。" }
+    if code == 51810i64 { return "${action}失败：密码不符合策略（创建至少 12 码点、UTF-8 不超过 1024 字节、禁 NUL；解锁须非空）。" }
+    if code == 51811i64 { return "${action}失败：恢复密钥须为严格 64 位小写十六进制字符（0-9、a-f）。" }
+    if code == 51812i64 { return "${action}失败：加密档案会话已关闭或失效，请重新打开档案。" }
+    if code == 51813i64 { return "${action}失败：档案条目索引越界。" }
+    if code == 51814i64 { return "${action}中止：加密档案在打开后被外部改动（目录标识或头变化），为保护数据未覆盖；请核对后重新打开。" }
+    if code == 51815i64 { return "${action}失败：档案对象数量、大小或记录版本总数超出协议上限。" }
+    if code == 51816i64 { return "${action}失败：迁移源含加密协议不支持的项目或缺少档案格式说明（源目录未改动）。" }
+    if code == 51817i64 { return "${action}失败：写入后逐字节核对未通过，结果未确认；请勿盲目重复写入，请重新打开核对。" }
+    if code == 51818i64 { return "${action}失败：系统加密组件内部错误，已失败关闭且不降级。" }
+    if code == 80i64 || code == 183i64 { return "目标版本已存在，无法覆盖。" }
+    if code == 122i64 { return "${action}失败：缓冲区长度不足，未读取对象。" }
+    if code == 5i64 { return "${action}失败：访问被拒绝，请检查目录权限。" }
+    if code == 3i64 { return "${action}失败：路径不存在或已被移动。" }
+    "${action}失败（错误码 ${code}），已失败关闭且未降级。"
+}
+
+pub fn vault_archive_error(code: i64, action: str) -> mylifeos.core.ArchiveError {
+    let kind = mylifeos.core.ArchiveErrorKind.Io
+    if code == 80i64 || code == 183i64 {
+        kind = mylifeos.core.ArchiveErrorKind.Conflict
+    } else if code >= 51801i64 && code <= 51818i64 {
+        kind = mylifeos.core.ArchiveErrorKind.Invalid
+    }
+    mylifeos.core.ArchiveError { kind: kind, message: vault_error_message(code, action) }
+}
+
+pub fn vault_invalid(message: str) -> mylifeos.core.ArchiveError {
+    mylifeos.core.ArchiveError { kind: mylifeos.core.ArchiveErrorKind.Invalid, message: message.clone() }
+}
+
+priv fn wipe_records(mut xs: Vec<mylifeos.core.Record>) {
+    for r in mut xs {
+        std.text.zeroize(mut r.body)
+        std.text.zeroize(mut r.when)
+        std.text.zeroize(mut r.created)
+        for l in mut r.links { std.text.zeroize(mut l) }
+    }
+    xs.clear()
+}
+
+pub fn close_archive_storage(mut a: mylifeos.core.Archive) needs { VaultNative } {
+    if a.vault_session > 0i64 {
+        let _ = VaultNative.close(a.vault_session)
+        a.vault_session = 0i64
+    }
+    wipe_records(mut a.records)
+    wipe_records(mut a.latest)
+}
+
+priv fn read_vault_object_name(h: i64, index: u64) -> str needs { VaultNative } fails { mylifeos.core.ArchiveError } {
+    let scratch: [u8; 1] = [0u8]
+    let needed = VaultNative.name(h, index, mut scratch[0..0])
+    if needed < 0i64 { fail vault_archive_error(-needed, "读取加密档案路径") }
+    if needed <= 0i64 || needed > 4096i64 { fail vault_invalid("档案内路径长度不合法。") }
+    let n = needed.to_u64()
+    let buf = std.bytes.Bytes.zeroed(n)
+    let got = VaultNative.name(h, index, mut buf.slice_mut(0u64, n))
+    if got != needed {
+        buf.zeroize()
+        if got < 0i64 { fail vault_archive_error(-got, "读取加密档案路径") }
+        fail vault_archive_error(51806, "读取加密档案路径")
+    }
+    let r = try std.text.from_utf8_slice(buf.view_of())
+    buf.zeroize()
+    match r {
+        .Ok(s) => s,
+        .Err(_) => fail vault_invalid("档案内路径不是有效 UTF-8。"),
+    }
+}
+
+priv fn read_vault_object_text(h: i64, index: u64, name: str) -> str needs { VaultNative } fails { mylifeos.core.ArchiveError } {
+    let scratch: [u8; 1] = [0u8]
+    let needed = VaultNative.data(h, index, mut scratch[0..0])
+    if needed < 0i64 { fail vault_archive_error(-needed, "读取加密档案内容") }
+    if needed > 268435456i64 { fail vault_invalid("加密档案单个对象超出协议大小上限。") }
+    let n = needed.to_u64()
+    if n == 0u64 { return "" }
+    let buf = std.bytes.Bytes.zeroed(n)
+    let got = VaultNative.data(h, index, mut buf.slice_mut(0u64, n))
+    if got != needed {
+        buf.zeroize()
+        if got < 0i64 { fail vault_archive_error(-got, "读取加密档案内容") }
+        fail vault_archive_error(51806, "读取加密档案内容")
+    }
+    let r = try std.text.from_utf8_slice(buf.view_of())
+    buf.zeroize()
+    match r {
+        .Ok(s) => s,
+        .Err(_) => fail vault_invalid("${name} 格式有误，请核对原件。"),
+    }
+}
+
+pub fn reload_vault_book(mut a: mylifeos.core.Archive) needs { VaultNative } fails { mylifeos.core.ArchiveError } {
+    let h = a.vault_session
+    if h <= 0i64 { fail vault_invalid("加密档案会话无效，请重新打开档案。") }
+    let rc = VaultNative.reload(h)
+    if rc != 0i32 {
+        let code = if rc < 0i32 { -rc.to_i64() } else { rc.to_i64() }
+        fail vault_archive_error(code, "重新读取加密档案")
+    }
+    let count = VaultNative.count(h)
+    if count < 0i64 { fail vault_archive_error(-count, "读取加密档案条目") }
+    let guide_text = ""
+    let found_guide = false
+    let names: Vec<str> = []
+    let texts: Vec<str> = []
+    for i in 0..count.to_u64() {
+        let name = read_vault_object_name(h, i)?
+        if name == mylifeos.core.GUIDE {
+            if found_guide { fail vault_invalid("加密档案包含重复的档案说明。") }
+            guide_text = read_vault_object_text(h, i, name)?
+            found_guide = true
+        } else if mylifeos.core.parse_record_filename(name) is .Some(_) {
+            texts.push(read_vault_object_text(h, i, name)?)
+            names.push(name.clone())
+        }
+    }
+    if !found_guide { fail vault_invalid("未找到兼容的档案说明，已拒绝加载加密档案。") }
+    a.apply_decrypted_entries(guide_text, names, texts)?
+}
+
+priv fn vault_uid_used(a: mylifeos.core.Archive, uid: str) -> bool {
+    for r in a.records {
+        if r.uid == uid { return true }
+    }
+    false
+}
+
+priv fn vault_save_common(
+    mut a: mylifeos.core.Archive,
+    body: str,
+    kind: str,
+    when: str,
+    state: str,
+    links: Vec<str>,
+    previous: Option<mylifeos.core.Record>,
+    fixed_uid: Option<str>,
+) -> mylifeos.core.Record needs { VaultNative, std.sys.Clock, std.sys.Random } fails { mylifeos.core.ArchiveError } {
+    reload_vault_book(mut a)?
+    mylifeos.core.ensure_record_capacity(a.records.len())?
+    let h = a.vault_session
+    if h <= 0i64 { fail vault_invalid("加密档案会话无效，未写入任何内容。") }
+    let uid = ""
+    let version = 1u64
+    if previous is .Some(prev) {
+        version = a.revision_next_version(prev, kind)?
+        uid = prev.uid.clone()
+    } else {
+        if fixed_uid is .Some(fu) {
+            if mylifeos.core.latest_index(a.latest, fu) is .Some(_) || vault_uid_used(a, fu) {
+                fail mylifeos.core.ArchiveError { kind: mylifeos.core.ArchiveErrorKind.Conflict, message: "指定编号的记录已存在，无法覆盖。" }
+            }
+            uid = fu.clone()
+        } else {
+            loop (attempt: u64 = 0u64) {
+                if attempt >= 16u64 { fail vault_invalid("无法生成唯一记录编号。") }
+                let rand = std.sys.Random.bytes(8u64) catch {
+                    std.os.Errno { .. } => fail mylifeos.core.ArchiveError { kind: mylifeos.core.ArchiveErrorKind.Io, message: "无法生成记录编号。" },
+                }
+                let candidate = mylifeos.core.hex_lower(rand)
+                if !vault_uid_used(a, candidate) {
+                    uid = candidate
+                    break
+                }
+                continue(attempt + 1u64)
+            }
+        }
+    }
+    if version == 0u64 || version > 9223372036854775807u64 { fail vault_invalid("版本号超出加密档案协议范围。") }
+    let created = mylifeos.core.now_local_iso()?
+    let record = a.validate_candidate(uid, version, body, kind, when, state, links, created)?
+    let leaf = mylifeos.core.record_leaf_name(record)
+    let text = record.markdown()
+    let rc = VaultNative.append(h, leaf, text)
+    std.text.zeroize(mut text)
+    if rc != 0i32 {
+        let code = if rc < 0i32 { -rc.to_i64() } else { rc.to_i64() }
+        fail vault_archive_error(code, "写入加密档案")
+    }
+    a.accept_record(record)
+    record
+}
+
+pub fn vault_save(
+    mut a: mylifeos.core.Archive,
+    body: str,
+    kind: str,
+    when: str,
+    state: str,
+    links: Vec<str>,
+    previous: Option<mylifeos.core.Record>,
+) -> mylifeos.core.Record needs { VaultNative, std.sys.Clock, std.sys.Random } fails { mylifeos.core.ArchiveError } {
+    vault_save_common(mut a, body, kind, when, state, links, previous, .None)?
+}
+
+pub fn vault_save_new_uid(
+    mut a: mylifeos.core.Archive,
+    body: str,
+    kind: str,
+    when: str,
+    links: Vec<str>,
+    uid: str,
+) -> mylifeos.core.Record needs { VaultNative, std.sys.Clock, std.sys.Random } fails { mylifeos.core.ArchiveError } {
+    if !mylifeos.core.is_plan_uid(uid) { fail vault_invalid("指定的记录编号须为 16 位小写十六进制。") }
+    vault_save_common(mut a, body, kind, when, "", links, .None, .Some(uid.clone()))?
+}
