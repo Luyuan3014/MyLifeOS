@@ -603,6 +603,12 @@ class VaultRecoveryTests(unittest.TestCase):
             "附件/aux.data",
             "附件/COM1.log",
             "附件/lpt9.txt",
+            "附件/CONIN$",
+            "附件/conin$",
+            "附件/CONOUT$",
+            "附件/conout$.txt",
+            "附件/CONIN$ .dat",
+            "附件/CONIN$.dat",
             "附件/CON .txt",
             "附件/com¹.txt",
             "附件/LPT³",
@@ -665,6 +671,10 @@ class VaultRecoveryTests(unittest.TestCase):
         with self.assertRaises(vr.PathSafetyError):
             vr.validate_relative_path("附件/a\x00b")
         self.assertEqual(vr.validate_relative_path("附件/mid\ufeffmark.bin"), "attachment")
+        # Device names: only ASCII case folding and COM/LPT 1..9 (or superscripts); non-ASCII letters never fold.
+        self.assertEqual(vr.validate_relative_path("附件/COM10.txt"), "attachment")
+        self.assertEqual(vr.validate_relative_path("附件/LPT0"), "attachment")
+        self.assertEqual(vr.validate_relative_path("附件/CON\u0131N$.txt"), "attachment")
 
     def test_zero_byte_attachment_and_shortest_attachment_path(self) -> None:
         shortest = "附件/a"  # 8 UTF-8 bytes: shortest legal attachment path

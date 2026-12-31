@@ -59,8 +59,9 @@ OBJ_NAME_RE = re.compile(r"[0-9a-f]{64}\.enc")
 RECORD_NAME_RE = re.compile(r"[0-9a-f]{16}\.[1-9][0-9]*\.md")
 RECOVERY_HEX_RE = re.compile(r"[0-9a-f]{64}")
 WINDOWS_FORBIDDEN_CHARS = frozenset('<>:"|?*\\/')
+ASCII_UPPER_TABLE = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 WINDOWS_DEVICES = frozenset(
-    {"CON", "PRN", "AUX", "NUL", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"}
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"}
     | {f"COM{i}" for i in range(1, 10)}
     | {f"LPT{i}" for i in range(1, 10)}
 )
@@ -220,7 +221,9 @@ def _validate_segment(seg: str) -> None:
     for ch in seg:
         if unicodedata.category(ch) == "Cc" or ch in WINDOWS_FORBIDDEN_CHARS:
             raise PathSafetyError("路径含控制字符或 Windows 禁用字符。")
-    stem = seg.split(".", 1)[0].rstrip(" ").upper()
+    # Basename before first '.', strip trailing ASCII spaces only, ASCII-only case folding
+    # (non-ASCII letters such as U+0131 are never folded to ASCII).
+    stem = seg.split(".", 1)[0].rstrip(" ").translate(ASCII_UPPER_TABLE)
     if stem in WINDOWS_DEVICES:
         raise PathSafetyError("路径含 Windows 保留设备名。")
 
