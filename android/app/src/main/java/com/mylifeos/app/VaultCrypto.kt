@@ -462,13 +462,20 @@ internal object VaultCrypto {
         }
     }
 
-    private fun pathCollisionKey(path: String): String =
-        path.split('/').joinToString("/") { segment ->
-            Normalizer.normalize(
-                Normalizer.normalize(segment, Normalizer.Form.NFC).lowercase(Locale.ROOT),
-                Normalizer.Form.NFC,
-            )
+    internal fun pathCollisionKey(path: String): String =
+        path.split('/').joinToString("/") { segment -> segmentCollisionKey(segment) }
+
+    internal fun segmentCollisionKey(segment: String): String {
+        val nfc = Normalizer.normalize(segment, Normalizer.Form.NFC)
+        val lowered = StringBuilder(nfc.length)
+        var offset = 0
+        while (offset < nfc.length) {
+            val cp = nfc.codePointAt(offset)
+            VaultLowercaseTable.appendLower(cp, lowered)
+            offset += Character.charCount(cp)
         }
+        return Normalizer.normalize(lowered.toString(), Normalizer.Form.NFC)
+    }
 
     private fun lowerHexValue(ch: Char): Int = when (ch) {
         in '0'..'9' -> ch - '0'

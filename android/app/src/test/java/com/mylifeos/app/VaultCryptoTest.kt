@@ -331,4 +331,48 @@ class VaultCryptoTest {
             VaultCrypto.validatePathSet(listOf("附件/A/x.txt", "附件/a/y.txt"))
         }
     }
+
+    @Test
+    fun collisionKeyMatchesPinnedUnicode15UnconditionalLowerMappings() {
+        assertEquals("οσ-α", VaultCrypto.segmentCollisionKey("ΟΣ-Α"))
+        assertEquals("i\u0307", VaultCrypto.segmentCollisionKey("İ"))
+        assertEquals("ß", VaultCrypto.segmentCollisionKey("ß"))
+        assertEquals("\uAB70", VaultCrypto.segmentCollisionKey("\u13A0"))
+        assertEquals("ss", VaultCrypto.segmentCollisionKey("SS"))
+
+        expectThrows(IllegalArgumentException::class.java) {
+            VaultCrypto.validatePathSet(listOf("附件/ΟΣ.txt", "附件/οσ.txt"))
+        }
+        VaultCrypto.validatePathSet(listOf("附件/ς.txt", "附件/σ.txt"))
+        expectThrows(IllegalArgumentException::class.java) {
+            VaultCrypto.validatePathSet(listOf("附件/\u13A0.txt", "附件/\uAB70.txt"))
+        }
+        expectThrows(IllegalArgumentException::class.java) {
+            VaultCrypto.validatePathSet(listOf("附件/İ.txt", "附件/i\u0307.txt"))
+        }
+
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        for (cp in 0..0x10FFFF) {
+            if (cp in 0xD800..0xDFFF) continue
+            val out = StringBuilder()
+            VaultLowercaseTable.appendLower(cp, out)
+            var index = 0
+            while (index < out.length) {
+                val mappedCp = out.codePointAt(index)
+                digest.update(
+                    byteArrayOf(
+                        ((mappedCp ushr 24) and 0xFF).toByte(),
+                        ((mappedCp ushr 16) and 0xFF).toByte(),
+                        ((mappedCp ushr 8) and 0xFF).toByte(),
+                        (mappedCp and 0xFF).toByte(),
+                    ),
+                )
+                index += Character.charCount(mappedCp)
+            }
+        }
+        assertEquals(
+            "22b10027f7b4f64020d46c9754f09a744201b08f4ee6d04df6c74e813ac03951",
+            VaultCrypto.toHex(digest.digest()),
+        )
+    }
 }
