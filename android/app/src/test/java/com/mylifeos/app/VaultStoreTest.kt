@@ -128,6 +128,38 @@ private fun assertPreexistingBytesUnchanged(
 
 class VaultStoreTest {
     @Test
+    fun opensPythonGeneratedVaultDirectoryWithPasswordAndRecoveryEndToEnd() {
+        val fake = VaultTestDirectory()
+        val vaultFileBytes = VaultCrypto.fromHex(Mlv1VectorData.VAULT_MLV_HEX)
+        fake.putFile(VaultCrypto.VAULT_FILE_NAME, vaultFileBytes)
+        for (item in Mlv1VectorData.INITIAL_OBJECTS + Mlv1VectorData.APPENDED_RECORD) {
+            fake.putFile("${item.idHex}.enc", VaultCrypto.fromHex(item.envelopeHex))
+        }
+
+        val expectedNames = setOf(VaultCrypto.VAULT_FILE_NAME) +
+            (Mlv1VectorData.INITIAL_OBJECTS + Mlv1VectorData.APPENDED_RECORD).map { "${it.idHex}.enc" }
+        assertEquals(expectedNames, fake.rootNames().toSet())
+
+        val (storePwd, recordsPwd) = VaultStore.openWithPassword(fake, Mlv1VectorData.PASSWORD)
+        assertEquals(2, recordsPwd.size)
+        assertEquals(
+            listOf("0123456789abcdef.1", "0123456789abcdef.2"),
+            recordsPwd.map { it.key },
+        )
+        assertTrue(recordsPwd[0].body.contains("虚构经历原文"))
+        assertEquals("虚构修订后第二版正文。", recordsPwd[1].body)
+
+        val (storeR, recordsR) = VaultStore.openWithRecoveryKey(fake, Mlv1VectorData.RECOVERY_HEX)
+        assertEquals(recordsPwd, recordsR)
+
+        for (item in Mlv1VectorData.INITIAL_OBJECTS + Mlv1VectorData.APPENDED_RECORD) {
+            val expectedRaw = VaultCrypto.fromHex(item.rawHex)
+            assertArrayEquals(expectedRaw, storePwd.readFileBytes(item.path))
+            assertArrayEquals(expectedRaw, storeR.readFileBytes(item.path))
+        }
+    }
+
+    @Test
     fun createDefaultsToEncryptedVaultWithOnlyGuideInInitialManifestAndNoPlaintextOnDisk() {
         val fake = VaultTestDirectory()
         val boot = VaultStore.createNew(fake, TEST_PASSWORD, uidGeneratorOf("0123456789abcdef"))
