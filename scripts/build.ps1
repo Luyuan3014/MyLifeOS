@@ -191,6 +191,24 @@ New-Item -ItemType Directory -Path (Join-Path $nativeVendor 'include'), (Join-Pa
 Copy-Item -LiteralPath $sdk.header -Destination (Join-Path $nativeVendor 'include\WebView2.h') -Force
 Copy-Item -LiteralPath $sdk.loader -Destination (Join-Path $nativeVendor 'x64\WebView2LoaderStatic.lib') -Force
 
+$setupVaultDeps = Join-Path $Root 'scripts\setup-vault-deps.ps1'
+if (-not (Test-Path -LiteralPath $setupVaultDeps -PathType Leaf)) {
+    throw "缺少加密库依赖脚本：$setupVaultDeps"
+}
+Push-Location $Root
+try {
+    $global:LASTEXITCODE = 0
+    & $setupVaultDeps -ExtraLibDirs vendor,dll/vendor
+    if ($LASTEXITCODE -ne 0) { throw "setup-vault-deps.ps1 执行失败（rc=$LASTEXITCODE）。" }
+} finally {
+    Pop-Location
+}
+foreach ($vaultLib in @('vendor\vault.lib', 'vendor\argon2.lib', 'dll\vendor\vault.lib', 'dll\vendor\argon2.lib')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Root $vaultLib) -PathType Leaf)) {
+        throw "setup-vault-deps.ps1 未生成预期静态库：$vaultLib"
+    }
+}
+
 $publishObj = Join-Path $vendor 'publish.obj'
 $publishLib = Join-Path $vendor 'publish.lib'
 & $clang -O2 -std=c11 -DMYLIFEOS_PUBLISH_ONLY -c (Join-Path $Root 'native\webview_host.c') -o $publishObj
@@ -206,6 +224,11 @@ EXPORTS
     mylifeos_host_choose_folder
     mylifeos_host_confirm_create
     mylifeos_host_save_file
+    mylifeos_host_choose_dir
+    mylifeos_host_confirm_warning
+    mylifeos_host_password_prompt
+    mylifeos_host_unlock_prompt
+    mylifeos_host_show_recovery
 "@
 $hostDefPath = Join-Path $dllVendor 'host.def'
 [System.IO.File]::WriteAllText($hostDefPath, $hostDef + "`n", [System.Text.UTF8Encoding]::new($false))

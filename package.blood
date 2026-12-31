@@ -5,9 +5,22 @@ Package {
     test_caps: [.Fs, .Clock, .Random, .Env, .Process, .Scheduler]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
-        symbols: ["mylifeos_publish_no_replace"]
+        symbols: [
+            "mylifeos_publish_no_replace",
+            "mylifeos_vault_create",
+            "mylifeos_vault_unlock_password",
+            "mylifeos_vault_unlock_recovery",
+            "mylifeos_vault_migrate",
+            "mylifeos_vault_close",
+            "mylifeos_vault_reload",
+            "mylifeos_vault_count",
+            "mylifeos_vault_name",
+            "mylifeos_vault_data",
+            "mylifeos_vault_append",
+            "mylifeos_vault_zero",
+        ]
         windows: Link {
-            libs: ["publish"]
+            libs: ["publish", "vault", "argon2", "bcrypt", "normaliz"]
             lib_dirs: ["vendor"]
         }
     }

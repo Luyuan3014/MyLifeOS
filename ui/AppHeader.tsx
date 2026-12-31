@@ -2,8 +2,9 @@
    src/components/AppHeader.tsx and src/components/nav/GroupNav.tsx.
    Routes are replaced by MyLifeOS local tabs; pinning/Ask/network modules are omitted. */
 import {useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent} from "react"
-import {ChevronDown, FolderOpen, Search} from "lucide-react"
-import type {Snapshot} from "./bridge"
+import {ChevronDown, Search} from "lucide-react"
+import type {ArchiveEntryAction, Snapshot} from "./bridge"
+import {ArchiveSwitch} from "./vaultEntries"
 import {ThemePicker} from "./ThemePicker"
 import {NAV_GROUPS, type NavGroup} from "./shellNav"
 
@@ -15,7 +16,7 @@ const BrandMark = () => (
 )
 
 const shortDayFmt = new Intl.DateTimeFormat("zh-CN", {month: "numeric", day: "numeric", weekday: "short"})
-export const folderLabel = (folder: string) => folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder
+export {folderLabel} from "./vaultEntries"
 
 function GroupNav({groups, tab, counts, onTab}: {
   groups: readonly NavGroup[]; tab: string; counts: Record<string, number>; onTab: (tab: string) => void
@@ -192,10 +193,10 @@ function GroupNav({groups, tab, counts, onTab}: {
   )
 }
 
-export function AppHeader({book, tab, now, counts, chooseBusy, saving = false, canChoose, onTab, onChoose, onSearch}: {
+export function AppHeader({book, tab, now, counts, chooseBusy, saving = false, canChoose, onTab, onArchiveAction, onSearch}: {
   book: Snapshot | null; tab: string; now: Date; counts: Record<string, number>
   chooseBusy: boolean; saving?: boolean; canChoose: boolean
-  onTab: (tab: string) => void; onChoose: () => void; onSearch: () => void
+  onTab: (tab: string) => void; onArchiveAction: (action: ArchiveEntryAction) => void; onSearch: () => void
 }) {
   const brandInner = (
     <>
@@ -227,17 +228,7 @@ export function AppHeader({book, tab, now, counts, chooseBusy, saving = false, c
               </button>
             )}
             <ThemePicker />
-            {book && (
-              <button type="button" onClick={onChoose} disabled={!canChoose || chooseBusy || saving}
-                title={saving ? "正在保存或编辑未提交草稿，请稍候再切换档案" : `切换档案目录（当前：${book.folder}）`}
-                aria-label={`切换档案目录，当前 ${book.folder}`}
-                className="action !min-h-[34px] !px-2 sm:!px-3 max-w-[120px] sm:max-w-[230px]">
-                <FolderOpen className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline truncate">
-                  {chooseBusy ? "正在选择…" : saving ? "正在保存…" : folderLabel(book.folder)}
-                </span>
-              </button>
-            )}
+            {book && <ArchiveSwitch book={book} busy={chooseBusy || saving} disabled={!canChoose || chooseBusy || saving} onAction={onArchiveAction} />}
           </div>
         </div>
         {book && <GroupNav groups={NAV_GROUPS} tab={tab} counts={counts} onTab={onTab} />}
