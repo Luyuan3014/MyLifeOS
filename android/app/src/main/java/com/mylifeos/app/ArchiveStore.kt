@@ -96,6 +96,15 @@ class ArchiveStore internal constructor(
         if (docsById.size != docs.size) {
             throw IllegalStateException("读取档案目录失败：存储提供方返回了重复文件条目。")
         }
+        for (doc in docs) {
+            val asciiName = asciiLowerName(doc.name)
+            if (asciiName == VaultCrypto.VAULT_FILE_NAME) {
+                throw IllegalStateException("目录根下存在加密档案头保留名 ${doc.name}，疑似明文与加密混合目录，已拒绝按明文打开或写入，未改动任何文件。")
+            }
+            if (VaultCrypto.OBJECT_FILE_REGEX.matches(asciiName)) {
+                throw IllegalStateException("目录根下存在加密对象保留名 ${doc.name}，疑似明文与加密混合目录，已拒绝按明文打开或写入，未改动任何文件。")
+            }
+        }
         val guideDocs = docs.filter { it.name == ArchiveCodec.GUIDE_NAME }
         if (guideDocs.isEmpty()) {
             throw IllegalStateException("未找到兼容的档案说明。请选择已有档案或空文件夹。")
@@ -326,6 +335,13 @@ internal fun randomArchiveHex(byteCount: Int): String {
         out[index * 2 + 1] = hex[value and 0x0F]
     }
     return String(out)
+}
+
+private fun asciiLowerName(value: String): String {
+    if (value.none { it in 'A'..'Z' }) return value
+    return buildString(value.length) {
+        for (ch in value) append(if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch)
+    }
 }
 
 private val archiveSecureRandom = SecureRandom()
