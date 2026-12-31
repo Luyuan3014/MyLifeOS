@@ -52,12 +52,14 @@ static void check_i32(int32_t got, int32_t want, const char *name) {
 }
 
 static int w_len(const wchar_t *s) {
+    if (!s) return 0;
     size_t n = 0;
     while (s[n] != L'\0') n++;
     return (int)n;
 }
 
 static wchar_t *w_dup(const wchar_t *s) {
+    if (!s) return NULL;
     size_t n = (size_t)w_len(s);
     wchar_t *out = (wchar_t *)malloc((n + 1u) * sizeof(wchar_t));
     if (out) memcpy(out, s, (n + 1u) * sizeof(wchar_t));
@@ -65,6 +67,7 @@ static wchar_t *w_dup(const wchar_t *s) {
 }
 
 static wchar_t *w_join2(const wchar_t *a, const wchar_t *b) {
+    if (!a || !b) return NULL;
     size_t al = (size_t)w_len(a);
     size_t bl = (size_t)w_len(b);
     int sep = (al > 0u && a[al - 1u] != L'\\') ? 1 : 0;
@@ -95,24 +98,65 @@ static uint8_t *attach_u8(const char *tail, uint8_t *out_buf, size_t out_cap, si
 }
 
 static int ensure_dir_w(const wchar_t *dir_w) {
+    if (!dir_w) return 0;
     if (CreateDirectoryW(dir_w, NULL)) return 1;
-    DWORD e = GetLastError();
-    return e == ERROR_ALREADY_EXISTS;
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return 0;
+    DWORD attr = GetFileAttributesW(dir_w);
+    if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+    return (attr & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 }
 
-static int ensure_parent_dirs_w(const wchar_t *full_file_w) {
-    wchar_t *tmp = w_dup(full_file_w);
-    if (!tmp) return 0;
-    for (wchar_t *p = tmp + 1; *p; p++) {
-        if (*p == L'\\') {
-            *p = L'\0';
-            int ok = ensure_dir_w(tmp);
-            *p = L'\\';
-            if (!ok) { free(tmp); return 0; }
-        }
+static wchar_t *full_path_normalized_w(const wchar_t *path_w, size_t *out_len) {
+    if (!path_w || !out_len) return NULL;
+    DWORD need = GetFullPathNameW(path_w, 0u, NULL, NULL);
+    if (need == 0u || need > 32700u) return NULL;
+    wchar_t *buf = (wchar_t *)malloc(((size_t)need + 2u) * sizeof(wchar_t));
+    if (!buf) return NULL;
+    DWORD got = GetFullPathNameW(path_w, need + 1u, buf, NULL);
+    if (got == 0u || got > need) { free(buf); return NULL; }
+    size_t len = (size_t)got;
+    while (len > 3u && buf[len - 1u] == L'\\') len--;
+    buf[len] = L'\0';
+    *out_len = len;
+    return buf;
+}
+
+/* 只在已知测试根 root_w 内部创建目标文件的父目录；绝不触碰盘符或测试根之上的任何外部祖先目录。 */
+static int ensure_parent_dirs_w(const wchar_t *root_w, const wchar_t *full_file_w) {
+    if (!root_w || !full_file_w) return 0;
+    DWORD rattr = GetFileAttributesW(root_w);
+    if (rattr == INVALID_FILE_ATTRIBUTES || !(rattr & FILE_ATTRIBUTE_DIRECTORY) ||
+        (rattr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return 0;
     }
-    free(tmp);
-    return 1;
+    size_t root_len = 0u, full_len = 0u;
+    wchar_t *root_norm = full_path_normalized_w(root_w, &root_len);
+    wchar_t *full_norm = full_path_normalized_w(full_file_w, &full_len);
+    if (!root_norm || !full_norm || root_len == 0u || full_len <= root_len + 1u) {
+        free(root_norm);
+        free(full_norm);
+        return 0;
+    }
+    int inside = (full_norm[root_len] == L'\\' &&
+                  CompareStringOrdinal(root_norm, (int)root_len, full_norm, (int)root_len, TRUE) == CSTR_EQUAL);
+    if (!inside) {
+        free(root_norm);
+        free(full_norm);
+        return 0;
+    }
+    int ok = 1;
+    /* 只遍历 root_w 边界之后且位于文件名之前的目录分隔符，因此候选路径必为 root_w 的严格内部子目录。 */
+    for (size_t i = root_len + 1u; i < full_len; i++) {
+        if (full_norm[i] != L'\\') continue;
+        wchar_t saved = full_norm[i];
+        full_norm[i] = L'\0';
+        ok = ensure_dir_w(full_norm);
+        full_norm[i] = saved;
+        if (!ok) break;
+    }
+    free(root_norm);
+    free(full_norm);
+    return ok;
 }
 
 static int write_bytes_w(const wchar_t *full_w, const uint8_t *data, size_t len) {
@@ -137,7 +181,7 @@ static int write_rel_w(const wchar_t *root_w, const wchar_t *rel_w, const uint8_
     wchar_t *full = w_join2(root_w, rel_norm);
     free(rel_norm);
     if (!full) return 0;
-    int ok = ensure_parent_dirs_w(full) && write_bytes_w(full, data, len);
+    int ok = ensure_parent_dirs_w(root_w, full) && write_bytes_w(full, data, len);
     free(full);
     return ok;
 }
@@ -705,6 +749,8 @@ static unsigned __stdcall append_worker(void *param) {
 }
 
 static uint8_t *path_u8(const wchar_t *w, size_t *out_len) {
+    if (out_len) *out_len = 0u;
+    if (!w || !out_len) return NULL;
     uint8_t *u8 = NULL;
     size_t ul = 0u;
     if (!wide_to_utf8(w, (size_t)w_len(w), &u8, &ul)) return NULL;
@@ -940,10 +986,18 @@ static void test_tamper_and_layout(const uint8_t *guide, size_t guide_len, const
     if (cu8) {
         hc = mylifeos_vault_create(cu8, cl, (const uint8_t *)pw, pw_len, guide, guide_len, rhex, 64u);
     }
-    check(hc > 0 && is_hex64_lower(rhex), "clean source vault created with recovery hex");
-    check_i32(mylifeos_vault_append(hc, (const uint8_t *)"1111111111111111.1.md", 21u, (const uint8_t *)"alpha", 5u), 0, "clean append 1");
-    check_i32(mylifeos_vault_append(hc, (const uint8_t *)"1111111111111111.2.md", 21u, (const uint8_t *)"beta2", 5u), 0, "clean append 2");
-    mylifeos_vault_close(hc);
+    int clean_ok = (hc > 0 && is_hex64_lower(rhex));
+    check(clean_ok, "clean source vault created with recovery hex");
+    int32_t ca1 = clean_ok ? mylifeos_vault_append(hc, (const uint8_t *)"1111111111111111.1.md", 21u, (const uint8_t *)"alpha", 5u) : -1;
+    int32_t ca2 = clean_ok ? mylifeos_vault_append(hc, (const uint8_t *)"1111111111111111.2.md", 21u, (const uint8_t *)"beta2", 5u) : -1;
+    check_i32(ca1, 0, "clean append 1");
+    check_i32(ca2, 0, "clean append 2");
+    if (hc > 0) mylifeos_vault_close(hc);
+    if (!clean_ok || ca1 != 0 || ca2 != 0) {
+        if (clean) remove_tree_w(clean);
+        free(cu8); free(clean);
+        return;
+    }
     FlatStats st_clean;
     check(flat_stats_w(clean, &st_clean) && st_clean.enc_files == 3 && st_clean.total_entries == 4, "clean vault has 3 objects + vault.mlv");
 
@@ -1324,6 +1378,14 @@ static void test_concurrency(const uint8_t *guide, size_t guide_len, const wchar
     int64_t hC = du8 ? mylifeos_vault_unlock_password(du8, dl, (const uint8_t *)pw, pw_len) : -1;
     int64_t hD = du8 ? mylifeos_vault_unlock_password(du8, dl, (const uint8_t *)pw, pw_len) : -1;
     check(hA > 0 && hB > 0 && hC > 0 && hD > 0, "four concurrent sessions open on same vault");
+    if (!(hA > 0 && hB > 0 && hC > 0 && hD > 0)) {
+        if (hA > 0) mylifeos_vault_close(hA);
+        if (hB > 0) mylifeos_vault_close(hB);
+        if (hC > 0) mylifeos_vault_close(hC);
+        if (hD > 0) mylifeos_vault_close(hD);
+        free(du8); free(dir_c);
+        return;
+    }
 
     AppendThreadArg args[5];
     HANDLE threads[5];
@@ -1395,6 +1457,11 @@ static void free_exp_items(ExpItem *exps, size_t n) {
     }
 }
 
+static int track_fixture(int ok, const char *label) {
+    check(ok, label);
+    return ok;
+}
+
 static int add_fixture_file(const wchar_t *src_root_w, const char *rel_u8, const uint8_t *data, size_t data_len,
                             ExpItem *exps, size_t *n_exp, size_t max_exp) {
     if (*n_exp >= max_exp) return 0;
@@ -1423,10 +1490,10 @@ static wchar_t *make_min_plain_src(const wchar_t *root_w, const wchar_t *name,
     wchar_t *s = make_subdir(root_w, name);
     if (!s) return NULL;
     if (with_guide) {
-        if (!write_rel_w(s, L"档案格式.md", guide, guide_len)) { free(s); return NULL; }
+        if (!write_rel_w(s, L"档案格式.md", guide, guide_len)) { remove_tree_w(s); free(s); return NULL; }
     }
     const char *md = "# 经历\n\n- 判断状态：待确认\n\n---\n虚构单条记录\n";
-    if (!write_rel_w(s, L"0123456789abcdef.1.md", (const uint8_t *)md, strlen(md))) { free(s); return NULL; }
+    if (!write_rel_w(s, L"0123456789abcdef.1.md", (const uint8_t *)md, strlen(md))) { remove_tree_w(s); free(s); return NULL; }
     return s;
 }
 
@@ -1438,6 +1505,7 @@ static int dir_entry_count_w(const wchar_t *dir_w) {
 
 static void expect_migrate_fail(const wchar_t *src_w, const wchar_t *root_w, const wchar_t *dst_name,
                                 const uint8_t *pw, size_t pw_len, int32_t want_err, const char *label) {
+    if (!src_w || !root_w) { check(0, label); return; }
     wchar_t *dst_w = make_subdir(root_w, dst_name);
     if (!dst_w) { check(0, label); return; }
     size_t sl = 0u, dl = 0u;
@@ -1447,6 +1515,7 @@ static void expect_migrate_fail(const wchar_t *src_w, const wchar_t *root_w, con
     memset(rbuf, 0x7A, sizeof(rbuf));
     int64_t h = (su8 && du8) ? mylifeos_vault_migrate(su8, sl, du8, dl, pw, pw_len, rbuf, 64u) : -1;
     check(h == -(int64_t)want_err, label);
+    if (h > 0) mylifeos_vault_close(h);
     check(rbuf[0] == 0 && rbuf[63] == 0, "failed migrate zeroes recovery output");
     check(dir_entry_count_w(dst_w) == 0, "failed migrate wrote nothing before validation passed");
     free(su8); free(du8); free(dst_w);
@@ -1463,16 +1532,17 @@ static void test_migration(const uint8_t *guide, size_t guide_len, const wchar_t
     ExpItem exps[64];
     memset(exps, 0, sizeof(exps));
     size_t n_exp = 0u;
+    int fixture_ok = (src_w != NULL && dst_w != NULL);
 
-    check(add_fixture_file(src_w, "档案格式.md", guide, guide_len, exps, &n_exp, 64), "fixture guide written");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "档案格式.md", guide, guide_len, exps, &n_exp, 64), "fixture guide written");
     const char *m1 = "# 经历\n\n- 记录时间：2026-01-01T10:00:00+08:00\n\n---\n虚构经历第一版 MyLifeOS-SECRET-MARKER-不可明文落盘\r\n";
     const char *m2 = "# 经历\n\n- 记录时间：2026-02-02T10:00:00+08:00\n\n---\n虚构经历第二版修订（历史版本保留）\r\n";
     const char *m9 = "# 经历\n\n---\n跳号第九版 v9\r\n";
     const char *ma = "# 人物\n\n---\n虚构人物甲代称\r\n";
-    check(add_fixture_file(src_w, "0123456789abcdef.1.md", (const uint8_t *)m1, strlen(m1), exps, &n_exp, 64), "fixture record .1");
-    check(add_fixture_file(src_w, "0123456789abcdef.2.md", (const uint8_t *)m2, strlen(m2), exps, &n_exp, 64), "fixture record .2");
-    check(add_fixture_file(src_w, "0123456789abcdef.9.md", (const uint8_t *)m9, strlen(m9), exps, &n_exp, 64), "fixture record .9 skipped versions");
-    check(add_fixture_file(src_w, "aaaaaaaaaaaaaaaa.1.md", (const uint8_t *)ma, strlen(ma), exps, &n_exp, 64), "fixture second uid record");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "0123456789abcdef.1.md", (const uint8_t *)m1, strlen(m1), exps, &n_exp, 64), "fixture record .1");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "0123456789abcdef.2.md", (const uint8_t *)m2, strlen(m2), exps, &n_exp, 64), "fixture record .2");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "0123456789abcdef.9.md", (const uint8_t *)m9, strlen(m9), exps, &n_exp, 64), "fixture record .9 skipped versions");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "aaaaaaaaaaaaaaaa.1.md", (const uint8_t *)ma, strlen(ma), exps, &n_exp, 64), "fixture second uid record");
 
     uint8_t bin_png[4096 + 256];
     for (size_t i = 0; i < 4; i++) bin_png[i] = (uint8_t)(0x89 + i);
@@ -1482,20 +1552,32 @@ static void test_migration(const uint8_t *guide, size_t guide_len, const wchar_t
         bin_png[i] = (uint8_t)(lcg >> 24);
     }
     for (size_t i = 0; i < 256u; i++) bin_png[4000u + i] = (uint8_t)i;
-    check(add_fixture_file(src_w, "附件/说明 文本.txt", (const uint8_t *)"虚构附件文本：保持原始 UTF-8 字节，不做换行转换。\r\n", strlen("虚构附件文本：保持原始 UTF-8 字节，不做换行转换。\r\n"), exps, &n_exp, 64), "fixture chinese attachment txt");
-    check(add_fixture_file(src_w, "附件/图片/样本 图.png", bin_png, sizeof(bin_png), exps, &n_exp, 64), "fixture binary attachment png with all byte values");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "附件/说明 文本.txt", (const uint8_t *)"虚构附件文本：保持原始 UTF-8 字节，不做换行转换。\r\n", strlen("虚构附件文本：保持原始 UTF-8 字节，不做换行转换。\r\n"), exps, &n_exp, 64), "fixture chinese attachment txt");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "附件/图片/样本 图.png", bin_png, sizeof(bin_png), exps, &n_exp, 64), "fixture binary attachment png with all byte values");
 
     size_t big_n = 65536u + 17u;
     uint8_t *big_bin = (uint8_t *)malloc(big_n);
+    if (!big_bin) { check(0, "alloc big binary fixture"); fixture_ok = 0; }
     if (big_bin) {
         for (size_t i = 0; i < big_n; i++) big_bin[i] = (uint8_t)((i * 31u + (i >> 3u)) & 0xFFu);
-        check(add_fixture_file(src_w, "附件/图片/深层/raw 数据.bin", big_bin, big_n, exps, &n_exp, 64), "fixture 64KiB binary attachment");
+        fixture_ok &= track_fixture(add_fixture_file(src_w, "附件/图片/深层/raw 数据.bin", big_bin, big_n, exps, &n_exp, 64), "fixture 64KiB binary attachment");
         free(big_bin);
     }
-    check(add_fixture_file(src_w, "附件/.hidden", (const uint8_t *)"\x00\x01\x02hidden", 9u, exps, &n_exp, 64), "fixture .hidden attachment allowed");
-    check(add_fixture_file(src_w, "附件/\xC3\x9F.txt", (const uint8_t *)"sharp-s", 7u, exps, &n_exp, 64), "fixture attachment ß.txt");
-    check(add_fixture_file(src_w, "附件/ss.txt", (const uint8_t *)"double-s", 8u, exps, &n_exp, 64), "fixture attachment ss.txt alongside ß");
-    check(add_fixture_file(src_w, "附件/非归一化/cafe\xCC\x81.txt", (const uint8_t *)"NFD path preserved raw", 22u, exps, &n_exp, 64), "fixture single non-NFC path allowed");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "附件/.hidden", (const uint8_t *)"\x00\x01\x02hidden", 9u, exps, &n_exp, 64), "fixture .hidden attachment allowed");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "附件/\xC3\x9F.txt", (const uint8_t *)"sharp-s", 7u, exps, &n_exp, 64), "fixture attachment ß.txt");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "附件/ss.txt", (const uint8_t *)"double-s", 8u, exps, &n_exp, 64), "fixture attachment ss.txt alongside ß");
+    fixture_ok &= track_fixture(add_fixture_file(src_w, "附件/非归一化/cafe\xCC\x81.txt", (const uint8_t *)"NFD path preserved raw", 22u, exps, &n_exp, 64), "fixture single non-NFC path allowed");
+
+    if (!fixture_ok || n_exp != 12u) {
+        check(0, "migration fixture setup failed; abort scenario and clean up without touching partial arrays");
+        if (src_w) remove_tree_w(src_w);
+        if (dst_w) remove_tree_w(dst_w);
+        free_exp_items(exps, n_exp);
+        free(src_w);
+        free(dst_w);
+        return;
+    }
+    check(n_exp == 12u, "all 12 migration fixture files created");
 
     uint8_t src_hash_before[32], src_hash_after[32];
     check(tree_sha256_w(src_w, src_hash_before), "source digest before migration");
@@ -1776,6 +1858,39 @@ static void test_migration(const uint8_t *guide, size_t guide_len, const wchar_t
     free_exp_items(exps, n_exp);
     free(su8); free(du8); free(src_w); free(dst_w); free(hdr_w);
 }
+
+static void test_fixture_root_safety(const wchar_t *root_w) {
+    check(root_w != NULL, "fixture scope test root non-NULL");
+    if (!root_w) return;
+    size_t root_len = 0u;
+    wchar_t *root_norm = full_path_normalized_w(root_w, &root_len);
+    check(root_norm != NULL, "fixture scope root normalizes");
+    wchar_t *inside_file = w_join2(root_w, L"scope_ok_a\\scope_ok_b\\fixture.txt");
+    check(inside_file && ensure_parent_dirs_w(root_w, inside_file) == 1, "parent dirs created strictly inside known test root");
+    wchar_t *inside_dir = w_join2(root_w, L"scope_ok_a\\scope_ok_b");
+    check(inside_dir && ensure_dir_w(inside_dir), "inside parent directory exists as regular dir");
+    free(inside_dir);
+
+    wchar_t *escape_rel = w_join2(root_w, L"..\\escape_sibling_must_not_exist\\f.txt");
+    check(escape_rel && ensure_parent_dirs_w(root_w, escape_rel) == 0, ".. escape above known test root rejected");
+    wchar_t *escape_dir = w_join2(root_w, L"..\\escape_sibling_must_not_exist");
+    check(escape_dir && GetFileAttributesW(escape_dir) == INVALID_FILE_ATTRIBUTES, "no directory created outside test root via ..");
+    free(escape_dir);
+
+    const wchar_t *outside_abs = L"C:\\vault_scope_outside_probe_must_not_exist\\a\\b.txt";
+    check(GetFileAttributesW(L"C:\\vault_scope_outside_probe_must_not_exist") == INVALID_FILE_ATTRIBUTES, "precondition: outside probe path absent");
+    check(ensure_parent_dirs_w(root_w, outside_abs) == 0, "absolute path outside test root rejected without touching drive root");
+    check(GetFileAttributesW(L"C:\\vault_scope_outside_probe_must_not_exist") == INVALID_FILE_ATTRIBUTES, "outside drive path not created");
+
+    check(ensure_parent_dirs_w(NULL, inside_file) == 0, "NULL root rejected");
+    check(ensure_parent_dirs_w(root_w, NULL) == 0, "NULL file rejected");
+    size_t tl = 99u;
+    check(path_u8(NULL, &tl) == NULL && tl == 0u, "path_u8(NULL) safely returns NULL without dereference");
+    free(escape_rel);
+    free(inside_file);
+    free(root_norm);
+}
+
 static void test_argon2_kat(void) {
     uint8_t pwd[32], salt[16], sec[8], ad[12], out_tag[32];
     memset(pwd, 0x01, sizeof(pwd));
@@ -2092,6 +2207,7 @@ int main(int argc, char **argv) {
         }
         DWORD hb = 0u, ha = 0u;
         if (pass == 1) GetProcessHandleCount(GetCurrentProcess(), &hb);
+        test_fixture_root_safety(pw_root);
         test_argon2_kat();
         test_unicode_and_paths();
         test_lifecycle(guide, guide_len, pw_root);
