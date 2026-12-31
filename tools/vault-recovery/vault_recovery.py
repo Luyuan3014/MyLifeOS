@@ -140,10 +140,16 @@ def password_bytes(password: str) -> bytes:
     if not isinstance(password, str):
         raise FormatError("密码格式无效。")
     try:
-        raw = password.encode("utf-8", errors="strict")
-    except UnicodeEncodeError as exc:
+        # Windows getpass (msvcrt.getwch) yields supplementary characters (e.g. emoji) as two
+        # separate UTF-16 surrogate code units in str. Re-join adjacent surrogate pairs into
+        # scalar code points so code-point count and UTF-8 match Android/POSIX terminals.
+        # This is NOT Unicode normalization and does not touch BMP characters. Unpaired
+        # surrogates still fail strict utf-16-le decode below and are rejected.
+        scalars = password.encode("utf-16-le", errors="surrogatepass").decode("utf-16-le", errors="strict")
+        raw = scalars.encode("utf-8", errors="strict")
+    except UnicodeError as exc:
         raise FormatError("密码不是有效的 Unicode 字符串。") from exc
-    if "\x00" in password or len(password) < MIN_PASSWORD_CHARS or not (1 <= len(raw) <= MAX_PASSWORD_BYTES):
+    if "\x00" in scalars or len(scalars) < MIN_PASSWORD_CHARS or not (1 <= len(raw) <= MAX_PASSWORD_BYTES):
         raise FormatError("密码须至少 12 个 Unicode 码点、UTF-8 不超过 1024 字节且不含 NUL。")
     return raw
 

@@ -319,6 +319,39 @@ class VaultRecoveryTests(unittest.TestCase):
         with self.assertRaises(vr.FormatError):
             vr.password_bytes("a" * 12 + "é" * 513)
 
+    def test_windows_console_utf16_surrogate_pair_password_rejoined(self) -> None:
+        scalar_pw = "密码口令-🌱测试-甲乙丙丁戊己"
+        utf16_units_pw = "密码口令-\ud83c\udf31测试-甲乙丙丁戊己"
+        self.assertEqual(len(utf16_units_pw), len(scalar_pw) + 1)
+        self.assertEqual(utf16_units_pw.encode("utf-16-le", errors="surrogatepass"), scalar_pw.encode("utf-16-le"))
+        self.assertEqual(vr.password_bytes(utf16_units_pw), scalar_pw.encode("utf-8"))
+        # After merging surrogate halves, codepoint count equals scalar form (>=12).
+        self.assertGreaterEqual(len(scalar_pw), vr.MIN_PASSWORD_CHARS)
+
+        # Boundary: 11 BMP codepoints + 1 emoji given as surrogate pair = exactly 12 codepoints.
+        eleven_plus_emoji_units = "汉" * 11 + "\ud83d\udd10"
+        self.assertEqual(vr.password_bytes(eleven_plus_emoji_units), ("汉" * 11 + "🔐").encode("utf-8"))
+
+        # Unpaired or reversed surrogates must fail cleanly with FormatError (never surrogatepass encoding).
+        for bad in ("\ud83c" + "测试口令甲乙丙丁戊己", "\udf31\ud83c" + "测试口令甲乙丙丁戊己", "测试口令甲乙丙丁戊己\ud83c"):
+            with self.assertRaises(vr.FormatError):
+                vr.password_bytes(bad)
+
+        # End-to-end: vault created with scalar emoji password recovers via surrogate-unit getpass string.
+        created = create_vault_data({vr.GUIDE_NAME: guide_bytes()}, password=scalar_pw)
+        vault = self.base / "emoji-pw-vault"
+        publish_new_vault(str(vault), created)
+        out = self.base / "emoji-pw-out"
+        summary = vr.recover_vault(vault, out, password=utf16_units_pw)
+        self.assertEqual(summary.exported_files, 1)
+        self.assertEqual(tree_files(out), {vr.GUIDE_NAME: guide_bytes()})
+
+        # Also through interactive CLI main() where getpass returns surrogate-unit string.
+        cli_out = self.base / "emoji-pw-cli-out"
+        rc, _, err_text, _ = self._run_main_interactive([str(vault), str(cli_out)], utf16_units_pw, vr.CONFIRM_PHRASE)
+        self.assertEqual(rc, 0, err_text)
+        self.assertEqual(tree_files(cli_out), {vr.GUIDE_NAME: guide_bytes()})
+
     def test_argon2id_fixed_parameter_kat(self) -> None:
         digest = vr.derive_password_key(PASSWORD, bytes(16)).hex()
         self.assertEqual(digest, "dc55e54c89f35279d5a48006fec7f696d8afce5c31bc2e1f8823c6c2277481fd")
