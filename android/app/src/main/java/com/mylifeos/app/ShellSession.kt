@@ -323,21 +323,26 @@ internal class ShellSession private constructor(private val appContext: Context)
     }
 
     fun leaveUnlockScreen() {
-        openGeneration++
+        cancelPendingBackgroundWork()
         if (core.hasArchive) showHome(preserveFilters = true) else backToPicker()
     }
 
     fun leavePasswordSetup() {
-        openGeneration++
+        cancelPendingBackgroundWork()
         passwordSetupError = null
         if (core.hasArchive) showHome(preserveFilters = true) else backToPicker()
     }
 
     private fun backToPicker() {
-        openGeneration++
+        cancelPendingBackgroundWork()
         screen = ShellScreen.Picker
         navigationSeq++
         host?.renderFromSession()
+    }
+
+    private fun cancelPendingBackgroundWork() {
+        openGeneration++
+        loading = false
     }
 
     fun beginMigration() {
@@ -506,7 +511,7 @@ internal class ShellSession private constructor(private val appContext: Context)
             return
         }
         val lockedVaultUri = if (core.isEncryptedArchive) archiveUri?.toString() else null
-        openGeneration++
+        cancelPendingBackgroundWork()
         core.lockSession()
         pendingRecoveryKey?.fill('0')
         pendingRecoveryKey = null
