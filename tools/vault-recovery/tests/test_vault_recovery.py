@@ -889,9 +889,9 @@ class VaultRecoveryTests(unittest.TestCase):
         last_enc = vault / (vr.compute_object_id(MASTER_KEY, last_rel).hex() + ".enc")
         calls = 0
 
-        def write_then_tamper(path: str, data: bytes, created: list[str]) -> None:
+        def write_then_tamper(*args: object, **kwargs: object) -> None:
             nonlocal calls
-            real_write(path, data, created)
+            real_write(*args, **kwargs)  # type: ignore[arg-type]
             calls += 1
             if calls == 1:
                 with open(last_enc, "ab") as f:

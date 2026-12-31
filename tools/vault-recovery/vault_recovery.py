@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
+import ctypes
+from ctypes import wintypes
+import functools
 import getpass
 import hashlib
 import hmac
@@ -129,6 +132,207 @@ class RecoverySummary:
     record_versions: int
     attachments: int
     total_bytes: int
+
+
+@dataclass
+class _CreatedDir:
+    rel_key: str
+    name: str
+    parent_index: int | None
+    path: str
+    parent_path: str
+    identity: tuple[int, int] | None = None
+    handle: int | None = None  # POSIX dir_fd or Windows locked directory HANDLE
+
+
+@dataclass
+class _CreatedFile:
+    rel_path: str
+    name: str
+    parent_index: int
+    path: str
+    identity: tuple[int, int] | None = None  # (st_dev, st_ino) captured from fstat right after O_EXCL open
+
+
+def _dir_key(st: os.stat_result) -> tuple[int, int]:
+    return (st.st_dev, st.st_ino)
+
+
+@functools.lru_cache(maxsize=1)
+def _win_kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _win_handle_ino(handle: int) -> int:
+    class _ByHandleInfo(ctypes.Structure):
+        _fields_ = [
+            ("attr", wintypes.DWORD), ("ctime", wintypes.FILETIME), ("atime", wintypes.FILETIME),
+            ("mtime", wintypes.FILETIME), ("vol", wintypes.DWORD), ("size_hi", wintypes.DWORD),
+            ("size_lo", wintypes.DWORD), ("nlinks", wintypes.WORD), ("ino_hi", wintypes.DWORD),
+            ("ino_lo", wintypes.DWORD),
+        ]
+
+    info = _ByHandleInfo()
+    if not _win_kernel32().GetFileInformationByHandle(wintypes.HANDLE(handle), ctypes.byref(info)):
+        raise IoSafetyError("读取目录句柄身份失败。")
+    return (info.ino_hi << 32) | info.ino_lo
+
+
+def _open_dir_handle(
+    path: str,
+    expected_key: tuple[int, int],
+    dir_fd: int | None = None,
+) -> int:
+    """Open and hold a directory handle bound to expected (dev, ino).
+
+    Windows opens with FILE_FLAG_BACKUP_SEMANTICS and share mode FILE_SHARE_READ only,
+    which prevents rename/delete of the directory while held. POSIX opens O_DIRECTORY|O_NOFOLLOW
+    so dir_fd-relative syscalls stay pinned to the original directory inode.
+    """
+    if os.name == "nt":
+        kernel32 = _win_kernel32()
+        h = kernel32.CreateFileW(_native_path(path), 0x80000000, 1, None, 3, 0x02000000, None)
+        invalid = ctypes.c_void_p(-1).value
+        if not h or h == invalid:
+            raise IoSafetyError("无法以安全共享模式打开目录句柄（可能被占用或替换）。")
+        try:
+            st = os.lstat(_native_path(path))
+            _check_dir_stat(st)
+            if _win_handle_ino(h) != expected_key[1] or _dir_key(st) != expected_key:
+                raise IoSafetyError("打开目录句柄的身份与创建记录不一致。")
+            return int(h)
+        except BaseException:
+            kernel32.CloseHandle(wintypes.HANDLE(h))
+            raise
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, dir_fd=dir_fd) if dir_fd is not None else os.open(_native_path(path), flags)
+    try:
+        st = os.fstat(fd)
+        _check_dir_stat(st)
+        if _dir_key(st) != expected_key:
+            raise IoSafetyError("打开目录句柄的身份与创建记录不一致。")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _dir_handle_ino(handle: int) -> int:
+    if os.name == "nt":
+        return _win_handle_ino(handle)
+    st = os.fstat(handle)
+    _check_dir_stat(st)
+    return st.st_ino
+
+
+def _release_dir_handles(created_dirs: list[_CreatedDir]) -> None:
+    for rec in reversed(created_dirs):
+        h = rec.handle
+        if h is None:
+            continue
+        rec.handle = None
+        try:
+            if os.name == "nt":
+                _win_kernel32().CloseHandle(wintypes.HANDLE(h))
+            else:
+                os.close(h)
+        except OSError:
+            pass
+
+
+def _verify_dir_chain(
+    created_dirs: list[_CreatedDir],
+    dir_index: int,
+    external_parent_key: tuple[int, int],
+    external_parent_path: str,
+) -> None:
+    """Verify external parent and every directory from root down to dir_index by identity.
+
+    Checks non-reparse directory type, recorded (dev, ino) along the live path chain, and
+    that any held handle still refers to the same inode. Directory mtime/size/nlink are
+    deliberately not compared because writing children legitimately changes them.
+    """
+    try:
+        pst = os.lstat(_native_path(external_parent_path))
+    except OSError as exc:
+        raise IoSafetyError("目标外部父目录不可访问，拒绝写入或清理。") from exc
+    _check_dir_stat(pst)
+    if _dir_key(pst) != external_parent_key:
+        raise IoSafetyError("目标外部父目录身份已变化（可能被替换）。")
+
+    chain: list[_CreatedDir] = []
+    idx: int | None = dir_index
+    while idx is not None:
+        rec = created_dirs[idx]
+        chain.append(rec)
+        idx = rec.parent_index
+    for rec in reversed(chain):
+        try:
+            st = os.lstat(_native_path(rec.path))
+        except OSError as exc:
+            raise IoSafetyError("导出目录路径丢失或已被移动/替换，拒绝继续。") from exc
+        _check_dir_stat(st)
+        if rec.identity is None or _dir_key(st) != rec.identity:
+            raise IoSafetyError("导出目录身份已变化或被替换，拒绝继续。")
+        if rec.handle is not None:
+            try:
+                hino = _dir_handle_ino(rec.handle)
+            except OSError as exc:
+                raise IoSafetyError("导出目录句柄状态异常。") from exc
+            if hino != rec.identity[1]:
+                raise IoSafetyError("导出目录句柄与记录身份不一致。")
+
+
+def _create_or_reuse_subdir(
+    created_dirs: list[_CreatedDir],
+    dir_index_by_key: dict[str, int],
+    parent_index: int,
+    seg: str,
+    external_parent_key: tuple[int, int],
+    external_parent_path: str,
+) -> int:
+    parent_rel = created_dirs[parent_index].rel_key
+    rel_key = f"{parent_rel}/{seg}" if parent_rel else seg
+    existing = dir_index_by_key.get(rel_key)
+    if existing is not None:
+        # Reuse only after full parent-chain and directory identity verification.
+        _verify_dir_chain(created_dirs, existing, external_parent_key, external_parent_path)
+        return existing
+
+    _verify_dir_chain(created_dirs, parent_index, external_parent_key, external_parent_path)
+    parent_rec = created_dirs[parent_index]
+    cur_path = os.path.join(parent_rec.path, seg)
+    if os.name != "nt" and parent_rec.handle is not None:
+        os.mkdir(seg, 0o700, dir_fd=parent_rec.handle)
+    else:
+        os.mkdir(_native_path(cur_path), 0o700)
+    rec = _CreatedDir(
+        rel_key=rel_key,
+        name=seg,
+        parent_index=parent_index,
+        path=cur_path,
+        parent_path=parent_rec.path,
+    )
+    idx = len(created_dirs)
+    created_dirs.append(rec)
+    st = os.lstat(_native_path(cur_path))
+    _check_dir_stat(st)
+    rec.identity = _dir_key(st)
+    parent_fd = parent_rec.handle if (os.name != "nt" and parent_rec.handle is not None) else None
+    rec.handle = _open_dir_handle(seg if parent_fd is not None else cur_path, rec.identity, dir_fd=parent_fd)
+    dir_index_by_key[rel_key] = idx
+    _verify_dir_chain(created_dirs, idx, external_parent_key, external_parent_path)
+    return idx
 
 
 def _check_key32(key: bytes, label: str = "密钥") -> None:
@@ -632,14 +836,33 @@ def _prepare_target(vault_dir: str, output_dir: str) -> tuple[str, FileIdentity]
     return out_real, _identity(pst)
 
 
-def _write_new_file(path: str, data: bytes, created_files: list[str]) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+def _write_new_file(
+    created_files: list[_CreatedFile],
+    created_dirs: list[_CreatedDir],
+    parent_index: int,
+    rel_path: str,
+    data: bytes,
+    external_parent_key: tuple[int, int],
+    external_parent_path: str,
+) -> None:
+    _verify_dir_chain(created_dirs, parent_index, external_parent_key, external_parent_path)
+    parent_rec = created_dirs[parent_index]
+    leaf_name = rel_path.rsplit("/", 1)[-1]
+    target_path = os.path.join(parent_rec.path, leaf_name)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(_native_path(path), flags, 0o600)
+        if os.name != "nt" and parent_rec.handle is not None:
+            fd = os.open(leaf_name, flags, 0o600, dir_fd=parent_rec.handle)
+        else:
+            fd = os.open(_native_path(target_path), flags, 0o600)
     except FileExistsError as exc:
         raise ConflictError("目标文件已存在，拒绝覆盖。") from exc
-    created_files.append(path)
+    rec_file = _CreatedFile(rel_path=rel_path, name=leaf_name, parent_index=parent_index, path=target_path)
+    created_files.append(rec_file)
     try:
+        fst = os.fstat(fd)
+        _check_regular_stat(fst)
+        rec_file.identity = (fst.st_dev, fst.st_ino)
         view = memoryview(data)
         written = 0
         while written < len(view):
@@ -648,24 +871,143 @@ def _write_new_file(path: str, data: bytes, created_files: list[str]) -> None:
                 raise OSError("short write")
             written += count
         os.fsync(fd)
+        st_now = os.lstat(_native_path(target_path))
+        _check_regular_stat(st_now)
+        if (st_now.st_dev, st_now.st_ino) != rec_file.identity:
+            raise IoSafetyError("写入中的文件身份已变化（可能被替换或链接）。")
+        _verify_dir_chain(created_dirs, parent_index, external_parent_key, external_parent_path)
     finally:
         os.close(fd)
+    st_after = os.lstat(_native_path(target_path))
+    _check_regular_stat(st_after)
+    if (st_after.st_dev, st_after.st_ino) != rec_file.identity:
+        raise IoSafetyError("写入完成后文件身份不一致（可能被替换或硬链接）。")
 
 
-def _cleanup_created(created_files: list[str], created_dirs: list[str]) -> list[str]:
+def _open_cleanup_parent(
+    created_dirs: list[_CreatedDir],
+    parent_index: int | None,
+    external_parent_key: tuple[int, int],
+    external_parent_path: str,
+) -> tuple[str, int | None, tuple[int, int]]:
+    """Verify parent chain before rollback and return (parent_path, verified_dir_fd_or_None, expected_parent_key)."""
+    ext_st = os.lstat(_native_path(external_parent_path))
+    _check_dir_stat(ext_st)
+    if _dir_key(ext_st) != external_parent_key:
+        raise IoSafetyError("外部父目录身份不符。")
+    if parent_index is None:
+        parent_path = external_parent_path
+        expected_key = external_parent_key
+    else:
+        _verify_dir_chain(created_dirs, parent_index, external_parent_key, external_parent_path)
+        parent_rec = created_dirs[parent_index]
+        if parent_rec.identity is None:
+            raise IoSafetyError("父目录身份未记录。")
+        parent_path = parent_rec.path
+        expected_key = parent_rec.identity
+
+    if os.name != "nt":
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        pfd = os.open(_native_path(parent_path), flags)
+        try:
+            fst = os.fstat(pfd)
+            _check_dir_stat(fst)
+            if _dir_key(fst) != expected_key:
+                raise IoSafetyError("清理时打开的父目录身份不符。")
+            return parent_path, pfd, expected_key
+        except BaseException:
+            os.close(pfd)
+            raise
+    return parent_path, None, expected_key
+
+
+def _cleanup_created(
+    created_files: list[_CreatedFile],
+    created_dirs: list[_CreatedDir],
+    external_parent_key: tuple[int, int],
+    external_parent_path: str,
+) -> list[str]:
+    """Delete only objects proven to be created by this run; return un-deleted/unproven paths.
+
+    Never follows symlinks/reparse points, never deletes hardlinked (nlink != 1) files, never
+    deletes an inode whose (dev, ino) differs from the creation record, and never recursively
+    deletes unknown contents. Missing, moved or identity-mismatched entries are treated as
+    unproven and reported rather than silently claimed clean.
+
+    NOTE: Verify-then-unlink/rmdir by name is not atomic on all platforms. Callers require a
+    trusted target parent directory used exclusively by this recovery for the whole run.
+    """
     failed: list[str] = []
-    for path in reversed(created_files):
+    for frec in reversed(created_files):
+        pfd: int | None = None
         try:
-            st = os.lstat(_native_path(path))
-            if not _is_link_or_reparse(st) and stat.S_ISREG(st.st_mode):
-                os.unlink(_native_path(path))
-        except OSError:
-            failed.append(path)
-    for path in sorted(created_dirs, key=lambda item: item.count(os.sep), reverse=True):
+            if frec.identity is None:
+                failed.append(frec.path)
+                continue
+            ppath, pfd, pkey = _open_cleanup_parent(
+                created_dirs, frec.parent_index, external_parent_key, external_parent_path
+            )
+            st = (
+                os.stat(frec.name, dir_fd=pfd, follow_symlinks=False)
+                if pfd is not None
+                else os.lstat(_native_path(frec.path))
+            )
+            if _is_link_or_reparse(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                failed.append(frec.path)
+                continue
+            if (st.st_dev, st.st_ino) != frec.identity:
+                failed.append(frec.path)
+                continue
+            if pfd is not None:
+                os.unlink(frec.name, dir_fd=pfd)
+            else:
+                pst = os.lstat(_native_path(ppath))
+                _check_dir_stat(pst)
+                if _dir_key(pst) != pkey:
+                    raise IoSafetyError("删除文件前父目录身份已变化。")
+                os.unlink(_native_path(frec.path))
+        except (OSError, VaultError):
+            failed.append(frec.path)
+        finally:
+            if pfd is not None:
+                try:
+                    os.close(pfd)
+                except OSError:
+                    pass
+
+    for drec in sorted(created_dirs, key=lambda r: len(r.rel_key), reverse=True):
+        pfd = None
         try:
-            os.rmdir(_native_path(path))
-        except OSError:
-            failed.append(path)
+            if drec.identity is None:
+                failed.append(drec.path)
+                continue
+            ppath, pfd, pkey = _open_cleanup_parent(
+                created_dirs, drec.parent_index, external_parent_key, external_parent_path
+            )
+            st = (
+                os.stat(drec.name, dir_fd=pfd, follow_symlinks=False)
+                if pfd is not None
+                else os.lstat(_native_path(drec.path))
+            )
+            if _is_link_or_reparse(st) or not stat.S_ISDIR(st.st_mode) or _dir_key(st) != drec.identity:
+                failed.append(drec.path)
+                continue
+            if pfd is not None:
+                os.rmdir(drec.name, dir_fd=pfd)
+            else:
+                pst = os.lstat(_native_path(ppath))
+                _check_dir_stat(pst)
+                if _dir_key(pst) != pkey:
+                    raise IoSafetyError("删除目录前父目录身份已变化。")
+                os.rmdir(_native_path(drec.path))
+        except (OSError, VaultError):
+            failed.append(drec.path)
+        finally:
+            if pfd is not None:
+                try:
+                    os.close(pfd)
+                except OSError:
+                    pass
     return failed
 
 
@@ -690,6 +1032,15 @@ def recover_vault(
 
     Caller (CLI) is responsible for obtaining explicit plaintext-risk confirmation.
     Source vault is opened read-only and never modified.
+
+    Security requirement for the target's parent directory:
+    Because verify-then-unlink/rmdir by name is not atomic on all operating systems,
+    the target's parent directory MUST be a trusted directory under exclusive control
+    of this recovery for the entire run (no untrusted process concurrently creating,
+    renaming, hardlinking or replacing entries in it). Directory/file inodes, parent
+    chains and held handles are verified on creation, reuse, write, completion and
+    rollback; anything not provably created by this run is never deleted and triggers
+    CleanupError with an explicit residual-plaintext warning. No plaintext staging is used.
     """
     src_input = os.fspath(vault_dir)
     dst_input = os.fspath(output_dir)
@@ -716,19 +1067,35 @@ def recover_vault(
         _check_dir_stat(pst)
     except OSError as exc:
         raise IoSafetyError("目标父目录状态异常。") from exc
-    if _identity(pst) != parent_id or os.path.lexists(out_real):
+    external_parent_path = os.path.dirname(out_real)
+    external_parent_key = (parent_id.dev, parent_id.ino)
+    if _dir_key(pst) != external_parent_key or os.path.lexists(out_real):
         raise ConflictError("目标目录在导出前发生变化。")
 
-    created_files: list[str] = []
-    created_dirs: list[str] = []
+    created_files: list[_CreatedFile] = []
+    created_dirs: list[_CreatedDir] = []
+    dir_index_by_key: dict[str, int] = {}
     try:
         os.mkdir(_native_path(out_real), 0o700)
-        created_dirs.append(out_real)
-        made_dirs = {out_real}
+        root_rec = _CreatedDir(
+            rel_key="",
+            name=os.path.basename(out_real),
+            parent_index=None,
+            path=out_real,
+            parent_path=external_parent_path,
+        )
+        created_dirs.append(root_rec)
+        rst = os.lstat(_native_path(out_real))
+        _check_dir_stat(rst)
+        root_rec.identity = _dir_key(rst)
+        root_rec.handle = _open_dir_handle(out_real, root_rec.identity)
+        _verify_dir_chain(created_dirs, 0, external_parent_key, external_parent_path)
+        dir_index_by_key[""] = 0
         record_versions = 0
         attachments = 0
         total_bytes = 0
         for entry in entries:
+            _verify_dir_chain(created_dirs, 0, external_parent_key, external_parent_path)
             packet = _read_verified_file(
                 os.path.join(root, entry.filename), entry.identity, MIN_PACKET_BYTES, MAX_PACKET_BYTES
             )
@@ -740,32 +1107,54 @@ def recover_vault(
             ):
                 raise IoSafetyError("对象在第二遍复核时内容不一致。")
             parts = entry.rel_path.split("/")
-            cur = out_real
+            parent_index = 0
             for seg in parts[:-1]:
-                cur = os.path.join(cur, seg)
-                if cur not in made_dirs:
-                    os.mkdir(_native_path(cur), 0o700)
-                    created_dirs.append(cur)
-                    made_dirs.add(cur)
-            _write_new_file(os.path.join(cur, parts[-1]), content, created_files)
+                parent_index = _create_or_reuse_subdir(
+                    created_dirs, dir_index_by_key, parent_index, seg,
+                    external_parent_key, external_parent_path,
+                )
+            _write_new_file(
+                created_files, created_dirs, parent_index, entry.rel_path, content,
+                external_parent_key, external_parent_path,
+            )
             kind = validate_relative_path(rel_path)
             if kind == "record":
                 record_versions += 1
             elif kind == "attachment":
                 attachments += 1
             total_bytes += len(content)
-        _fsync_dir(out_real)
+        # Final identity sweep before success: reject replaced or hardlinked files and moved/replaced dirs.
+        for i in range(len(created_dirs)):
+            _verify_dir_chain(created_dirs, i, external_parent_key, external_parent_path)
+        for frec in created_files:
+            if frec.identity is None:
+                raise IoSafetyError("导出文件身份未记录，拒绝报告成功。")
+            st = os.lstat(_native_path(frec.path))
+            _check_regular_stat(st)
+            if (st.st_dev, st.st_ino) != frec.identity:
+                raise IoSafetyError("导出完成后文件身份复核失败（可能被替换或硬链接）。")
+        if os.name != "nt" and root_rec.handle is not None:
+            os.fsync(root_rec.handle)
+        else:
+            _fsync_dir(out_real)
     except BaseException as exc:
-        failed = _cleanup_created(created_files, created_dirs)
+        _release_dir_handles(created_dirs)
+        failed = _cleanup_created(
+            created_files, created_dirs, external_parent_key, external_parent_path
+        )
         if failed:
             raise CleanupError(
-                f"导出异常且自动清理未完全成功，目标位置可能残留部分明文，请立即手动检查并彻底删除：{ascii(out_real)}"
+                "导出异常且自动清理未完全成功：存在不能证明为本次创建或删除失败的对象，已拒绝删除它们（不跟随重解析/链接、不碰硬链接或他人文件），"
+                f"目标位置或被移动到的位置可能残留部分明文，请立即手动检查并彻底删除：{ascii(out_real)}。"
+                "按名删除无法在所有操作系统上消除竞态，目标父目录必须是受信任且由本次恢复独占的目录。"
             ) from exc
         if isinstance(exc, KeyboardInterrupt):
             raise
         if isinstance(exc, VaultError):
             raise
-        raise IoSafetyError("导出写入失败，本次已新建的内容已清理。") from exc
+        raise IoSafetyError("导出写入失败，本次已新建且经身份核验的内容已清理。") from exc
+    finally:
+        _release_dir_handles(created_dirs)
 
     return RecoverySummary(
         exported_files=len(entries),
