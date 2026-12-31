@@ -375,4 +375,61 @@ class VaultCryptoTest {
             VaultCrypto.toHex(digest.digest()),
         )
     }
+
+    @Test
+    fun windowsDeviceNamesMatchAsciiCaseSpaceBeforeDotAndSuperscriptRules() {
+        val rejectedNames = listOf(
+            "CON", "con", "cOn.TXT", "PRN", "prn.dat", "AUX", "aux.md", "NUL", "nul.txt",
+            "CONIN$", "conin$.txt", "CONOUT$", "ConOut$.log",
+            "COM1", "com2.txt", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "com9.log",
+            "LPT1", "lpt2.txt", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9.doc",
+            "COM\u00B9", "com\u00B2.txt", "COM\u00B3", "lPt\u00B9.TXT", "LPT\u00B2.log", "LPT\u00B3",
+            "CON .txt", "con   .md", "COM1 .txt", "COM\u00B9  .log", "LPT\u00B2 .dat", "CONOUT$ .txt",
+            "NUL..txt", "COM1.foo.bar",
+        )
+        for (name in rejectedNames) {
+            val error = expectThrows(IllegalArgumentException::class.java) {
+                VaultCrypto.validateVaultPath("附件/$name")
+            }
+            assertTrue(name, error.message.orEmpty().contains("设备名"))
+        }
+        expectThrows(IllegalArgumentException::class.java) { VaultCrypto.validateVaultPath("附件/CON/子目录/a.txt") }
+
+        val allowedNames = listOf(
+            "COM0.txt", "COM10.txt", "COM01.txt", "COM.txt", "LPT0.txt", "LPT10", "LPT.txt",
+            "COM1x.txt", "LPT1_2.txt", "COM\u00B9\u00B2.txt", "COM123.txt",
+            "ＣＯＮ.txt", "ｃｏｍ¹.txt", "CON\u00A0.txt",
+            "CONIN$2.txt", "CONOUT$2.txt", "打印机.txt",
+        )
+        for (name in allowedNames) {
+            assertEquals("附件/$name", VaultCrypto.validateVaultPath("附件/$name"))
+        }
+    }
+
+    @Test
+    fun bomForbiddenOnlyAtPathStartAndMidPathUfeffPreservedAsDataBytes() {
+        val midPaths = listOf(
+            "附件/a\uFEFFb.txt",
+            "附件/\uFEFFb.txt",
+            "附件/目录\uFEFF名/文\uFEFF件.bin",
+        )
+        for (path in midPaths) assertEquals(path, VaultCrypto.validateVaultPath(path))
+
+        for (bad in listOf("\uFEFF档案格式.md", "\uFEFF0123456789abcdef.1.md", "\uFEFF附件/a.txt")) {
+            val error = expectThrows(IllegalArgumentException::class.java) { VaultCrypto.validateVaultPath(bad) }
+            assertTrue(error.message.orEmpty().contains("BOM"))
+        }
+
+        val midRaw = byteArrayOf(0x00, 0x01, 0x7F, 0xFF.toByte())
+        val packed = VaultCrypto.packObjectPlaintext("附件/a\uFEFFb.bin", midRaw)
+        assertTrue(VaultCrypto.toHex(packed).contains("efbbbf"))
+        val parsed = VaultCrypto.parseObjectPlaintext(packed)
+        assertEquals("附件/a\uFEFFb.bin", parsed.path)
+        assertTrue(parsed.contentEquals(midRaw))
+        parsed.wipe()
+
+        val leadingBomPlain = VaultCrypto.packObjectPlaintext("\uFEFF附件/a.bin", midRaw)
+        assertEquals("efbbbf", VaultCrypto.toHex(leadingBomPlain.copyOfRange(0, 3)))
+        expectThrows(VaultException::class.java) { VaultCrypto.parseObjectPlaintext(leadingBomPlain) }
+    }
 }

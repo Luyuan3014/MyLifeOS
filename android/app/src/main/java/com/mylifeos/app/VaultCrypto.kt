@@ -10,7 +10,6 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.Normalizer
 import java.util.Arrays
-import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -72,13 +71,10 @@ internal object VaultCrypto {
     val MAGIC: ByteArray = byteArrayOf(0x4D, 0x4C, 0x56, 0x31)
     val OBJECT_FILE_REGEX = Regex("^[0-9a-f]{64}\\.enc$")
     private val NAME_DOMAIN: ByteArray = "MLV1-name".toByteArray(StandardCharsets.US_ASCII)
-    private val WINDOWS_DEVICES: Set<String> = buildSet {
-        addAll(listOf("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"))
-        for (index in 1..9) {
-            add("COM$index")
-            add("LPT$index")
-        }
-    }
+    private val WINDOWS_DEVICE_NAMES_LOWER = setOf("con", "prn", "aux", "nul", "conin$", "conout$")
+    private val WINDOWS_DEVICE_DIGIT_SUFFIXES = setOf(
+        '1', '2', '3', '4', '5', '6', '7', '8', '9', '\u00B9', '\u00B2', '\u00B3',
+    )
     private val secureRandom = SecureRandom()
 
     fun randomBytes(count: Int): ByteArray = ByteArray(count).also { secureRandom.nextBytes(it) }
@@ -364,6 +360,9 @@ internal object VaultCrypto {
 
     fun validateVaultPath(path: String): String {
         if (path.isEmpty()) throw IllegalArgumentException("相对路径不能为空。")
+        if (path.startsWith('\uFEFF')) {
+            throw IllegalArgumentException("路径不允许带前导 BOM（U+FEFF）。")
+        }
         if (path.startsWith('/') || path.startsWith('\\')) {
             throw IllegalArgumentException("不允许绝对路径。")
         }
@@ -452,8 +451,15 @@ internal object VaultCrypto {
                 throw IllegalArgumentException("路径包含反斜杠或 Windows 非法字符。")
             }
         }
-        val baseName = segment.substringBefore('.').uppercase(Locale.ROOT)
-        if (baseName in WINDOWS_DEVICES) {
+        val baseAsciiLower = asciiLower(segment.substringBefore('.').trimEnd(' '))
+        val isDevice = when {
+            baseAsciiLower in WINDOWS_DEVICE_NAMES_LOWER -> true
+            baseAsciiLower.length == 4 &&
+                (baseAsciiLower.startsWith("com") || baseAsciiLower.startsWith("lpt")) ->
+                baseAsciiLower[3] in WINDOWS_DEVICE_DIGIT_SUFFIXES
+            else -> false
+        }
+        if (isDevice) {
             throw IllegalArgumentException("路径段使用了 Windows 保留设备名。")
         }
         val segmentBytes = ArchiveCodec.encodeUtf8(segment, "路径段不是有效 UTF-8。")
@@ -481,5 +487,12 @@ internal object VaultCrypto {
         in '0'..'9' -> ch - '0'
         in 'a'..'f' -> ch - 'a' + 10
         else -> -1
+    }
+
+    private fun asciiLower(value: String): String {
+        if (value.none { it in 'A'..'Z' }) return value
+        return buildString(value.length) {
+            for (ch in value) append(if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch)
+        }
     }
 }

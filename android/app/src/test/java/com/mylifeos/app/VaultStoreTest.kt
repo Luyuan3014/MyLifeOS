@@ -252,6 +252,7 @@ class VaultStoreTest {
             "附件/cafe\u0301菜单.md" to "非 NFC 文件名，字节原样保留".toByteArray(Charsets.UTF_8),
             "附件/空文件.bin" to ByteArray(0),
             "附件/ΟΣ-Α.txt" to "希腊文文件名".toByteArray(Charsets.UTF_8),
+            "附件/路径\uFEFF中间数据.bin" to byteArrayOf(0x0, 0x55, 0xEF.toByte(), 0xFF.toByte()),
         )
         val fixture = seedVaultFixture(fake, TEST_PASSWORD, files)
 
