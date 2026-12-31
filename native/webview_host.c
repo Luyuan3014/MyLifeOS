@@ -162,6 +162,7 @@ cleanup:
 #define MAX_JSON_DEPTH 16
 
 typedef int32_t (*handle_request_fn)(const uint8_t *req, size_t req_len, const uint8_t *app_root, size_t app_root_len, uint64_t *state);
+typedef int32_t (*close_core_fn)(uint64_t *state);
 typedef int32_t (*last_trap_code_fn)(void);
 typedef const char *(*last_trap_msg_fn)(void);
 
@@ -202,6 +203,7 @@ static HWND g_hwnd = NULL;
 static DWORD g_ui_thread_id = 0;
 static HMODULE g_core = NULL;
 static handle_request_fn g_handle_request = NULL;
+static close_core_fn g_close_core = NULL;
 static last_trap_code_fn g_last_trap_code = NULL;
 static last_trap_msg_fn g_last_trap_msg = NULL;
 static uint64_t g_core_state = 0;
@@ -1041,6 +1043,8 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     else if (strcmp(method, "ai_cancel") == 0) m_kind = 8;
     else if (strcmp(method, "plan_save") == 0) m_kind = 9;
     else if (strcmp(method, "refresh") == 0) m_kind = 10;
+    else if (strcmp(method, "vault_create") == 0) m_kind = 11;
+    else if (strcmp(method, "vault_migrate") == 0) m_kind = 12;
     if (m_kind == 0) {
         snprintf(out->error, sizeof(out->error), "未知方法。");
         return;
@@ -1050,7 +1054,7 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     out->params_start = params_start;
     out->params_end = params_end;
     int params_ok = 0;
-    if (m_kind == 1) params_ok = validate_choose_params(params_start, params_end);
+    if (m_kind == 1 || m_kind == 11 || m_kind == 12) params_ok = validate_choose_params(params_start, params_end);
     else if (m_kind == 2) params_ok = validate_save_params(params_start, params_end);
     else if (m_kind == 3) params_ok = validate_resume_preview_params(params_start, params_end);
     else if (m_kind == 4) params_ok = validate_export_resume_params(params_start, params_end);
@@ -1308,6 +1312,7 @@ static int load_core(void) {
         return -2;
     }
     g_handle_request = (handle_request_fn)GetProcAddress(g_core, "mylifeos_handle_request");
+    g_close_core = (close_core_fn)GetProcAddress(g_core, "mylifeos_close_core");
     g_last_trap_code = (last_trap_code_fn)GetProcAddress(g_core, "mylifeos_last_trap_code");
     g_last_trap_msg = (last_trap_msg_fn)GetProcAddress(g_core, "mylifeos_last_trap_msg");
     if (!g_handle_request || !g_last_trap_code || !g_last_trap_msg) {
@@ -1315,6 +1320,13 @@ static int load_core(void) {
         return -3;
     }
     return 0;
+}
+
+static void shutdown_core_session(void) {
+    if (g_close_core) {
+        (void)g_close_core(&g_core_state);
+    }
+    g_core_state = 0u;
 }
 
 static void show_fatal_w(const wchar_t *message) {
@@ -1353,17 +1365,27 @@ static void cleanup_webview(void) {
     }
 }
 
-__declspec(dllexport) int64_t mylifeos_host_choose_folder(uint8_t *out, size_t out_len) {
+static int64_t choose_folder_impl(const uint8_t *title, size_t title_len, uint8_t *out, size_t out_len) {
     if (!out || out_len == 0u) return -1;
     if (GetCurrentThreadId() != g_ui_thread_id) return -1;
+    wchar_t *wtitle = NULL;
+    if (title_len > 0u) {
+        if (!title || title_len > 512u || memchr(title, 0, title_len)) return -1;
+        wtitle = utf8_to_utf16(title, title_len, NULL);
+        if (!wtitle) return -1;
+    }
     IFileOpenDialog *dialog = NULL;
     HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&dialog);
-    if (FAILED(hr) || !dialog) return -1;
+    if (FAILED(hr) || !dialog) {
+        free(wtitle);
+        return -1;
+    }
     DWORD options = 0u;
     if (SUCCEEDED(IFileOpenDialog_GetOptions(dialog, &options))) {
         IFileOpenDialog_SetOptions(dialog, options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
     }
-    IFileOpenDialog_SetTitle(dialog, L"选择档案文件夹");
+    IFileOpenDialog_SetTitle(dialog, wtitle ? wtitle : L"选择档案文件夹");
+    free(wtitle);
     hr = IFileOpenDialog_Show(dialog, g_hwnd);
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || hr == E_ABORT) {
         IFileOpenDialog_Release(dialog);
@@ -1394,6 +1416,31 @@ __declspec(dllexport) int64_t mylifeos_host_choose_folder(uint8_t *out, size_t o
     memcpy(out, utf8, utf8_len);
     free(utf8);
     return (int64_t)utf8_len;
+}
+
+__declspec(dllexport) int64_t mylifeos_host_choose_folder(uint8_t *out, size_t out_len) {
+    return choose_folder_impl(NULL, 0u, out, out_len);
+}
+
+__declspec(dllexport) int64_t mylifeos_host_choose_dir(const uint8_t *title, size_t title_len, uint8_t *out, size_t out_len) {
+    return choose_folder_impl(title, title_len, out, out_len);
+}
+
+__declspec(dllexport) int32_t mylifeos_host_confirm_warning(const uint8_t *title, size_t title_len, const uint8_t *message, size_t message_len) {
+    if (!title || title_len == 0u || title_len > 512u || memchr(title, 0, title_len)) return -1;
+    if (!message || message_len == 0u || message_len > 32768u || memchr(message, 0, message_len)) return -1;
+    if (GetCurrentThreadId() != g_ui_thread_id) return -1;
+    wchar_t *wtitle = utf8_to_utf16(title, title_len, NULL);
+    wchar_t *wmsg = utf8_to_utf16(message, message_len, NULL);
+    if (!wtitle || !wmsg) {
+        free(wtitle);
+        free(wmsg);
+        return -1;
+    }
+    int r = MessageBoxW(g_hwnd, wmsg, wtitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    free(wtitle);
+    free(wmsg);
+    return r == IDYES ? 1 : 0;
 }
 
 __declspec(dllexport) int64_t mylifeos_host_save_file(const uint8_t *suggest, size_t suggest_len, uint8_t *out, size_t out_len) {
@@ -1460,6 +1507,640 @@ __declspec(dllexport) int32_t mylifeos_host_confirm_create(const uint8_t *messag
     return result == IDYES ? 1 : 0;
 }
 
+/* Native secret-input and confirmation dialogs (credentials never cross WebView IPC). */
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+    size_t items_offset;
+    uint16_t item_count;
+    int ok;
+} DlgBuf;
+
+typedef struct {
+    int dark;
+    HBRUSH bg_brush;
+    HBRUSH edit_brush;
+    COLORREF bg_color;
+    COLORREF edit_color;
+    COLORREF text_color;
+    COLORREF err_color;
+} DlgTheme;
+
+typedef struct {
+    DlgTheme theme;
+    int kind;
+    uint8_t *out;
+    size_t out_cap;
+    int64_t result_len;
+    int32_t *mode_out;
+    int status_id;
+    int status_error;
+    int special_static_id;
+} VaultDlgCtx;
+
+static void dlg_raw(DlgBuf *b, const void *src, size_t n) {
+    if (!b->ok || b->len + n > b->cap) { b->ok = 0; return; }
+    if (n > 0u) memcpy(b->data + b->len, src, n);
+    b->len += n;
+}
+
+static void dlg_u8(DlgBuf *b, uint8_t v) { dlg_raw(b, &v, 1u); }
+
+static void dlg_u16(DlgBuf *b, uint16_t v) {
+    uint8_t p[2]; p[0] = (uint8_t)(v & 0xffu); p[1] = (uint8_t)((v >> 8) & 0xffu);
+    dlg_raw(b, p, 2u);
+}
+
+static void dlg_u32(DlgBuf *b, uint32_t v) {
+    uint8_t p[4]; p[0] = (uint8_t)(v & 0xffu); p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu); p[3] = (uint8_t)((v >> 24) & 0xffu);
+    dlg_raw(b, p, 4u);
+}
+
+static void dlg_align(DlgBuf *b) {
+    while (b->ok && (b->len % 4u) != 0u) dlg_u8(b, 0u);
+}
+
+static void dlg_str(DlgBuf *b, const wchar_t *s) {
+    if (!s) { dlg_u16(b, 0u); return; }
+    for (const wchar_t *p = s; *p; p++) dlg_u16(b, (uint16_t)*p);
+    dlg_u16(b, 0u);
+}
+
+static void dlg_begin(DlgBuf *b, const wchar_t *title, uint16_t cx, uint16_t cy) {
+    memset(b, 0, sizeof(*b));
+    b->cap = 131072u;
+    b->data = (uint8_t *)malloc(b->cap);
+    b->ok = b->data != NULL;
+    b->len = 0u;
+    if (!b->ok) return;
+    dlg_u16(b, 1u);
+    dlg_u16(b, 0xffffu);
+    dlg_u32(b, 0u);
+    dlg_u32(b, 0u);
+    dlg_u32(b, (uint32_t)(WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER));
+    b->items_offset = b->len;
+    dlg_u16(b, 0u);
+    dlg_u16(b, 0u);
+    dlg_u16(b, 0u);
+    dlg_u16(b, cx);
+    dlg_u16(b, cy);
+    dlg_u16(b, 0u);
+    dlg_u16(b, 0u);
+    dlg_str(b, title);
+    dlg_u16(b, 9u);
+    dlg_u16(b, FW_NORMAL);
+    dlg_u8(b, 0u);
+    dlg_u8(b, DEFAULT_CHARSET);
+    dlg_str(b, L"Microsoft YaHei UI");
+}
+
+static void dlg_item(DlgBuf *b, uint32_t style, uint16_t x, uint16_t y, uint16_t cx, uint16_t cy, uint32_t id, uint16_t atom, const wchar_t *text) {
+    dlg_align(b);
+    dlg_u32(b, 0u);
+    dlg_u32(b, 0u);
+    dlg_u32(b, style);
+    dlg_u16(b, x);
+    dlg_u16(b, y);
+    dlg_u16(b, cx);
+    dlg_u16(b, cy);
+    dlg_u32(b, id);
+    dlg_u16(b, 0xffffu);
+    dlg_u16(b, atom);
+    dlg_str(b, text);
+    dlg_u16(b, 0u);
+    b->item_count++;
+}
+
+static int dlg_finish(DlgBuf *b) {
+    dlg_align(b);
+    if (!b->ok || b->item_count > 64u) {
+        free(b->data);
+        memset(b, 0, sizeof(*b));
+        return 0;
+    }
+    b->data[b->items_offset] = (uint8_t)(b->item_count & 0xffu);
+    b->data[b->items_offset + 1u] = (uint8_t)((b->item_count >> 8) & 0xffu);
+    return 1;
+}
+
+static int dlg_is_dark_mode(void) {
+    wchar_t env[32];
+    DWORD n = GetEnvironmentVariableW(L"MYLIFEOS_DIALOG_THEME", env, 32u);
+    if (n > 0u && n < 32u) {
+        if (_wcsicmp(env, L"dark") == 0) return 1;
+        if (_wcsicmp(env, L"light") == 0) return 0;
+    }
+    DWORD val = 1u, sz = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &val, &sz) == ERROR_SUCCESS && sz == sizeof(val)) {
+        return val == 0u;
+    }
+    return 0;
+}
+
+static void dlg_apply_dwm_dark(HWND hwnd, int dark) {
+    HMODULE m = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!m) return;
+    typedef HRESULT (WINAPI *dwm_set_fn)(HWND, DWORD, LPCVOID, DWORD);
+    dwm_set_fn fn = (dwm_set_fn)(void *)GetProcAddress(m, "DwmSetWindowAttribute");
+    if (fn) {
+        BOOL enable = dark ? TRUE : FALSE;
+        if (FAILED(fn(hwnd, 20u, &enable, sizeof(enable)))) (void)fn(hwnd, 19u, &enable, sizeof(enable));
+    }
+    FreeLibrary(m);
+}
+
+static void dlg_theme_init(DlgTheme *t, HWND hwnd) {
+    memset(t, 0, sizeof(*t));
+    t->dark = dlg_is_dark_mode();
+    if (t->dark) {
+        t->bg_color = RGB(30, 32, 38);
+        t->edit_color = RGB(20, 22, 28);
+        t->text_color = RGB(236, 237, 240);
+        t->err_color = RGB(255, 135, 120);
+    } else {
+        t->bg_color = GetSysColor(COLOR_BTNFACE);
+        t->edit_color = GetSysColor(COLOR_WINDOW);
+        t->text_color = GetSysColor(COLOR_WINDOWTEXT);
+        t->err_color = RGB(176, 28, 20);
+    }
+    t->bg_brush = CreateSolidBrush(t->bg_color);
+    t->edit_brush = CreateSolidBrush(t->edit_color);
+    dlg_apply_dwm_dark(hwnd, t->dark);
+}
+
+static void dlg_theme_destroy(DlgTheme *t) {
+    if (t->bg_brush) { DeleteObject(t->bg_brush); t->bg_brush = NULL; }
+    if (t->edit_brush) { DeleteObject(t->edit_brush); t->edit_brush = NULL; }
+}
+
+static int dlg_handle_color(VaultDlgCtx *ctx, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT *out) {
+    if (!ctx) return 0;
+    HWND ctl = (HWND)lParam;
+    HDC hdc = (HDC)wParam;
+    if (msg == WM_CTLCOLORDLG) {
+        *out = (LRESULT)(ctx->theme.bg_brush ? ctx->theme.bg_brush : GetSysColorBrush(COLOR_BTNFACE));
+        return 1;
+    }
+    if (msg == WM_CTLCOLOREDIT || (msg == WM_CTLCOLORSTATIC && ctx->special_static_id != 0 && GetDlgItem(hwnd, ctx->special_static_id) == ctl)) {
+        SetTextColor(hdc, ctx->theme.text_color);
+        SetBkColor(hdc, ctx->theme.edit_color);
+        *out = (LRESULT)(ctx->theme.edit_brush ? ctx->theme.edit_brush : GetSysColorBrush(COLOR_WINDOW));
+        return 1;
+    }
+    if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
+        HWND hctl = ctl;
+        int is_status = ctx->status_id != 0 && GetDlgItem(hwnd, ctx->status_id) == hctl;
+        if (msg == WM_CTLCOLORSTATIC && ctx->special_static_id != 0 && hctl == GetDlgItem(hwnd, ctx->special_static_id)) {
+            SetTextColor(hdc, ctx->theme.text_color);
+            SetBkColor(hdc, ctx->theme.edit_color);
+            SetBkMode(hdc, OPAQUE);
+            *out = (LRESULT)ctx->theme.edit_brush;
+            return 1;
+        }
+        if (!ctx->theme.dark && !(msg == WM_CTLCOLORSTATIC && is_status && ctx->status_error)) {
+            return 0;
+        }
+        if (msg == WM_CTLCOLORSTATIC && is_status && ctx->status_error) {
+            SetBkColor(hdc, ctx->theme.bg_color);
+            SetBkMode(hdc, OPAQUE);
+            SetTextColor(hdc, ctx->theme.err_color);
+        } else if (ctx->theme.dark) {
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, ctx->theme.text_color);
+        } else {
+            *out = (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+            return 1;
+        }
+        *out = (LRESULT)(ctx->theme.bg_brush ? ctx->theme.bg_brush : GetSysColorBrush(COLOR_BTNFACE));
+        return 1;
+    }
+    return 0;
+}
+static void set_status_error(VaultDlgCtx *ctx, HWND hwnd, const wchar_t *text) {
+    ctx->status_error = 1;
+    if (ctx->status_id) SetDlgItemTextW(hwnd, ctx->status_id, text);
+}
+
+static void focus_select_edit(HWND hwnd, int id) {
+    HWND h = GetDlgItem(hwnd, id);
+    if (!h) return;
+    SetFocus(h);
+    SendMessageW(h, EM_SETSEL, 0, (LPARAM)-1);
+}
+
+static void toggle_password_char(HWND hwnd, int id, int show) {
+    HWND h = GetDlgItem(hwnd, id);
+    if (!h) return;
+    SendMessageW(h, EM_SETPASSWORDCHAR, (WPARAM)(show ? 0u : (WPARAM)L'*'), 0);
+    InvalidateRect(h, NULL, TRUE);
+}
+
+static int read_edit_utf8(HWND hwnd, int id, char *out, size_t out_cap, size_t *out_len) {
+    HWND h = GetDlgItem(hwnd, id);
+    if (!h || !out || out_cap < 2u || out_cap > (size_t)INT_MAX) return 0;
+    int wlen = GetWindowTextLengthW(h);
+    if (wlen < 0) return 0;
+    if ((size_t)wlen >= 1200u) return -1;
+    wchar_t wbuf[1200];
+    int got = GetWindowTextW(h, wbuf, 1200);
+    if (got != wlen || (size_t)wlen != wcslen(wbuf)) {
+        SecureZeroMemory(wbuf, sizeof(wbuf));
+        return 0;
+    }
+    int n = wlen > 0 ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wbuf, wlen, out, (int)out_cap - 1, NULL, NULL) : 0;
+    SecureZeroMemory(wbuf, sizeof(wbuf));
+    if ((wlen > 0 && n <= 0) || (size_t)n >= out_cap) return -1;
+    out[n] = '\0';
+    *out_len = (size_t)n;
+    return 1;
+}
+
+static uint64_t utf8_codepoints_local(const uint8_t *b, size_t n) {
+    uint64_t cp = 0u;
+    for (size_t i = 0; i < n; i++) if ((b[i] & 0xc0u) != 0x80u) cp++;
+    return cp;
+}
+
+static int is_hex_lower_64(const uint8_t *b, size_t n) {
+    if (n != 64u) return 0;
+    for (size_t i = 0; i < 64u; i++) {
+        uint8_t c = b[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    return 1;
+}
+
+static INT_PTR CALLBACK password_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    VaultDlgCtx *ctx = (VaultDlgCtx *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_INITDIALOG) {
+        ctx = (VaultDlgCtx *)lParam;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)ctx);
+        dlg_theme_init(&ctx->theme, hwnd);
+        SetFocus(GetDlgItem(hwnd, 101));
+        return FALSE;
+    }
+    if (msg == WM_DESTROY) {
+        if (ctx) dlg_theme_destroy(&ctx->theme);
+        return TRUE;
+    }
+    if (!ctx) return FALSE;
+    if (msg == WM_CLOSE) {
+        EndDialog(hwnd, 0);
+        return TRUE;
+    }
+    LRESULT lres = 0;
+    if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
+        if (dlg_handle_color(ctx, hwnd, msg, wParam, lParam, &lres)) return lres;
+        return FALSE;
+    }
+    if (msg == WM_COMMAND) {
+        int cid = LOWORD(wParam);
+        if (cid == 103) {
+            int show = SendMessageW(GetDlgItem(hwnd, 103), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            toggle_password_char(hwnd, 101, show);
+            toggle_password_char(hwnd, 102, show);
+            return TRUE;
+        }
+        if (cid == IDCANCEL) {
+            EndDialog(hwnd, 0);
+            return TRUE;
+        }
+        if (cid == IDOK) {
+            char p1[1100], p2[1100];
+            memset(p1, 0, sizeof(p1)); memset(p2, 0, sizeof(p2));
+            size_t n1 = 0u, n2 = 0u;
+            int r1 = read_edit_utf8(hwnd, 101, p1, sizeof(p1), &n1);
+            int r2 = read_edit_utf8(hwnd, 102, p2, sizeof(p2), &n2);
+            const wchar_t *err = NULL;
+            int bad_ctrl = 101;
+            if (r1 < 0 || n1 > 1024u) {
+                err = L"密码 UTF-8 长度超过 1024 字节上限。";
+            } else if (r1 == 0 || n1 == 0u) {
+                err = L"请输入密码（不能留空）。";
+            } else if (memchr(p1, 0, n1) != NULL || (n1 >= 3u && (uint8_t)p1[0] == 0xEFu && (uint8_t)p1[1] == 0xBBu && (uint8_t)p1[2] == 0xBFu)) {
+                err = L"密码不能包含 NUL 字符或以 UTF-8 BOM 开头。";
+            } else if (utf8_codepoints_local((const uint8_t *)p1, n1) < 12u) {
+                wchar_t buf[128];
+                _snwprintf(buf, 128u, L"密码至少需要 12 个 Unicode 字符（当前 %llu 个，首尾空格计入长度）。", (unsigned long long)utf8_codepoints_local((const uint8_t *)p1, n1));
+                set_status_error(ctx, hwnd, buf);
+                SecureZeroMemory(p1, sizeof(p1)); SecureZeroMemory(p2, sizeof(p2));
+                focus_select_edit(hwnd, 101);
+                return TRUE;
+            } else if (r2 <= 0 || n1 != n2 || memcmp(p1, p2, n1) != 0) {
+                err = L"两次输入的密码不一致，请重新确认密码。";
+                bad_ctrl = 102;
+            }
+            if (err) {
+                set_status_error(ctx, hwnd, err);
+                SecureZeroMemory(p1, sizeof(p1)); SecureZeroMemory(p2, sizeof(p2));
+                focus_select_edit(hwnd, bad_ctrl);
+                return TRUE;
+            }
+            if (!ctx->out || n1 > ctx->out_cap) {
+                set_status_error(ctx, hwnd, L"密码缓冲区无效，请关闭窗口重试。");
+                SecureZeroMemory(p1, sizeof(p1)); SecureZeroMemory(p2, sizeof(p2));
+                return TRUE;
+            }
+            memcpy(ctx->out, p1, n1);
+            ctx->result_len = (int64_t)n1;
+            SecureZeroMemory(p1, sizeof(p1)); SecureZeroMemory(p2, sizeof(p2));
+            SetWindowTextW(GetDlgItem(hwnd, 101), L"");
+            SetWindowTextW(GetDlgItem(hwnd, 102), L"");
+            EndDialog(hwnd, 1);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+__declspec(dllexport) int64_t mylifeos_host_password_prompt(const uint8_t *title, size_t title_len, const uint8_t *message, size_t message_len, uint8_t *out, size_t out_len) {
+    if (!out || out_len < 1024u) return -1;
+    if (GetCurrentThreadId() != g_ui_thread_id) return -1;
+    if (!title || title_len == 0u || title_len > 512u || memchr(title, 0, title_len)) return -1;
+    if (!message || message_len == 0u || message_len > 8192u || memchr(message, 0, message_len)) return -1;
+    wchar_t *wtitle = utf8_to_utf16(title, title_len, NULL);
+    wchar_t *wmsg = utf8_to_utf16(message, message_len, NULL);
+    if (!wtitle || !wmsg) { free(wtitle); free(wmsg); return -1; }
+    DlgBuf b;
+    dlg_begin(&b, wtitle, 272u, 244u);
+    if (!b.ok) { free(wtitle); free(wmsg); return -1; }
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 12, 244, 46, 100, 0x0082, wmsg);
+    free(wmsg);
+    free(wtitle);
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 62, 244, 14, 105, 0x0082, L"密码（至少 12 个 Unicode 字符，UTF-8 不超过 1024 字节）");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD, 14, 78, 244, 20, 101, 0x0081, NULL);
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 104, 244, 14, 106, 0x0082, L"确认密码");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD, 14, 120, 244, 20, 102, 0x0081, NULL);
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 14, 146, 244, 14, 103, 0x0080, L"显示密码");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 166, 244, 28, 104, 0x0082, L"首尾空格与符号均属于密码，不会自动 trim；不会写入日志。");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 132, 206, 62, 24, IDOK, 0x0080, L"确定");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 200, 206, 58, 24, IDCANCEL, 0x0080, L"取消");
+    VaultDlgCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.kind = 1;
+    ctx.out = out;
+    ctx.out_cap = out_len;
+    ctx.status_id = 104;
+    if (!dlg_finish(&b)) return -1;
+    INT_PTR rc = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, g_hwnd, password_dlg_proc, (LPARAM)&ctx);
+    SecureZeroMemory(b.data, b.len);
+    free(b.data);
+    if (rc != 1) {
+        SecureZeroMemory(out, out_len);
+        return rc == 0 ? 0 : -1;
+    }
+    return ctx.result_len;
+}static void update_unlock_hint(VaultDlgCtx *ctx, HWND hwnd, int is_password) {
+    ctx->status_error = 0;
+    SetDlgItemTextW(hwnd, 112, is_password ? L"密码：" : L"恢复密钥（64 位小写 hex）：");
+    SetDlgItemTextW(hwnd, 115, is_password
+        ? L"请输入创建档案时设置的密码（非空、不超过 1024 字节）。"
+        : L"请输入 64 位小写十六进制恢复密钥（0-9、a-f），勿包含空格或换行。");
+    HWND st = GetDlgItem(hwnd, 115);
+    if (st) InvalidateRect(st, NULL, TRUE);
+}
+
+static INT_PTR CALLBACK unlock_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    VaultDlgCtx *ctx = (VaultDlgCtx *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_INITDIALOG) {
+        ctx = (VaultDlgCtx *)lParam;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)ctx);
+        dlg_theme_init(&ctx->theme, hwnd);
+        CheckRadioButton(hwnd, 110, 111, 110);
+        update_unlock_hint(ctx, hwnd, 1);
+        SetFocus(GetDlgItem(hwnd, 113));
+        return FALSE;
+    }
+    if (msg == WM_DESTROY) {
+        if (ctx) dlg_theme_destroy(&ctx->theme);
+        return TRUE;
+    }
+    if (!ctx) return FALSE;
+    if (msg == WM_CLOSE) {
+        EndDialog(hwnd, 0);
+        return TRUE;
+    }
+    LRESULT lres = 0;
+    if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
+        if (dlg_handle_color(ctx, hwnd, msg, wParam, lParam, &lres)) return lres;
+        return FALSE;
+    }
+    if (msg == WM_COMMAND) {
+        int cid = LOWORD(wParam);
+        int code = HIWORD(wParam);
+        if ((cid == 110 || cid == 111) && code == BN_CLICKED) {
+            int is_pw = cid == 110;
+            SendMessageW(GetDlgItem(hwnd, 110), BM_SETCHECK, is_pw ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(GetDlgItem(hwnd, 111), BM_SETCHECK, is_pw ? BST_UNCHECKED : BST_CHECKED, 0);
+            SetWindowTextW(GetDlgItem(hwnd, 113), L"");
+            update_unlock_hint(ctx, hwnd, is_pw);
+            focus_select_edit(hwnd, 113);
+            return TRUE;
+        }
+        if (cid == 114) {
+            int show = SendMessageW(GetDlgItem(hwnd, 114), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            toggle_password_char(hwnd, 113, show);
+            return TRUE;
+        }
+        if (cid == IDCANCEL) {
+            EndDialog(hwnd, 0);
+            return TRUE;
+        }
+        if (cid == IDOK) {
+            int is_pw = SendMessageW(GetDlgItem(hwnd, 110), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            char in[1100];
+            memset(in, 0, sizeof(in));
+            size_t n = 0u;
+            int r = read_edit_utf8(hwnd, 113, in, sizeof(in), &n);
+            const wchar_t *err = NULL;
+            if (is_pw) {
+                if (r < 0 || n > 1024u) err = L"密码 UTF-8 长度超过 1024 字节上限。";
+                else if (r == 0 || n == 0u) err = L"密码不能为空。";
+                else if (memchr(in, 0, n) != NULL) err = L"密码不能包含 NUL 字符。";
+            } else {
+                if (!is_hex_lower_64((const uint8_t *)in, r > 0 ? n : 0u)) {
+                    err = L"恢复密钥须为严格 64 位小写十六进制字符（0-9、a-f），请勿含大写、空格或其他符号。";
+                }
+            }
+            if (err) {
+                set_status_error(ctx, hwnd, err);
+                SecureZeroMemory(in, sizeof(in));
+                focus_select_edit(hwnd, 113);
+                return TRUE;
+            }
+            if (!ctx->out || !ctx->mode_out || n > ctx->out_cap) {
+                set_status_error(ctx, hwnd, L"输入缓冲区无效，请关闭窗口重试。");
+                SecureZeroMemory(in, sizeof(in));
+                return TRUE;
+            }
+            *ctx->mode_out = is_pw ? 1 : 2;
+            memcpy(ctx->out, in, n);
+            ctx->result_len = (int64_t)n;
+            SecureZeroMemory(in, sizeof(in));
+            SetWindowTextW(GetDlgItem(hwnd, 113), L"");
+            EndDialog(hwnd, 1);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+__declspec(dllexport) int64_t mylifeos_host_unlock_prompt(const uint8_t *title, size_t title_len, const uint8_t *message, size_t message_len, int32_t *mode, uint8_t *out, size_t out_len) {
+    if (!mode || !out || out_len < 1024u) return -1;
+    *mode = 0;
+    if (GetCurrentThreadId() != g_ui_thread_id) return -1;
+    if (!title || title_len == 0u || title_len > 512u || memchr(title, 0, title_len)) return -1;
+    if (!message || message_len == 0u || message_len > 8192u || memchr(message, 0, message_len)) return -1;
+    wchar_t *wtitle = utf8_to_utf16(title, title_len, NULL);
+    wchar_t *wmsg = utf8_to_utf16(message, message_len, NULL);
+    if (!wtitle || !wmsg) { free(wtitle); free(wmsg); return -1; }
+    DlgBuf b;
+    dlg_begin(&b, wtitle, 272u, 214u);
+    if (!b.ok) { free(wtitle); free(wmsg); return -1; }
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 12, 244, 42, 100, 0x0082, wmsg);
+    free(wmsg); free(wtitle);
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, 14, 58, 110, 16, 110, 0x0080, L"使用密码");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON, 128, 58, 124, 16, 111, 0x0080, L"使用恢复密钥");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_GROUP | SS_LEFT | SS_NOPREFIX, 14, 80, 244, 14, 112, 0x0082, L"密码：");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD, 14, 96, 244, 20, 113, 0x0081, NULL);
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 14, 121, 244, 14, 114, 0x0080, L"显示输入内容");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 141, 244, 30, 115, 0x0082, L"");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 132, 178, 62, 24, IDOK, 0x0080, L"解锁");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 200, 178, 58, 24, IDCANCEL, 0x0080, L"取消");
+    VaultDlgCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.kind = 2;
+    ctx.out = out;
+    ctx.out_cap = out_len;
+    ctx.mode_out = mode;
+    ctx.status_id = 115;
+    if (!dlg_finish(&b)) return -1;
+    INT_PTR rc = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, g_hwnd, unlock_dlg_proc, (LPARAM)&ctx);
+    SecureZeroMemory(b.data, b.len);
+    free(b.data);
+    if (rc != 1) {
+        *mode = 0;
+        SecureZeroMemory(out, out_len);
+        return rc == 0 ? 0 : -1;
+    }
+    return ctx.result_len;
+}
+
+static INT_PTR CALLBACK recovery_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    VaultDlgCtx *ctx = (VaultDlgCtx *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_INITDIALOG) {
+        ctx = (VaultDlgCtx *)lParam;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)ctx);
+        dlg_theme_init(&ctx->theme, hwnd);
+        SendMessageW(GetDlgItem(hwnd, 120), EM_SETSEL, 0, 0);
+        EnableWindow(GetDlgItem(hwnd, IDOK), FALSE);
+        SetFocus(GetDlgItem(hwnd, 120));
+        return FALSE;
+    }
+    if (msg == WM_DESTROY) {
+        if (ctx) dlg_theme_destroy(&ctx->theme);
+        return TRUE;
+    }
+    if (!ctx) return FALSE;
+    if (msg == WM_CLOSE) {
+        EndDialog(hwnd, 0);
+        return TRUE;
+    }
+    LRESULT lres = 0;
+    if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
+        if (dlg_handle_color(ctx, hwnd, msg, wParam, lParam, &lres)) return lres;
+        return FALSE;
+    }
+    if (msg == WM_COMMAND) {
+        int cid = LOWORD(wParam);
+        if (cid == 124) {
+            wchar_t txt[65];
+            GetWindowTextW(GetDlgItem(hwnd, 120), txt, 65);
+            if (OpenClipboard(hwnd)) {
+                EmptyClipboard();
+                size_t bytes = (wcslen(txt) + 1u) * sizeof(wchar_t);
+                HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                if (mem) {
+                    void *dst = GlobalLock(mem);
+                    if (dst) { memcpy(dst, txt, bytes); GlobalUnlock(mem); }
+                    if (dst && SetClipboardData(CF_UNICODETEXT, mem)) {
+                        SecureZeroMemory(txt, sizeof(txt));
+                        ctx->status_error = 0;
+                        SetDlgItemTextW(hwnd, 122, L"已复制到剪贴板；请立即粘贴到离线安全位置后勾选确认项。");
+                        InvalidateRect(GetDlgItem(hwnd, 122), NULL, TRUE);
+                        CloseClipboard();
+                        return TRUE;
+                    }
+                    GlobalFree(mem);
+                }
+                CloseClipboard();
+            }
+            SecureZeroMemory(txt, sizeof(txt));
+            set_status_error(ctx, hwnd, L"复制到剪贴板失败，请在文本框内手动全选复制。");
+            return TRUE;
+        }
+        if (cid == 121) {
+            int checked = SendMessageW(GetDlgItem(hwnd, 121), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            EnableWindow(GetDlgItem(hwnd, IDOK), checked ? TRUE : FALSE);
+            set_status_error(ctx, hwnd, checked
+                ? L"已勾选确认，点击「确认已离线保存」继续。"
+                : L"未勾选离线保存确认，暂不能进入档案。");
+            HWND st = GetDlgItem(hwnd, 122);
+            if (st) InvalidateRect(st, NULL, TRUE);
+            if (checked) SetFocus(GetDlgItem(hwnd, IDOK));
+            return TRUE;
+        }
+        if (cid == IDCANCEL) {
+            EndDialog(hwnd, 0);
+            return TRUE;
+        }
+        if (cid == IDOK) {
+            if (SendMessageW(GetDlgItem(hwnd, 121), BM_GETCHECK, 0, 0) != BST_CHECKED) {
+                set_status_error(ctx, hwnd, L"必须先勾选已离线保存恢复密钥的确认项。");
+                return TRUE;
+            }
+            EndDialog(hwnd, 1);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+__declspec(dllexport) int32_t mylifeos_host_show_recovery(const uint8_t *recovery, size_t recovery_len) {
+    if (!is_hex_lower_64(recovery, recovery_len)) return -1;
+    if (GetCurrentThreadId() != g_ui_thread_id) return -1;
+    wchar_t hex_w[65];
+    for (size_t i = 0; i < 64u; i++) hex_w[i] = (wchar_t)recovery[i];
+    hex_w[64] = L'\0';
+    DlgBuf b;
+    dlg_begin(&b, L"保存恢复密钥（仅显示一次）", 272u, 232u);
+    if (!b.ok) { SecureZeroMemory(hex_w, sizeof(hex_w)); free(b.data); return -1; }
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 12, 244, 68, 100, 0x0082,
+        L"这是恢复密钥唯一一次显示，密码解锁不会再次显示它。\n请立即复制并离线保存（如纸质介质或离线密码管理器），不要放在本机明文文件、截图或网盘中。\n密码与恢复密钥同时遗失将无法找回档案。取消不会进入档案。");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_READONLY, 14, 86, 190, 20, 120, 0x0081, hex_w);
+    SecureZeroMemory(hex_w, sizeof(hex_w));
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 208, 85, 50, 22, 124, 0x0080, L"复制");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 111, 244, 14, 123, 0x0082, L"也可在文本框按 Ctrl+A 全选、Ctrl+C 复制；请粘贴到离线介质。");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 14, 130, 244, 28, 121, 0x0080, L"我已将恢复密钥离线保存到安全位置（未存入本机明文文件或截图）");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 164, 244, 24, 122, 0x0082, L"请先勾选上方确认项。");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 118, 196, 86, 24, IDOK, 0x0080, L"确认已离线保存");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 210, 196, 48, 24, IDCANCEL, 0x0080, L"取消");
+    VaultDlgCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.kind = 3;
+    ctx.status_id = 122;
+    ctx.special_static_id = 120;
+    if (!dlg_finish(&b)) return -1;
+    INT_PTR rc = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, g_hwnd, recovery_dlg_proc, (LPARAM)&ctx);
+    SecureZeroMemory(b.data, b.len);
+    free(b.data);
+    if (rc == 1) return 1;
+    if (rc == 0) return 0;
+    return -1;
+}
 static HRESULT STDMETHODCALLTYPE Env_QueryInterface(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *This, REFIID riid, void **ppv);
 static ULONG STDMETHODCALLTYPE Env_AddRef(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *This);
 static ULONG STDMETHODCALLTYPE Env_Release(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *This);
@@ -1880,6 +2561,7 @@ static void handle_posted_message(PostedMessage *item) {
         size_t probe = len < 4096u ? len : 4096u;
         safe_id_from_json(utf8, probe, id, sizeof(id));
         post_fallback(id, "请求内容过长。");
+        SecureZeroMemory(utf8, len);
         free(utf8);
         return;
     }
@@ -1887,6 +2569,7 @@ static void handle_posted_message(PostedMessage *item) {
     validate_request(utf8, len, &check);
     if (!check.ok) {
         post_fallback(check.id, check.error);
+        SecureZeroMemory(utf8, len);
         free(utf8);
         return;
     }
@@ -1912,6 +2595,7 @@ static void handle_posted_message(PostedMessage *item) {
         (void)rc;
         post_fallback(check.id, error);
     }
+    SecureZeroMemory(utf8, len);
     free(utf8);
 }
 
@@ -1948,6 +2632,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
                 size_t len = 0u;
                 char *utf8 = utf16_to_utf8(item->message, &len);
                 if (utf8 && len <= 4096u) safe_id_from_json(utf8, len, id, sizeof(id));
+                if (utf8) SecureZeroMemory(utf8, len);
                 free(utf8);
                 free(item->message);
                 free(item);
@@ -2060,6 +2745,7 @@ int32_t mylifeos_host_run(void) {
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(co)) {
         show_fatal_w(L"无法初始化 Windows COM 组件，请重新启动程序。");
+        shutdown_core_session();
         return 2;
     }
     HINSTANCE hinst = GetModuleHandleW(NULL);
@@ -2072,6 +2758,7 @@ int32_t mylifeos_host_run(void) {
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = L"MyLifeOSWindow";
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        shutdown_core_session();
         CoUninitialize();
         return 2;
     }
@@ -2083,11 +2770,13 @@ int32_t mylifeos_host_run(void) {
         NULL, NULL, hinst, NULL
     );
     if (!g_hwnd) {
+        shutdown_core_session();
         CoUninitialize();
         return 2;
     }
     if (mylifeos_ai_init(g_hwnd, WM_APP_AI_EVENT, ai_emit_web_message) != 0) {
         DestroyWindow(g_hwnd);
+        shutdown_core_session();
         CoUninitialize();
         return 2;
     }
@@ -2104,6 +2793,7 @@ int32_t mylifeos_host_run(void) {
     }
     mylifeos_ai_stop();
     cleanup_webview();
+    shutdown_core_session();
     CoUninitialize();
     return g_exit_code;
 }

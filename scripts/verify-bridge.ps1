@@ -96,6 +96,11 @@ EXPORTS
     mylifeos_host_choose_folder
     mylifeos_host_confirm_create
     mylifeos_host_save_file
+    mylifeos_host_choose_dir
+    mylifeos_host_confirm_warning
+    mylifeos_host_password_prompt
+    mylifeos_host_unlock_prompt
+    mylifeos_host_show_recovery
 "@
     $hostDefPath = Join-Path $temp 'host.def'
     [IO.File]::WriteAllText($hostDefPath, $hostDef + "`n", [Text.UTF8Encoding]::new($false))
@@ -152,8 +157,8 @@ EXPORTS
     $callsPath = Join-Path $harness 'calls.log'
     $calls = if (Test-Path -LiteralPath $callsPath) { @(Get-Content -LiteralPath $callsPath -Encoding utf8) } else { @() }
     $callSet = @($calls)
-    $rejectedIds = @('bad-unknown', 'bad-body-type', 'bad-prev-type', 'bad-link-type', 'bad-nul', 'bad-extra', 'big-body', 'reenter-second', 'wrong-origin-1', 'bad-preview-params', 'bad-export-params', 'bad-plan-empty', 'bad-plan-uid', 'bad-plan-upper-uid', 'bad-plan-extra-item', 'bad-plan-confirmed-type', 'bad-plan-missing-links', 'bad-plan-top-extra', 'bad-plan-item-id', 'bad-refresh-params')
-    $expectedIds = @('ok-choose-1', 'reordered-1', 'big-snapshot-1', 'over64-snapshot-1', 'after-big-save', 'trap-choose-1', 'trap-save-1', 'trap-plan-save-1', 'ok-plan-1', 'ok-refresh-1', 'after-trap-1', 'double-respond-1', 'reenter-first')
+    $rejectedIds = @('bad-unknown', 'bad-body-type', 'bad-prev-type', 'bad-link-type', 'bad-nul', 'bad-extra', 'big-body', 'reenter-second', 'wrong-origin-1', 'bad-preview-params', 'bad-export-params', 'bad-plan-empty', 'bad-plan-uid', 'bad-plan-upper-uid', 'bad-plan-extra-item', 'bad-plan-confirmed-type', 'bad-plan-missing-links', 'bad-plan-top-extra', 'bad-plan-item-id', 'bad-refresh-params', 'bad-vault-create-params', 'bad-vault-migrate-params')
+    $expectedIds = @('ok-choose-1', 'reordered-1', 'big-snapshot-1', 'over64-snapshot-1', 'after-big-save', 'trap-choose-1', 'trap-save-1', 'trap-plan-save-1', 'ok-plan-1', 'ok-refresh-1', 'after-trap-1', 'double-respond-1', 'reenter-first', 'ok-vault-create', 'ok-vault-migrate')
     $doubleRc = if (Test-Path -LiteralPath (Join-Path $harness 'double_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'double_rc.txt') -Raw).Trim() } else { 0 }
     $bigRc = if (Test-Path -LiteralPath (Join-Path $harness 'big_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'big_rc.txt') -Raw).Trim() } else { -99 }
     $over64Rc = if (Test-Path -LiteralPath (Join-Path $harness 'over64_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'over64_rc.txt') -Raw).Trim() } else { -99 }
@@ -184,6 +189,8 @@ EXPORTS
         refreshValidOk = [bool]$report.refreshValidOk
         planBadRejected = [bool]$report.planBadRejected
         refreshBadRejected = [bool]$report.refreshBadRejected
+        vaultMethodsAllowed = [bool]$report.vaultMethodsAllowed
+        vaultBadParamsRejected = [bool]$report.vaultBadParamsRejected
         trapPlanSaveFallback = [bool]$report.trapPlanSaveFallback
         trapPlanSaveSingleSideEffect = ($trapPlanWrites -eq 1)
         afterTrapWorks = [bool]$report.afterTrapWorks
