@@ -101,6 +101,21 @@ class MainActivity : Activity() {
             toast("没有可导出的内容。")
             return
         }
+        AlertDialog.Builder(this, R.style.Theme_MyLifeOS_Dialog)
+            .setTitle("导出为未加密明文文件？")
+            .setMessage(
+                "导出的文件是未加密的 UTF-8 明文，离开加密档案库后不再受密码保护，任何能读取它的程序都能打开。\n\n请勿把目标选择当前加密档案库目录内部或其子位置：应用会在写入前解析本机文档 ID 并拒绝库内目标。\n\n注意：系统另存选择器可能会先创建空文件。若因库内目标或位置无法判定被拒绝，应用不会写入也不会删除该文件，请你之后手动核对并移出或清理该空文件。",
+            )
+            .setPositiveButton("了解，选择库外位置") { _, _ -> startExportPicker(text) }
+            .setNegativeButton("取消") { _, _ -> toast("已取消导出，未写入任何文件。") }
+            .create()
+            .also { dialog ->
+                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                dialog.show()
+            }
+    }
+
+    private fun startExportPicker(text: String) {
         val active = ShellSession.get(this)
         active.pendingExportText = text
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -357,6 +372,17 @@ class MainActivity : Activity() {
                         toast("已导出为 UTF-8 无 BOM 文本，未覆盖任何已有文件。")
                     } else {
                         toast(error)
+                        if (!isFinishing && !isDestroyed) {
+                            AlertDialog.Builder(this, R.style.Theme_MyLifeOS_Dialog)
+                                .setTitle("导出未完成")
+                                .setMessage(error)
+                                .setPositiveButton("我知道了", null)
+                                .create()
+                                .also { dialog ->
+                                    dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                                    dialog.show()
+                                }
+                        }
                     }
                 }
             }

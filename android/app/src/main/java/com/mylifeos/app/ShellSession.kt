@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.widget.Toast
 import java.util.concurrent.ExecutorService
@@ -724,18 +725,45 @@ internal class ShellSession private constructor(private val appContext: Context)
     }
 
     fun exportTo(uri: Uri, text: String, onFinished: (String?) -> Unit) {
+        val encryptedVault = isEncryptedArchive
+        val vaultTreeDocId: String? = if (encryptedVault) {
+            archiveUri?.let { treeUri ->
+                try {
+                    DocumentsContract.getTreeDocumentId(treeUri)
+                } catch (error: Exception) {
+                    null
+                }
+            }
+        } else {
+            null
+        }
         io.execute {
             val error: String? = try {
                 val resolver = appContext.contentResolver
-                val info = readExportTarget(resolver, uri)
-                val targetError = ShellModel.exportTargetError(info)
-                if (targetError != null) {
-                    targetError
+                val locationError = if (encryptedVault) {
+                    val targetDocId = try {
+                        DocumentsContract.getDocumentId(uri)
+                    } catch (error: Exception) {
+                        null
+                    }
+                    VaultExportGuard.encryptedVaultContainmentError(
+                        authority = if (uri.scheme == ContentResolver.SCHEME_CONTENT) uri.authority else null,
+                        documentId = targetDocId,
+                        vaultTreeDocumentId = vaultTreeDocId,
+                    )
                 } else {
-                    writeExport(resolver, uri, text)
+                    null
+                }
+                if (locationError != null) {
+                    locationError
+                } else {
+                    val info = readExportTarget(resolver, uri)
+                    val targetError = ShellModel.exportTargetError(info)
+                    if (targetError != null) targetError else writeExport(resolver, uri, text)
                 }
             } catch (error: Exception) {
-                chineseError(error, "导出失败")
+                val base = chineseError(error, "导出失败")
+                if (encryptedVault) "$base（若系统已预先创建空文件，请手动核对并移出或清理，应用不会删除该文件。）" else base
             }
             main.post { onFinished(error) }
         }
