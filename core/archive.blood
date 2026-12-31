@@ -583,6 +583,26 @@ pub fn check_guide_text(guide_text: str) fails { ArchiveError } {
     }
 }
 
+priv fn is_vault_reserved_leaf(name: str) -> bool {
+    if name.len() == 9u64 && std.text.eq_ignore_ascii_case(name, "vault.mlv") { return true }
+    if name.len() != 68u64 { return false }
+    for i in 0..64u64 {
+        let b = name.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    let e1 = name.byte(64u64)
+    let e2 = name.byte(65u64)
+    let e3 = name.byte(66u64)
+    let e4 = name.byte(67u64)
+    let dot_ok = e1 == '.'
+    let e_ok = e2 == 'e' || e2 == 'E'
+    let n_ok = e3 == 'n' || e3 == 'N'
+    let c_ok = e4 == 'c' || e4 == 'C'
+    if !(dot_ok && e_ok && n_ok && c_ok) { return false }
+    true
+}
+
 priv fn dir_identity(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } fails { ArchiveError } {
     let st = std.sys.Fs.stat(path) catch {
         std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案目录失败。"),
@@ -641,7 +661,12 @@ pub fn Archive.reload(mut a: Archive) needs { std.sys.Fs } fails { ArchiveError 
         std.sys.IoError { kind, .. } => fail map_io(kind, "读取档案目录失败。"),
     }
     let names: Vec<str> = []
-    for entry in entries { names.push(entry.name.clone()) }
+    for entry in entries {
+        if is_vault_reserved_leaf(entry.name) {
+            fail invalid("档案目录含有加密档案头或加密对象保留文件（vault.mlv 或 64 位十六进制 .enc），拒绝按明文档案打开或写入；请改用加密档案打开或核对目录。")
+        }
+        names.push(entry.name.clone())
+    }
     names.sort()
     let records: Vec<Record> = []
     for name in names {

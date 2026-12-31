@@ -698,3 +698,103 @@ test "加密库 plan_save 幂等与预检零写、并发修订冲突、句柄关
         assert hb2 > 0i64 && VaultNative.close(hb2) == 0i32
     }
 }
+test "明文打开与重读拒绝密文保留名混入、打开后注入拒写且零新增明文" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-mixed-guard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = tmp.join("软件")?
+        std.sys.Fs.create_dir(app)?
+        std.sys.Fs.write(mylifeos.core.join_path(app, mylifeos.core.GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n混合防护测试说明\n"))?
+        let hex_low = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let hex_up = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+
+        provide { std.sys.Env.Test, FakeDialog, FakeExportDialog, FakeVaultPrompt } {
+            // 缺 vault.mlv 头但含 64hex.enc 对象且有档案格式.md：直接 Archive.open 与 choose 均拒绝
+            let mix1 = tmp.join("缺头混入目录")?
+            std.sys.Fs.create_dir(mix1)?
+            seed_plaintext_dir(mix1, app)?
+            std.sys.Fs.write(mylifeos.core.join_path(mix1, "${hex_low}.enc"), std.bytes.of_str("encrypted-object-bytes"))?
+            assert (try mylifeos.core.Archive.open(mix1, app, false)) is .Err(_)
+            let s = Session.new(app.clone())
+            defer Session.close(mut s)
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", mix1.clone())
+            match Session.choose(mut s) {
+                SessionResult.Error { message } => assert message.contains("保留文件") || message.contains("加密"),
+                _ => assert false,
+            }
+            assert std.sys.Fs.list(mix1)?.len() == 2u64
+
+            let f63 = std.bytes.Bytes.new()
+            for i in 0..63u64 { f63.push_byte('a') }
+            f63.push_str("中ab")
+            let mid_utf8_name = f63.to_str()?
+            assert mid_utf8_name.len() == 68u64
+            let ok_utf8_plain = tmp.join("跨界非保留名目录")?
+            std.sys.Fs.create_dir(ok_utf8_plain)?
+            seed_plaintext_dir(ok_utf8_plain, app)?
+            std.sys.Fs.write(mylifeos.core.join_path(ok_utf8_plain, mid_utf8_name), std.bytes.of_str("普通非记录文件名兼容"))?
+            let plain_utf8_open = mylifeos.core.Archive.open(ok_utf8_plain, app, false)?
+            assert plain_utf8_open.records.len() == 0u64
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", ok_utf8_plain.clone())
+            let utf8_choose = vault_test_commit(mut s, Session.choose_pending(s))
+            assert !utf8_choose.encrypted
+
+            let mix2 = tmp.join("大写后缀混入目录")?
+            std.sys.Fs.create_dir(mix2)?
+            seed_plaintext_dir(mix2, app)?
+            std.sys.Fs.write(mylifeos.core.join_path(mix2, "${hex_up}.ENC"), std.bytes.of_str("x"))?
+            assert (try mylifeos.core.Archive.open(mix2, app, false)) is .Err(_)
+
+            let mix3 = tmp.join("大写头文件目录")?
+            std.sys.Fs.create_dir(mix3)?
+            seed_plaintext_dir(mix3, app)?
+            std.sys.Fs.write(mylifeos.core.join_path(mix3, "VAULT.MLV"), std.bytes.of_str("x"))?
+            assert (try mylifeos.core.Archive.open(mix3, app, false)) is .Err(_)
+
+            // 正常打开明文库后注入 .enc：save / save_plan / refresh / Archive.open 全部拒绝且零新增明文
+            let live = tmp.join("在营明文库")?
+            std.sys.Fs.create_dir(live)?
+            seed_plaintext_dir(live, app)?
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", live.clone())
+            let snap0 = vault_test_commit(mut s, Session.choose_pending(s))
+            assert !snap0.encrypted
+            let k1 = vault_test_sel_key(Session.save(mut s, SaveValues { body: "注入前正常虚构记录", kind: "经历" }, .None))
+            assert k1.len() > 0u64
+            let k1_leaf = "${k1}.md"
+            let k1_bytes_before = std.sys.Fs.read_text(mylifeos.core.join_path(live, k1_leaf))?
+            let files_before = std.sys.Fs.list(live)?.len()
+            let snap_live = vault_test_snap(mut s)
+
+            let injected_enc = mylifeos.core.join_path(live, "${hex_low}.enc")
+            std.sys.Fs.write(injected_enc, std.bytes.of_str("cipher-object"))?
+            assert (try mylifeos.core.Archive.open(live, app, false)) is .Err(_)
+            match Session.save(mut s, SaveValues { body: "不应写入的明文", kind: "经历" }, .None) {
+                .Error { message } => assert message.contains("保留文件"),
+                _ => assert false,
+            }
+            let gBody = mylifeos.core.format_plan_goal_body(mylifeos.core.PlanGoalDraft { title: "注入测试目标", status: "进行中", progress: 0u64, note: "", result: "" })?
+            let pItems: Vec<PlanSaveItemInput> = [PlanSaveItemInput { item_id: "g", uid: "abcdef0123456789", kind: "目标", when: "", state: "", body: gBody, links: [] }]
+            assert Session.save_plan(mut s, "inject-batch", pItems, true) is .Err(_)
+            assert Session.refresh(mut s) is .Err(_)
+            assert vault_test_snap(mut s) == snap_live
+            assert std.sys.Fs.list(live)?.len() == files_before + 1u64
+            assert std.sys.Fs.read_text(mylifeos.core.join_path(live, k1_leaf))? == k1_bytes_before
+
+            // 移除注入对象后恢复；再注入 vault.mlv 同样在保存前拒绝
+            std.sys.Fs.remove(injected_enc)?
+            assert Session.refresh(mut s) is .Ok(_)
+            let k2 = vault_test_sel_key(Session.save(mut s, SaveValues { body: "恢复后正常写入", kind: "经历" }, .None))
+            assert k2.len() > 0u64
+            let count_after_clean = std.sys.Fs.list(live)?.len()
+            std.sys.Fs.write(mylifeos.core.join_path(live, "vault.mlv"), std.bytes.of_str("header"))?
+            match Session.save(mut s, SaveValues { body: "库头注入后不应写", kind: "经历" }, .None) {
+                .Error { .. } => (),
+                _ => assert false,
+            }
+            assert std.sys.Fs.list(live)?.len() == count_after_clean + 1u64
+            assert std.sys.Fs.exists(mylifeos.core.join_path(live, "vault.mlv"))?
+            std.sys.Fs.remove(mylifeos.core.join_path(live, "vault.mlv"))?
+            assert Session.refresh(mut s) is .Ok(_)
+        }
+    }
+}
