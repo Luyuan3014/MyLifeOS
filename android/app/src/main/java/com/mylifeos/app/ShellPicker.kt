@@ -31,12 +31,12 @@ internal object ShellPicker {
         content.addView(ShellUi.spacer(context, 20))
 
         val info = ShellUi.card(context, 16, 16f)
-        info.addView(ShellUi.text(context, "一份档案，就是一个普通文件夹", 16f, ShellTheme.TEXT, bold = true))
+        info.addView(ShellUi.text(context, "默认原生加密，兼容旧版明文档案", 16f, ShellTheme.TEXT, bold = true))
         info.addView(ShellUi.spacer(context, 8))
         info.addView(
             ShellUi.text(
                 context,
-                "记录保存为 UTF-8 Markdown 文件（编号.版本.md），没有网络也能阅读；随时可以整份复制、备份，或换一个应用打开。\n\n· 选择已有档案的文件夹：读取其中内容，不会改动其他文件。\n· 选择空文件夹：会先征得你的确认，再写入档案格式说明并新建档案。",
+                "· 新建默认加密：选择空文件夹并确认后设置密码，创建加密档案库（MLV1），只写入密文文件，恢复密钥仅展示一次。\n· 加密档案库：输入密码或恢复密钥解锁，保存与修订始终以密文追加，不覆盖历史版本。\n· 旧版明文档案：含 档案格式.md 的旧文件夹仍可直接打开使用，也可在主页显式迁移到独立的新加密目录。",
                 14f,
                 ShellTheme.DIM,
             ),
@@ -68,7 +68,7 @@ internal object ShellPicker {
         content.addView(ShellUi.spacer(context, 14))
         val privacy = ShellUi.text(
             context,
-            "应用通过系统文件夹选择器只访问你选定的文件夹，不需要存储权限，也不会扫描其他位置。档案没有加密，请自行保护存储位置。",
+            "应用通过系统文件夹选择器只访问你选定的文件夹，不需要存储权限，也不会扫描其他位置。密码与恢复密钥不会写入应用设置或日志；请务必将恢复密钥离线保存。",
             12f,
             ShellTheme.DIM,
         ).apply { gravity = Gravity.CENTER }

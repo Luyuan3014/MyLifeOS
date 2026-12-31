@@ -391,6 +391,15 @@ internal fun showCareerResumePreview(
     } else {
         PlanUiKit.add(exportSection, PlanUiKit.info(context, "当前没有可导出的安全文本。请返回编辑，处理标题、隐私、未核对、旧证据或无依据数字问题后再生成预览。", PlanUiKit.WARN), bottomDp = 10)
     }
+    PlanUiKit.add(
+        exportSection,
+        PlanUiKit.info(
+            context,
+            "导出结果是未加密明文文本，写出后不再受档案密码保护。请勿把另存位置选在当前加密档案库文件夹内或其子位置（应用会在写入前解析本机文档 ID 拒绝库内目标）；若系统选择器已先创建空文件而导出被拒，请手动核对并移出或清理该空文件，应用不会代为删除。",
+            PlanUiKit.WARN,
+        ),
+        bottomDp = 10,
+    )
     PlanUiKit.add(exportSection, PlanUiKit.text(context, "导出不会自动保存当前草稿修改到档案；如需保留，请先返回编辑并保存。", 13f, PlanUiKit.MUTED), bottomDp = 10)
     PlanUiKit.add(root, exportSection, bottomDp = 8)
 
