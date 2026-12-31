@@ -73,5 +73,6 @@ abstract class SyncArchiveFormatTask : DefaultTask() {
 }
 
 dependencies {
+    implementation("org.bouncycastle:bcprov-jdk18on:1.82")
     testImplementation("junit:junit:4.13.2")
 }

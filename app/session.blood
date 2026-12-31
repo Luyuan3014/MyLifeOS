@@ -7,6 +7,7 @@ pub service ArchiveDialog {
 
 pub service ExportDialog {
     fn choose_save_path(default_name: str) -> Option<str>;
+    fn confirm_plaintext_risk(path: str) -> bool;
 }
 
 @derive(std.Json, Eq)
@@ -41,6 +42,7 @@ pub struct Snapshot {
     pub latest: Vec<str>
     pub selected: Option<str>
     pub achievements: Vec<mylifeos.core.AchievementView> = []
+    pub encrypted: bool = false
 }
 
 pub fn Snapshot.to_json(s: Snapshot) -> str {
@@ -112,6 +114,7 @@ priv fn snapshot_of(book: mylifeos.core.Archive, selected: Option<str>) -> Snaps
         latest,
         selected: selected.clone(),
         achievements: mylifeos.core.build_achievements(book),
+        encrypted: book.vault_session > 0i64,
     }
 }
 
@@ -123,7 +126,96 @@ pub fn Session.snapshot(s: Session, selected: Option<str>) -> Option<Snapshot> {
     }
 }
 
-pub fn Session.choose_pending(s: Session) -> ChooseOutcome needs { ArchiveDialog, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+priv fn open_vault_inner(h: i64, root: str, app_root: str) -> mylifeos.core.Archive needs { VaultNative } fails { mylifeos.core.ArchiveError } {
+    errdefer VaultNative.close(h)
+    let book = mylifeos.core.Archive { root: root.clone(), app_root: app_root.clone(), root_id: .None, records: [], latest: [], vault_session: h }
+    reload_vault_book(mut book)?
+    book
+}
+
+priv fn open_vault_from_handle(h: i64, root: str, app_root: str) -> ChooseOutcome needs { VaultNative } {
+    let loaded: Result<mylifeos.core.Archive, mylifeos.core.ArchiveError> = try open_vault_inner(h, root, app_root)
+    match loaded {
+        .Ok(book) => {
+            let snap = snapshot_of(book, .None)
+            ChooseOutcome.Ok { book, snapshot: snap }
+        },
+        .Err(e) => ChooseOutcome.Error { message: e.message() },
+    }
+}
+
+priv fn finish_new_vault_inner(h: i64, root: str, app_root: str, rec: str) -> mylifeos.core.Archive needs { VaultNative, VaultPrompt } fails { mylifeos.core.ArchiveError } {
+    errdefer VaultNative.close(h)
+    let book = mylifeos.core.Archive { root: root.clone(), app_root: app_root.clone(), root_id: .None, records: [], latest: [], vault_session: h }
+    reload_vault_book(mut book)?
+    if !VaultPrompt.confirm_recovery_saved(rec) {
+        fail vault_invalid("未确认恢复密钥已离线保存，本次未完成且未切换当前档案；请废弃刚生成的目标目录并换全新空目录重试。")
+    }
+    book
+}
+
+priv fn finish_new_vault(h: i64, root: str, app_root: str, move rec_in: str) -> ChooseOutcome needs { VaultNative, VaultPrompt } {
+    let rec = rec_in
+    defer std.text.zeroize(mut rec)
+    let book_res: Result<mylifeos.core.Archive, mylifeos.core.ArchiveError> = try finish_new_vault_inner(h, root, app_root, rec)
+    std.text.zeroize(mut rec)
+    match book_res {
+        .Ok(book) => {
+            let snap = snapshot_of(book, .None)
+            ChooseOutcome.Ok { book, snapshot: snap }
+        },
+        .Err(e) => ChooseOutcome.Error { message: e.message() },
+    }
+}
+
+priv fn recovery_text_from_buf(mut arr: [u8; 64]) -> Option<str> needs { VaultNative } {
+    let r = try std.text.from_utf8_slice(arr)
+    let _ = VaultNative.zero(mut arr)
+    match r {
+        .Ok(s) => if is_strict_recovery_hex(s) { .Some(s) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn unlock_vault_at(root: str, app_root: str) -> ChooseOutcome needs { VaultPrompt, VaultNative } {
+    let cred_opt = VaultPrompt.unlock_credential("打开加密档案", "目录：${root}\n\n可选择密码或恢复密钥解锁。解锁失败不会回退读取任何明文文件，也不会改变当前已打开的档案。")
+    let cred = match cred_opt {
+        .Some(c) => c,
+        .None => return ChooseOutcome.Cancelled,
+    }
+    match cred {
+        VaultCredential.Password { value } => {
+            let pw = value
+            defer std.text.zeroize(mut pw)
+            if password_unlock_error(pw) is .Some(msg) {
+                return ChooseOutcome.Error { message: msg }
+            }
+            let h = VaultNative.unlock_password(root, pw)
+            std.text.zeroize(mut pw)
+            if h <= 0i64 {
+                let code = if h < 0i64 { -h } else { 51802i64 }
+                return ChooseOutcome.Error { message: vault_error_message(code, "密码解锁") }
+            }
+            open_vault_from_handle(h, root, app_root)
+        },
+        VaultCredential.Recovery { value } => {
+            let rec = value
+            defer std.text.zeroize(mut rec)
+            if !is_strict_recovery_hex(rec) {
+                return ChooseOutcome.Error { message: vault_error_message(51811, "恢复密钥解锁") }
+            }
+            let h = VaultNative.unlock_recovery(root, rec)
+            std.text.zeroize(mut rec)
+            if h <= 0i64 {
+                let code = if h < 0i64 { -h } else { 51802i64 }
+                return ChooseOutcome.Error { message: vault_error_message(code, "恢复密钥解锁") }
+            }
+            open_vault_from_handle(h, root, app_root)
+        },
+    }
+}
+
+pub fn Session.choose_pending(s: Session) -> ChooseOutcome needs { ArchiveDialog, VaultPrompt, VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
     let folder = match ArchiveDialog.choose_folder() {
         .Some(p) => p,
         .None => return ChooseOutcome.Cancelled,
@@ -131,40 +223,171 @@ pub fn Session.choose_pending(s: Session) -> ChooseOutcome needs { ArchiveDialog
     let root = mylifeos.core.check_root(folder, s.app_root) catch {
         e => return ChooseOutcome.Error { message: e.message() },
     }
+    let has_vault = std.sys.Fs.exists(mylifeos.core.join_path(root, "vault.mlv")) catch {
+        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "检查档案目录失败：${kind.message()}" },
+    }
+    if has_vault {
+        return unlock_vault_at(root, s.app_root)
+    }
     let entries = std.sys.Fs.list(root) catch {
         std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "读取档案目录失败：${kind.message()}" },
     }
-    let empty = entries.len() == 0u64
-    if empty && !ArchiveDialog.confirm_create(root) {
-        return ChooseOutcome.Cancelled
+    if entries.len() == 0u64 {
+        return ChooseOutcome.Error { message: "所选文件夹为空，不会新建明文档案。新建请使用「创建加密档案」；迁移旧明文请使用「导入旧版 Markdown 档案」。" }
     }
-    let book = mylifeos.core.Archive.open(root, s.app_root, empty) catch {
+    let book = mylifeos.core.Archive.open(root, s.app_root, false) catch {
         e => return ChooseOutcome.Error { message: e.message() },
     }
     let snap = snapshot_of(book, .None)
     ChooseOutcome.Ok { book, snapshot: snap }
 }
 
-pub fn Session.commit_choose(mut s: Session, move book: mylifeos.core.Archive) {
+pub fn Session.create_vault_pending(s: Session) -> ChooseOutcome needs { VaultPrompt, VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+    let folder = match VaultPrompt.choose_folder("创建加密档案：选择目标目录") {
+        .Some(p) => p,
+        .None => return ChooseOutcome.Cancelled,
+    }
+    let root = mylifeos.core.check_root(folder, s.app_root) catch {
+        e => return ChooseOutcome.Error { message: e.message() },
+    }
+    let entries = std.sys.Fs.list(root) catch {
+        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "读取目标目录失败：${kind.message()}" },
+    }
+    if entries.len() != 0u64 {
+        return ChooseOutcome.Error { message: "创建加密档案的目标文件夹必须为空，未写入任何文件。" }
+    }
+    let guide = mylifeos.core.load_guide_template(s.app_root) catch {
+        e => return ChooseOutcome.Error { message: e.message() },
+    }
+    let pw_val = match VaultPrompt.new_password("创建加密档案", "目标目录：${root}\n\n密码至少 12 个 Unicode 码点、UTF-8 不超过 1024 字节，禁止 NUL；首尾空格不去除。\n创建后仅展示一次恢复密钥，密码与恢复密钥同时遗失将无法找回。") {
+        .Some(v) => v,
+        .None => return ChooseOutcome.Cancelled,
+    }
+    let pw = pw_val
+    defer std.text.zeroize(mut pw)
+    if password_create_error(pw) is .Some(msg) {
+        return ChooseOutcome.Error { message: msg }
+    }
+    let recovery: [u8; 64] = [0u8; 64]
+    let h = VaultNative.create(root, pw, guide, mut recovery)
+    std.text.zeroize(mut pw)
+    if h <= 0i64 {
+        let _ = VaultNative.zero(mut recovery)
+        let code = if h < 0i64 { -h } else { 51818i64 }
+        let msg = vault_error_message(code, "创建加密档案")
+        return ChooseOutcome.Error { message: "${msg} 若目标目录残留不完整密文，请废弃后另选全新空文件夹重试。" }
+    }
+    let rec_opt = recovery_text_from_buf(mut recovery)
+    let rec = match rec_opt {
+        .Some(r) => r,
+        .None => {
+            let _ = VaultNative.close(h)
+            return ChooseOutcome.Error { message: "引擎未返回有效的恢复密钥格式，已关闭新会话且未切换档案。" }
+        },
+    }
+    finish_new_vault(h, root, s.app_root, move rec)
+}
+
+pub fn Session.migrate_vault_pending(s: Session) -> ChooseOutcome needs { VaultPrompt, VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+    let src_folder = match VaultPrompt.choose_folder("导入旧版 Markdown 档案：选择源目录") {
+        .Some(p) => p,
+        .None => return ChooseOutcome.Cancelled,
+    }
+    let src_root = mylifeos.core.check_root(src_folder, s.app_root) catch {
+        e => return ChooseOutcome.Error { message: "源目录无效：${e.message()}" },
+    }
+    let src_is_vault = std.sys.Fs.exists(mylifeos.core.join_path(src_root, "vault.mlv")) catch {
+        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "检查源目录失败：${kind.message()}" },
+    }
+    if src_is_vault {
+        return ChooseOutcome.Error { message: "所选源目录已是加密档案（含 vault.mlv），请直接使用「打开已有档案」，无需导入。" }
+    }
+    let src_res: Result<mylifeos.core.Archive, mylifeos.core.ArchiveError> = try mylifeos.core.Archive.open(src_root, s.app_root, false)
+    let src_book = match src_res {
+        .Ok(b) => b,
+        .Err(e) => return ChooseOutcome.Error { message: "源目录未通过应用规则校验，未执行迁移：${e.message()}" },
+    }
+    let dst_folder = match VaultPrompt.choose_folder("导入旧版 Markdown 档案：选择目标目录") {
+        .Some(p) => p,
+        .None => return ChooseOutcome.Cancelled,
+    }
+    let dst_root = mylifeos.core.check_root(dst_folder, s.app_root) catch {
+        e => return ChooseOutcome.Error { message: "目标目录无效：${e.message()}" },
+    }
+    if mylifeos.core.paths_overlap(src_root, dst_root) {
+        return ChooseOutcome.Error { message: "源目录与目标目录不能相同或互相包含，请选择互不包含的另一空目录。" }
+    }
+    let dst_entries = std.sys.Fs.list(dst_root) catch {
+        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "读取目标目录失败：${kind.message()}" },
+    }
+    if dst_entries.len() != 0u64 {
+        return ChooseOutcome.Error { message: "目标目录必须为空，未开始迁移。" }
+    }
+    let warn_msg = "源目录：${src_root}\n目标目录：${dst_root}\n源记录版本数：${src_book.records.len()}\n\n迁移不会修改源文件，源目录仍是未加密明文（存在泄露风险，请自行妥善保管或在确认后安全处理）。\n目标目录将写入原生加密档案；恢复密钥仅显示一次，密码与恢复密钥同时遗失无法找回。\n若迁移中途失败，目标目录可能残留密文，须废弃后另选全新空目录重试。"
+    if !VaultPrompt.confirm_warning("确认导入旧版档案并加密（源目录仍为明文）", warn_msg) {
+        return ChooseOutcome.Cancelled
+    }
+    let pw_val = match VaultPrompt.new_password("为迁移后的加密档案设置密码", "源目录保持只读明文不变，新加密档案写入另一空目录。\n密码至少 12 个 Unicode 码点、UTF-8 不超过 1024 字节，禁止 NUL，首尾空格有效。") {
+        .Some(v) => v,
+        .None => return ChooseOutcome.Cancelled,
+    }
+    let pw = pw_val
+    defer std.text.zeroize(mut pw)
+    if password_create_error(pw) is .Some(msg) {
+        return ChooseOutcome.Error { message: msg }
+    }
+    let recovery: [u8; 64] = [0u8; 64]
+    let h = VaultNative.migrate(src_root, dst_root, pw, mut recovery)
+    std.text.zeroize(mut pw)
+    if h <= 0i64 {
+        let _ = VaultNative.zero(mut recovery)
+        let code = if h < 0i64 { -h } else { 51818i64 }
+        let msg = vault_error_message(code, "导入迁移")
+        return ChooseOutcome.Error { message: "${msg} 源目录未改动；请废弃目标目录残留内容后另选全新空目录重试。" }
+    }
+    let rec_opt = recovery_text_from_buf(mut recovery)
+    let rec = match rec_opt {
+        .Some(r) => r,
+        .None => {
+            let _ = VaultNative.close(h)
+            return ChooseOutcome.Error { message: "引擎未返回有效的恢复密钥格式，已关闭新会话且未切换档案；源目录未改动。" }
+        },
+    }
+    finish_new_vault(h, dst_root, s.app_root, move rec)
+}
+
+pub fn Session.commit_choose(mut s: Session, move book: mylifeos.core.Archive) needs { VaultNative } {
+    let old_opt = std.mem.take(mut s.book)
+    match old_opt {
+        .Some(ob) => close_archive_storage(mut ob),
+        .None => (),
+    }
     s.book = .Some(book)
 }
 
-pub fn Session.choose(mut s: Session) -> SessionResult needs { ArchiveDialog, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+pub fn Session.close(mut s: Session) needs { VaultNative } {
+    let old_opt = std.mem.take(mut s.book)
+    match old_opt {
+        .Some(ob) => close_archive_storage(mut ob),
+        .None => (),
+    }
+}
+
+pub fn Session.choose(mut s: Session) -> SessionResult needs { ArchiveDialog, VaultPrompt, VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
     match Session.choose_pending(s) {
         ChooseOutcome.Cancelled => SessionResult.Cancelled,
         ChooseOutcome.Ok { book, snapshot } => {
-            s.book = .Some(book)
+            Session.commit_choose(mut s, move book)
             SessionResult.Ok { snapshot }
         },
         ChooseOutcome.Error { message } => SessionResult.Error { message },
     }
 }
-
 pub fn Session.save(
     mut s: Session,
     values: SaveValues,
     previous: Option<str>,
-) -> SessionResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+) -> SessionResult needs { VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
     let book_opt = std.mem.take(mut s.book)
     let book = match book_opt {
         .Some(b) => b,
@@ -182,7 +405,11 @@ pub fn Session.save(
         .None => .None,
     }
     let saved: Result<mylifeos.core.Record, mylifeos.core.ArchiveError> =
-        try book.save(values.body, values.kind, values.when, values.state, values.links, prev_record)
+        if book.vault_session > 0i64 {
+            try vault_save(mut book, values.body, values.kind, values.when, values.state, values.links, prev_record)
+        } else {
+            try book.save(values.body, values.kind, values.when, values.state, values.links, prev_record)
+        }
     match saved {
         .Ok(record) => {
             let snap = snapshot_of(book, .Some(record.key()))
@@ -316,7 +543,7 @@ pub fn Session.save_plan(
     batch_id: str,
     items: Vec<PlanSaveItemInput>,
     confirmed: bool,
-) -> Result<PlanSaveOutcome, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
+) -> Result<PlanSaveOutcome, str> needs { VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
     if !confirmed {
         return .Err("未确认规划写入，已拒绝保存（未写入任何文件）。")
     }
@@ -358,7 +585,8 @@ pub fn Session.save_plan(
         .Some(b) => b,
         .None => return .Err("档案已变更，请先打开档案。"),
     }
-    let init_reload = try book.reload()
+    let init_reload: Result<(), mylifeos.core.ArchiveError> =
+        if book.vault_session > 0i64 { try reload_vault_book(mut book) } else { try book.reload() }
     match init_reload {
         .Err(e) => {
             s.book = .Some(book)
@@ -410,7 +638,11 @@ pub fn Session.save_plan(
             continue
         }
         let sr: Result<mylifeos.core.Record, mylifeos.core.ArchiveError> =
-            try book.save_new_uid(item.body, item.kind, item.when, item.links, item.uid)
+            if book.vault_session > 0i64 {
+                try vault_save_new_uid(mut book, item.body, item.kind, item.when, item.links, item.uid)
+            } else {
+                try book.save_new_uid(item.body, item.kind, item.when, item.links, item.uid)
+            }
         match sr {
             .Ok(rec) => {
                 let k = rec.key()
@@ -429,13 +661,14 @@ pub fn Session.save_plan(
     .Ok(PlanSaveOutcome { batch_id: batch_id.clone(), snapshot: snap, items: outcomes })
 }
 
-pub fn Session.refresh(mut s: Session) -> Result<Snapshot, str> needs { std.sys.Fs } {
+pub fn Session.refresh(mut s: Session) -> Result<Snapshot, str> needs { VaultNative, std.sys.Fs } {
     let book_opt = std.mem.take(mut s.book)
     let book = match book_opt {
         .Some(b) => b,
         .None => return .Err("请先打开档案。"),
     }
-    let r = try book.reload()
+    let r: Result<(), mylifeos.core.ArchiveError> =
+        if book.vault_session > 0i64 { try reload_vault_book(mut book) } else { try book.reload() }
     match r {
         .Ok(_) => {
             let snap = snapshot_of(book, .None)
@@ -488,6 +721,15 @@ pub fn Session.export_resume(
         let target = mylifeos.core.validate_export_target(chosen, s.app_root) catch {
             e => return .Err(e.message()),
         }
+        let is_vault = book.vault_session > 0i64
+        if is_vault {
+            if mylifeos.core.paths_overlap(target, book.root) {
+                return .Err("为防止破坏加密档案并避免明文混入密文目录，简历不能导出到当前加密档案目录或其内部；请选择加密档案之外的目录。")
+            }
+            if !ExportDialog.confirm_plaintext_risk(target) {
+                return .Ok(ExportOutcome { exported: false, cancelled: true, path: "", bytes: 0u64, message: "已取消导出明文简历，未写入任何文件。" })
+            }
+        }
         let _ = mylifeos.core.publish(target, preview.export_text) catch {
             e => {
                 let msg = if e.kind == mylifeos.core.ArchiveErrorKind.Conflict { "目标文件已存在，未覆盖任何文件；请更换文件名后重试。" } else { "导出写入失败，未生成完整目标文件（${e.message()}）" }
@@ -500,7 +742,7 @@ pub fn Session.export_resume(
             cancelled: false,
             path: target.clone(),
             bytes,
-            message: "已导出本地 UTF-8 简历文件（未覆盖已有文件）。",
+            message: if is_vault { "已导出未加密的明文简历文件（不受档案加密保护，请妥善保管并注意泄露风险；未覆盖已有文件）。" } else { "已导出本地 UTF-8 简历文件（未覆盖已有文件）。" },
         })
     }
     .Err("档案状态不可用，请重新打开档案。")

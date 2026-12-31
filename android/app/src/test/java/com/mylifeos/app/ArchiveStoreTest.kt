@@ -710,6 +710,87 @@ class ArchiveStoreTest {
         assertEquals(listOf(eventV1.key), reopened.first { it.key == claim.key }.links)
     }
 
+    @Test
+    fun mixedReservedEncryptedNamesRejectedOnPlaintextOpenWithoutWrites() {
+        val hex64 = "0123456789abcdef".repeat(4)
+        val reservedNames = listOf(
+            "vault.mlv", "VAULT.MLV", "Vault.MlV",
+            "$hex64.enc", "${hex64.uppercase()}.ENC", "0123456789ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef.enc",
+        )
+        for (name in reservedNames) {
+            val fake = ArchiveTestDirectory()
+            fake.seedGuide()
+            fake.seedRecord("0123456789abcdef", 1)
+            fake.seedBytes(name, "混入内容".toByteArray(Charsets.UTF_8))
+            val beforeCount = fake.nodeCount()
+            val beforeBytes = fake.bytesOf(name)!!.copyOf()
+
+            expectFailure(IllegalStateException::class.java, "混合目录") { ArchiveStore(fake).open(false) }
+            expectFailure(IllegalStateException::class.java, "混合目录") { ArchiveStore(fake).open(true) }
+
+            assertEquals(beforeCount, fake.nodeCount())
+            assertEquals(0, fake.createCalls)
+            assertEquals(0, fake.renameCalls)
+            assertEquals(0, fake.deleteCalls)
+            assertArrayEquals(beforeBytes, fake.bytesOf(name))
+        }
+
+        val benignExtra = listOf(
+            "abc.enc", "${"a".repeat(63)}.enc", "${"a".repeat(65)}.enc", ("g" + "a".repeat(63)) + ".enc",
+            "vault.mlv.bak", ".vault.mlv", "notes.txt",
+        )
+        val benign = ArchiveTestDirectory()
+        benign.seedGuide()
+        for (extra in benignExtra) benign.seedBytes(extra, byteArrayOf(1, 2))
+        val store = ArchiveStore(benign, uidGenerator("0123456789abcdef"))
+        assertTrue(store.open(false).isEmpty())
+        val saved = store.save(Draft("经历", "正常明文兼容不受影响")).last()
+        assertEquals("0123456789abcdef.1", saved.key)
+        assertNotNull(benign.bytesOf("0123456789abcdef.1.md"))
+    }
+
+    @Test
+    fun injectedEncryptedReservedAfterOpenRejectsRefreshAndSaveWithoutNewPlaintext() {
+        val hex64 = "0123456789abcdef".repeat(4)
+        val hexUpper = "0123456789ABCDEF".repeat(4)
+        for (injected in listOf("vault.mlv", "VAULT.MLV", "$hex64.enc", "$hexUpper.ENC")) {
+            val fake = ArchiveTestDirectory()
+            fake.seedGuide()
+            val store = ArchiveStore(fake, uidGenerator("0123456789abcdef", "1111111111111111"))
+            store.open(false)
+            val v1 = store.save(Draft("经历", "已存明文版本")).last()
+            val recordBefore = fake.bytesOf("0123456789abcdef.1.md")!!.copyOf()
+
+            fake.seedBytes(injected, "外部注入的保留文件".toByteArray(Charsets.UTF_8))
+            val nodeCountWithInjected = fake.nodeCount()
+            val createBefore = fake.createCalls
+            val renameBefore = fake.renameCalls
+            val deleteBefore = fake.deleteCalls
+
+            expectFailure(IllegalStateException::class.java, "混合目录") { store.open(false) }
+            expectFailure(IllegalStateException::class.java, "混合目录") {
+                store.save(Draft("经历", "保存前发现头或对象，不得写入明文", baseKey = v1.key))
+            }
+            expectFailure(IllegalStateException::class.java, "混合目录") {
+                store.save(Draft("人物", "新建也不得写入明文"))
+            }
+
+            assertEquals(nodeCountWithInjected, fake.nodeCount())
+            assertEquals(createBefore, fake.createCalls)
+            assertEquals(renameBefore, fake.renameCalls)
+            assertEquals(deleteBefore, fake.deleteCalls)
+            assertArrayEquals(recordBefore, fake.bytesOf("0123456789abcdef.1.md"))
+            assertNull(fake.bytesOf("0123456789abcdef.2.md"))
+            assertNull(fake.bytesOf("1111111111111111.1.md"))
+            assertTrue(fake.documents().none { it.name.contains(".tmp-") })
+
+            fake.deleteDocument(fake.documentByName(injected)!!)
+            assertEquals(listOf(v1), store.open(false))
+            val afterClean = store.save(Draft("经历", "清理残留后仍可正常追加")).last()
+            assertEquals("1111111111111111.1", afterClean.key)
+        }
+    }
+
     private fun uidGenerator(vararg fixed: String): () -> String {
         var index = 0
         var fallback = 0x1000

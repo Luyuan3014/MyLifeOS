@@ -13,6 +13,17 @@ pub layer FakeExportDialog: ExportDialog needs { std.sys.Env, std.sys.Fs } {
             .None => .None,
         }
     }
+
+    fn confirm_plaintext_risk(path: str) -> bool {
+        match std.sys.Env.var("MYLIFEOS_TEST_PLAIN_RISK_LOG") {
+            .Some(p) => { let _ = try std.sys.Fs.write(p, std.bytes.of_str(path)) },
+            .None => (),
+        }
+        match std.sys.Env.var("MYLIFEOS_TEST_EXPORT_PLAIN_OK") {
+            .Some(v) => v == "1",
+            .None => true,
+        }
+    }
 }
 
 priv fn write_exp_guide(app: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -37,7 +48,7 @@ priv fn snap_body(snap: Snapshot, key: str) -> str {
 }
 
 test "简历会话保存重开、预览与导出真实落盘及失败零损坏" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
         let tmp = std.r#test.TempDir.with_prefix("mylifeos-resume-session")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = tmp.join("软件")?
@@ -45,11 +56,12 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
         write_exp_guide(app)?
         let data = tmp.join("虚构档案")?
         std.sys.Fs.create_dir(data)?
+        seed_plaintext_dir(data, app)?
         let saveLog = tmp.join("save-log.txt")?
         let out = tmp.join("导出")?
         std.sys.Fs.create_dir(out)?
 
-        provide { std.sys.Env.Test, FakeDialog, FakeExportDialog } {
+        provide { std.sys.Env.Test, FakeDialog, FakeExportDialog, FakeVaultPrompt } {
             let session = Session.new(app.clone())
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
             std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
@@ -199,7 +211,7 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
 }
 
 test "两组采用改为一组试用：简历旧链接待复核、手工修订后导出与实际证据一致" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
         let tmp = std.r#test.TempDir.with_prefix("mylifeos-resume-evol")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = tmp.join("软件")?
@@ -207,10 +219,11 @@ test "两组采用改为一组试用：简历旧链接待复核、手工修订�
         write_exp_guide(app)?
         let data = tmp.join("档案")?
         std.sys.Fs.create_dir(data)?
+        seed_plaintext_dir(data, app)?
         let out = tmp.join("导出")?
         std.sys.Fs.create_dir(out)?
 
-        provide { std.sys.Env.Test, FakeDialog, FakeExportDialog } {
+        provide { std.sys.Env.Test, FakeDialog, FakeExportDialog, FakeVaultPrompt } {
             let session = Session.new(app.clone())
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
             std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")

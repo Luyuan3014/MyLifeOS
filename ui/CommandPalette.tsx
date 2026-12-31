@@ -2,14 +2,15 @@
    src/components/palette/CommandPalette.tsx and src/lib/palette/fuzzy.ts.
    No network/wiki lane, no external router, no stored frecency. */
 import {useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent} from "react"
-import {FolderOpen, FolderSearch, Moon, Plus, Search, SquarePen, type LucideIcon} from "lucide-react"
-import type {Snapshot, SnapshotRecord} from "./bridge"
+import {FolderInput, FolderOpen, FolderSearch, Moon, Plus, Search, ShieldCheck, SquarePen, type LucideIcon} from "lucide-react"
+import type {ArchiveEntryAction, Snapshot, SnapshotRecord} from "./bridge"
+import {ARCHIVE_ENTRY_ITEMS} from "./vaultEntries"
 import {applyChoice} from "./ThemePicker"
 import {SHELL_ITEMS, fuzzyScore, headingOf, recordMatchScore, statusOf} from "./shellNav"
 import {planKindLabel} from "./planFormat"
 import {isActionRecord} from "./todayModel"
 
-type ActionKind = "new" | "choose" | "theme"
+type ActionKind = "new" | "choose" | "theme" | "vault-create" | "vault-migrate"
 type Result = {
   id: string
   lane: "页面与操作" | "档案记录"
@@ -35,10 +36,15 @@ function toggleMode() {
 export function buildPaletteResults(query: string, book: Snapshot | null): Result[] {
   const q = query.trim()
   const out: Result[] = []
-  const actions: {action: ActionKind; label: string; description: string; icon: LucideIcon; keywords: string[]}[] = [
+  const actionMeta: Record<ArchiveEntryAction, {action: ActionKind; icon: LucideIcon}> = {
+    create: {action: "vault-create", icon: ShieldCheck},
+    open: {action: "choose", icon: FolderOpen},
+    migrate: {action: "vault-migrate", icon: FolderInput},
+  }
+  const actions: {action: ActionKind; label: string; description: string; icon: LucideIcon; keywords: readonly string[]}[] = [
     ...(book ? [{action: "new" as const, label: "新建记录", description: "写一条新经历、人物、判断或工作记录", icon: Plus, keywords: ["新建", "新记录", "写", "create", "new"]}] : []),
-    {action: "choose", label: book ? "切换档案目录" : "选择本地档案", description: book ? "更换当前打开的本地档案文件夹" : "打开已有档案，或在空文件夹中建立档案", icon: FolderOpen, keywords: ["选档", "切换档案", "打开档案", "文件夹", "open", "folder"]},
-    {action: "theme", label: "切换深色 / 浅色模式", description: "在当前主题的深浅版本之间切换", icon: Moon, keywords: ["主题", "深色", "浅色", "明暗", "mode", "theme"]},
+    ...ARCHIVE_ENTRY_ITEMS.map(e => ({action: actionMeta[e.action].action, label: e.label, description: e.description, icon: actionMeta[e.action].icon, keywords: e.keywords})),
+    {action: "theme" as const, label: "切换深色 / 浅色模式", description: "在当前主题的深浅版本之间切换", icon: Moon, keywords: ["主题", "深色", "浅色", "明暗", "mode", "theme"]},
   ]
 
   if (q) {
@@ -99,13 +105,13 @@ export function buildPaletteResults(query: string, book: Snapshot | null): Resul
   return out
 }
 
-export function CommandPalette({open, onClose, book, onTab, onSelect, onChoose, onNew}: {
+export function CommandPalette({open, onClose, book, onTab, onSelect, onArchiveAction, onNew}: {
   open: boolean
   onClose: () => void
   book: Snapshot | null
   onTab: (tab: string) => void
   onSelect: (key: string) => void
-  onChoose: () => void
+  onArchiveAction: (action: ArchiveEntryAction) => void
   onNew: (kind?: string) => void
 }) {
   const [query, setQuery] = useState("")
@@ -155,7 +161,9 @@ export function CommandPalette({open, onClose, book, onTab, onSelect, onChoose, 
     }
     else if (item.kind === "record" && item.record) onSelect(item.record.key)
     else if (item.action === "new") onNew("经历")
-    else if (item.action === "choose") onChoose()
+    else if (item.action === "choose") onArchiveAction("open")
+    else if (item.action === "vault-create") onArchiveAction("create")
+    else if (item.action === "vault-migrate") onArchiveAction("migrate")
     else if (item.action === "theme") toggleMode()
   }
 

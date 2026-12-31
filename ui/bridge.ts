@@ -86,6 +86,7 @@ export type Snapshot = {
   latest: string[]
   selected: string | null
   achievements?: AchievementView[]
+  encrypted?: boolean
 }
 
 export type ResumeDraftItemInput = {
@@ -176,7 +177,8 @@ export type AiChatParams = {baseUrl: string; model: string; prompt: string; conf
 export type AiChatOutcome = {ok: true; content: string} | {cancelled: true} | BridgeError
 export type AiChatHandlers = {onText?: (text: string) => void; onId?: (id: string) => void}
 export type AiCancelResult = true | BridgeError
-export type BridgeMethod = "choose" | "save" | "plan_save" | "refresh" | "resume_preview" | "export_resume" | "ai_config" | "ai_configure" | "ai_chat" | "ai_cancel"
+export type BridgeMethod = "choose" | "save" | "plan_save" | "refresh" | "resume_preview" | "export_resume" | "ai_config" | "ai_configure" | "ai_chat" | "ai_cancel" | "vault_create" | "vault_migrate"
+export type ArchiveEntryAction = "create" | "open" | "migrate"
 
 type Pending = {
   method: BridgeMethod
@@ -212,7 +214,12 @@ function isSnapshot(value: unknown): value is Snapshot {
   return typeof snapshot.folder === "string" && Array.isArray(snapshot.kinds) &&
     Array.isArray(snapshot.states) && Array.isArray(snapshot.records) &&
     Array.isArray(snapshot.latest) && (snapshot.selected === null || typeof snapshot.selected === "string") &&
-    (snapshot.achievements === undefined || Array.isArray(snapshot.achievements))
+    (snapshot.achievements === undefined || Array.isArray(snapshot.achievements)) &&
+    (snapshot.encrypted === undefined || typeof snapshot.encrypted === "boolean")
+}
+
+function isArchiveSwitchMethod(method: BridgeMethod): boolean {
+  return method === "choose" || method === "vault_create" || method === "vault_migrate"
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -277,7 +284,7 @@ function cleanup(reason: string) {
   for (const [id, entry] of pending) {
     clearTimeout(entry.timer)
     pending.delete(id)
-    if (entry.method === "choose") chooseUncertain = true
+    if (isArchiveSwitchMethod(entry.method)) chooseUncertain = true
     entry.reject(new Error(reason))
   }
 }
@@ -317,7 +324,7 @@ if (host?.addEventListener) {
       else resolve({error: "未能确认停止请求。"})
       return
     }
-    if (entry.method === "choose") {
+    if (isArchiveSwitchMethod(entry.method)) {
       const resolve = entry.resolve as (value: ChooseResult) => void
       if (response.ok === true) {
         if (response.data === null) {
@@ -446,7 +453,7 @@ function request<T>(method: BridgeMethod, params: unknown, timeoutMs: number): P
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => {
       pending.delete(id)
-      if (method === "choose") {
+      if (isArchiveSwitchMethod(method)) {
         chooseUncertain = true
         timedOutChoose.add(id)
       }
@@ -454,7 +461,9 @@ function request<T>(method: BridgeMethod, params: unknown, timeoutMs: number): P
         ? "导出请求超时，请检查目标位置是否已生成文件；草稿未受影响。"
         : method === "plan_save"
           ? "规划保存请求超时，部分条目可能已写入；请保留草稿并用原批次重试核对。"
-          : "请求超时。"))
+          : (method === "vault_create" || method === "vault_migrate")
+            ? "请求超时。加密档案操作结果可能不确定，请勿重复提交；请通过「打开已有档案」重新同步。"
+            : "请求超时。"))
     }, timeoutMs)
     pending.set(id, {method, resolve: (v: unknown) => resolve(v as T), reject, timer})
     try {
@@ -462,7 +471,7 @@ function request<T>(method: BridgeMethod, params: unknown, timeoutMs: number): P
     } catch (error) {
       clearTimeout(timer)
       pending.delete(id)
-      if (method === "choose") chooseUncertain = true
+      if (isArchiveSwitchMethod(method)) chooseUncertain = true
       reject(error instanceof Error ? error : new Error("无法发送请求。"))
     }
   })
@@ -471,6 +480,8 @@ function request<T>(method: BridgeMethod, params: unknown, timeoutMs: number): P
 export const bridge = {
   available,
   choose: (): Promise<ChooseResult> => request<ChooseResult>("choose", {}, 300000),
+  createVault: (): Promise<ChooseResult> => request<ChooseResult>("vault_create", {}, 300000),
+  migrateVault: (): Promise<ChooseResult> => request<ChooseResult>("vault_migrate", {}, 300000),
   save: (values: SaveValues, previous: string | null): Promise<SaveResult> => {
     if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
     return request<SaveResult>("save", {values, previous}, 30000)
@@ -540,4 +551,10 @@ export const bridge = {
     return request<AiCancelResult>("ai_cancel", {requestId}, 15000)
       .catch(error => ({error: error instanceof Error && error.message ? error.message : "停止请求发送失败。"}))
   },
+}
+
+export function runArchiveEntry(action: ArchiveEntryAction): Promise<ChooseResult> {
+  if (action === "create") return bridge.createVault()
+  if (action === "migrate") return bridge.migrateVault()
+  return bridge.choose()
 }

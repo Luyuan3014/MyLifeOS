@@ -17,11 +17,17 @@ internal data class ArchiveDocument(
     val isDirectory: Boolean,
     val size: Long?,
     val flags: Int,
+    val isLink: Boolean = false,
 )
 
 internal interface ArchiveDirectory {
     fun verifyRoot(): ArchiveDocument
     fun listChildren(): List<ArchiveDocument>
+    fun listChildren(parent: ArchiveDocument): List<ArchiveDocument> {
+        if (parent.id == verifyRoot().id) return listChildren()
+        throw IllegalStateException("当前存储目录不支持读取子文件夹。")
+    }
+    fun isolationKey(): String = verifyRoot().id
     fun createDocument(name: String, mimeType: String): ArchiveDocument?
     fun readDocument(document: ArchiveDocument, maxBytes: Int): ByteArray
     fun writeDocument(document: ArchiveDocument, bytes: ByteArray)
@@ -92,15 +98,32 @@ internal class ArchiveSafDirectory(
     }
 
     override fun listChildren(): List<ArchiveDocument> {
+        return listChildrenOf(treeDocumentId, childPrefixOf(treeDocumentId))
+    }
+
+    override fun listChildren(parent: ArchiveDocument): List<ArchiveDocument> {
+        if (!parent.isDirectory || parent.isLink) {
+            throw IllegalArgumentException("只能读取非链接文件夹的子项。")
+        }
+        val prefix = childPrefixOf(parent.id)
+        if (!parent.id.startsWith(childPrefixOf(treeDocumentId)) && parent.id != treeDocumentId) {
+            throw IllegalStateException("子文件夹不属于当前档案根目录。")
+        }
+        return listChildrenOf(parent.id, prefix)
+    }
+
+    override fun isolationKey(): String = treeDocumentId
+
+    private fun listChildrenOf(parentId: String, expectedPrefix: String): List<ArchiveDocument> {
         verifyPersistedPermission()
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocumentId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
         val cursor = try {
             resolver.query(childrenUri, projection, null, null, null)
         } catch (error: Exception) {
             throw IllegalStateException("读取档案目录失败。", error)
         } ?: throw IllegalStateException("读取档案目录失败：存储提供方未返回目录列表。")
         return try {
-            cursor.use { readChildren(it) }
+            cursor.use { readChildren(it, expectedPrefix) }
         } catch (error: IllegalStateException) {
             throw error
         } catch (error: Exception) {
@@ -156,7 +179,7 @@ internal class ArchiveSafDirectory(
 
     override fun writeDocument(document: ArchiveDocument, bytes: ByteArray) {
         verifyPersistedPermission()
-        if (bytes.size.toLong() > ArchiveCodec.MAX_FILE_BYTES) {
+        if (bytes.size.toLong() > VaultCrypto.MAX_ENVELOPE_BYTES) {
             throw IllegalArgumentException("档案文件过大，无法保存。")
         }
         val output = try {
@@ -272,13 +295,19 @@ internal class ArchiveSafDirectory(
         }
     }
 
-    private fun readChildren(cursor: Cursor): List<ArchiveDocument> {
+    private fun readChildren(cursor: Cursor, expectedPrefix: String): List<ArchiveDocument> {
         val out = ArrayList<ArchiveDocument>()
         while (cursor.moveToNext()) {
-            out.add(readDocumentRow(cursor, "读取档案目录失败"))
+            val doc = readDocumentRow(cursor, "读取档案目录失败")
+            out.add(
+                if (!doc.id.startsWith(expectedPrefix)) doc.copy(isLink = true) else doc,
+            )
         }
         return out
     }
+
+    private fun childPrefixOf(parentId: String): String =
+        if (parentId.endsWith(':') || parentId.endsWith('/')) parentId else "$parentId/"
 
     private fun readDocumentRow(cursor: Cursor, context: String): ArchiveDocument {
         val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
@@ -303,6 +332,7 @@ internal class ArchiveSafDirectory(
             isDirectory = mimeType == DocumentsContract.Document.MIME_TYPE_DIR,
             size = size,
             flags = flags,
+            isLink = flags and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT != 0,
         )
     }
 

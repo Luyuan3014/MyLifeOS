@@ -108,7 +108,7 @@ priv fn ok_plan_batch(r: Result<PlanSaveOutcome, str>) -> PlanSaveOutcome {
 }
 
 test "规划批量保存取消/无效零写、部分失败与重试不重复、精确版本与重开追溯（真实写盘）" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
         let tmp = std.r#test.TempDir.with_prefix("mylifeos-plan-session")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = tmp.join("软件")?
@@ -116,9 +116,10 @@ test "规划批量保存取消/无效零写、部分失败与重试不重复、�
         write_plan_session_guide(app)?
         let data = tmp.join("规划档案")?
         std.sys.Fs.create_dir(data)?
+        seed_plaintext_dir(data, app)?
 
         let session = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog } {
+        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
             std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
             let chosen = chosen_snapshot(Session.choose(mut session))
@@ -223,7 +224,7 @@ test "规划批量保存取消/无效零写、部分失败与重试不重复、�
         }
 
         let freshSession = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog } {
+        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
             let chosen = chosen_snapshot(Session.choose(mut freshSession))
             assert chosen.records.len() == 6u64
@@ -267,7 +268,7 @@ priv fn plan_snap_has_latest(snap: Snapshot, key: str) -> bool {
 }
 
 test "规划批量保存真实发布中途 I/O 失败：已写项保留、未写与依赖项明确失败、重试不重复" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
         let tmp = std.r#test.TempDir.with_prefix("mylifeos-plan-io-fail")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = tmp.join("软件")?
@@ -275,8 +276,9 @@ test "规划批量保存真实发布中途 I/O 失败：已写项保留、未写
         write_plan_session_guide(app)?
         let data = tmp.join("档案")?
         std.sys.Fs.create_dir(data)?
+        seed_plaintext_dir(data, app)?
         let session = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog } {
+        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
             std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
             let _ = Session.choose(mut session)
@@ -316,7 +318,7 @@ test "规划批量保存真实发布中途 I/O 失败：已写项保留、未写
         }
 
         let reopened = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog } {
+        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
             let snap = chosen_snapshot(Session.choose(mut reopened))
             assert snap.latest.len() == 4u64 && snap.records.len() == 4u64
@@ -325,7 +327,7 @@ test "规划批量保存真实发布中途 I/O 失败：已写项保留、未写
 }
 
 test "规划批量幂等复用严格比较 links 顺序：行动参考顺序变化不得误判为相同（真实写盘）" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
         let tmp = std.r#test.TempDir.with_prefix("mylifeos-plan-order")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = tmp.join("软件")?
@@ -333,8 +335,9 @@ test "规划批量幂等复用严格比较 links 顺序：行动参考顺序变�
         write_plan_session_guide(app)?
         let data = tmp.join("档案")?
         std.sys.Fs.create_dir(data)?
+        seed_plaintext_dir(data, app)?
         let session = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog } {
+        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
             std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
             let _ = Session.choose(mut session)
