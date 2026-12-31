@@ -1821,8 +1821,8 @@ static INT_PTR CALLBACK password_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
                 err = L"密码 UTF-8 长度超过 1024 字节上限。";
             } else if (r1 == 0 || n1 == 0u) {
                 err = L"请输入密码（不能留空）。";
-            } else if (memchr(p1, 0, n1) != NULL || (n1 >= 3u && (uint8_t)p1[0] == 0xEFu && (uint8_t)p1[1] == 0xBBu && (uint8_t)p1[2] == 0xBFu)) {
-                err = L"密码不能包含 NUL 字符或以 UTF-8 BOM 开头。";
+            } else if (memchr(p1, 0, n1) != NULL) {
+                err = L"密码不能包含 NUL 字符。";
             } else if (utf8_codepoints_local((const uint8_t *)p1, n1) < 12u) {
                 wchar_t buf[128];
                 _snwprintf(buf, 128u, L"密码至少需要 12 个 Unicode 字符（当前 %llu 个，首尾空格计入长度）。", (unsigned long long)utf8_codepoints_local((const uint8_t *)p1, n1));
