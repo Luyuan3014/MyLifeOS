@@ -173,6 +173,26 @@ pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLife
 - 规则内容：`pull_request`（必须经 PR 合入，`required_approving_review_count: 0` 避免单人作者无法自审批卡死，不强制 code owner / last push approval）+ `required_status_checks`（`context: ci-windows-required`、`integration_id: 15368` 即 GitHub Actions、`strict_required_status_checks_policy: true` 要求分支与 main 同步）+ `bypass_actors: []`（含管理员在内都必须走 PR 且该 check 通过）。
 - 若仓库已有经典保护或其他规则集要求 `required_approving_review_count > 0`，叠加后单人作者仍会被旧规则拦住；脚本预览会明确输出 WARNING 提示，由协调者决定是否手工调整旧规则，脚本绝不代改。同样建议在 GitHub `Settings → Tags` 或规则集中限制 `v*` 标签仅允许管理员/发布者创建，与发布工作流配合。
 
+### Android 原生客户端（开发预览）
+
+`android/` 是独立的 Kotlin + Android SDK Views 原生客户端（无 WebView、无第三方运行时依赖；包名 `com.mylifeos.app`，`minSdk 28`，`compileSdk`/`targetSdk 36`）。当前提供中文启动选档、档案主页、搜索与七类分类、详情、历史版本、复核与精确关联追溯、七类记录新建与修订、判断状态与有序精确关联选择、今日行动入口，并直接接通规划（`showPlans`）、求职与简历（`showCareer`）、AI 今日行动（`showAi`）三个页面。
+
+**构建**　需要 JDK 21 与 Android SDK（SDK 路径通过 `ANDROID_HOME` 或未入库的 `android/local.properties` 指定；构建产物、`.gradle/`、`local.properties` 与签名密钥已被 `android/.gitignore` 忽略）。Gradle Wrapper 固定为 `9.5.0`，AGP `9.1.1`，单元测试使用 JUnit4。在 PowerShell 中执行：
+
+```powershell
+cd android
+.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:testDebugUnitTest
+```
+
+调试包输出到 `android/app/build/outputs/apk/debug/app-debug.apk`。构建时任务会把仓库根目录的[档案格式说明](档案格式.md)原样复制进 APK 的 `assets/档案格式.md`，供应用内「格式说明」页离线阅读。版本号 `versionName` 目前手工设为 `0.3.0`，不在桌面版 `scripts/sync-version.ps1` 同步范围内。
+
+**安卓存储**　通过系统文件夹选择器（SAF）选择一个独立目录作为档案，申请并验证可持久化的读写（READ 与 WRITE）URI 授权都已生效后记住目录位置：下次启动同样核对持久读写标志后才自动恢复；应用只读写所选目录，不申请存储权限。目录为空且缺少档案说明时先弹窗确认，只有点「新建档案」才写入档案格式说明；非空但缺少档案说明的目录拒绝打开且不改动文件。取消或失败保留当前档案会话；「只读刷新」重新读取磁盘快照而不写文件。修订只追加 `编号.版本.md` 新版本，不覆盖或删除旧版本。档案读写与写入侧结构化校验由安卓端 Kotlin 独立实现（`ArchiveCodec`、`ArchiveStore` 等），不调用桌面 Blood 程序或原生库；文件仍遵循第 1 版[档案格式说明](档案格式.md)，为可用普通文本编辑器阅读的 UTF-8 Markdown。应用只声明 `INTERNET` 权限（供 AI 功能访问配置的接口），通过 `usesCleartextTraffic=false` 与网络安全配置禁用明文流量，通过 `allowBackup=false` 与数据提取规则禁用云备份和设备迁移。档案不加密，请自行保护存储位置。
+
+**导出与限制**　简历经本人核对确认后调系统另存对话框写出 UTF-8 无 BOM 文本。为防止覆盖，先按名称与查询大小做预检：文件名非空且不属于档案保留名（`档案格式.md` 或 `<编号>.<版本>.md` 形式），大小非空且为 0；预检通过后使用非截断 `rw` 文件描述符打开，并在同一描述符上用 `statSize` 再次核对大小确实为 0 才写入。大小或文件名未知、非空或占用档案保留名的目标一律拒绝写入并中文提示。导出仅面向本机存储提供方 `com.android.externalstorage.documents` 的目标；云端或其他第三方 provider 返回的远端/非本地句柄（如 `statSize` 为 -1 或不可用的描述符）同样被拒写，不保证兼容。写入失败不删除目标文件，只提示本人前往所选位置手工检查。导出文本不进入档案记录。应用只展示正文，不主动打开 `附件/` 链接。存档与编辑器草稿支持旋转、后台保留及进程被杀后恢复（自身编辑器草稿随状态保存恢复）；功能页（规划/求职/AI）的未保存输入在系统字体缩放或进程被杀导致的页面重建后不保证恢复。本客户端尚未在 Windows 本机做桌面版那样的完整 CI 门禁，也不属于现有 `scripts/build.ps1` 与 GitHub Actions 发布包。
+
+**本机存储范围与暂未提供的功能**　选档、档案读写和导出仅按本机存储提供方 `com.android.externalstorage.documents`（设备本地文件目录）设计与验证，其他云盘或第三方文档提供方目录未做兼容保证。暂未做多端同步：手机与桌面或其他手机之间不会自动同步，换设备需整份复制目录后重新选择副本打开。暂未做 AI 批量规划：AI 页只提供一条今日行动的建议、编辑与本人确认后写回，不包含桌面版的规划目标/项目/里程碑/行动 AI 批量建议审阅与整批入档。返回操作在 API 33 及以上使用平台 `OnBackInvokedDispatcher` 回调，在 API 28–32 通过兼容按键路径处理。
+
 ## 开始使用
 
 1. 启动 `dist\MyLifeOS.exe`。
@@ -273,6 +293,7 @@ pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLife
 - 简历导出只在本地写单个 UTF-8 无 BOM 文本文件：不覆盖已有同名文件，拒绝写入软件目录及其子目录（含解析后重叠路径）、禁止占用档案编号文件名或 `档案格式.md`。导出文件不入档案记录序列，用户需自行备份或移动到所需位置。
 - 档案目录不能与软件目录相同或互相包含，也不能位于 Git 仓库内；指向软件目录的 junction/符号链接同样被拒绝。
 - 应用只展示附件引用，不主动打开附件；不加密、不自动备份。
+- Android 原生客户端目前为开发预览：仅面向本机存储提供方 `com.android.externalstorage.documents` 并需持久读写授权；导出采用严格防覆盖策略（大小或文件名未知、非零或档案保留名目标拒写，不依赖“刚新建”时间推断），仅在已确认为空的目标上写入。暂未做多端同步和 AI 批量规划。运行时交互需在目标 Android 设备上按上文「Android 原生客户端（开发预览）」验收。
 
 ## 使用场景与设计来源
 
