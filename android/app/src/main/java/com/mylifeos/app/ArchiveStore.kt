@@ -71,7 +71,7 @@ class ArchiveStore internal constructor(
     }
 
     private fun initializeArchive(root: ArchiveDocument) {
-        val guideBytes = loadGuideBytes()
+        val guideBytes = readGuideTemplateBytes(directory)
         verifyRootId(root.id)
         val freshDocs = directory.listChildren()
         if (freshDocs.isNotEmpty()) {
@@ -88,23 +88,6 @@ class ArchiveStore internal constructor(
             root.id,
             ::verifyRootId,
         )
-    }
-
-    internal fun loadGuideBytes(): ByteArray {
-        val templateBytes = directory.readGuideAsset(ArchiveCodec.MAX_FILE_BYTES)
-        if (templateBytes.size > ArchiveCodec.MAX_FILE_BYTES) {
-            throw IllegalArgumentException("档案格式说明过大，无法读取。")
-        }
-        val templateText = ArchiveCodec.decodeUtf8(templateBytes, "档案格式说明不是有效 UTF-8。")
-        val normalized = ArchiveCodec.normalizeNewlines(templateText)
-        if (!normalized.startsWith(ArchiveCodec.GUIDE_PREFIX)) {
-            throw IllegalArgumentException("档案格式说明无效，请核对软件目录中的档案格式.md。")
-        }
-        val guideBytes = ArchiveCodec.encodeUtf8(normalized, "档案格式说明不是有效 UTF-8。")
-        if (guideBytes.size > ArchiveCodec.MAX_FILE_BYTES) {
-            throw IllegalArgumentException("档案格式说明过大，无法保存。")
-        }
-        return guideBytes
     }
 
     private fun loadSnapshot(root: ArchiveDocument, docs: List<ArchiveDocument>): Snapshot {
@@ -247,6 +230,23 @@ class ArchiveStore internal constructor(
         val guideDoc: ArchiveDocument,
         val recordDocIds: Map<String, String>,
     )
+}
+
+internal fun readGuideTemplateBytes(directory: ArchiveDirectory): ByteArray {
+    val templateBytes = directory.readGuideAsset(ArchiveCodec.MAX_FILE_BYTES)
+    if (templateBytes.size > ArchiveCodec.MAX_FILE_BYTES) {
+        throw IllegalArgumentException("档案格式说明过大，无法读取。")
+    }
+    val templateText = ArchiveCodec.decodeUtf8(templateBytes, "档案格式说明不是有效 UTF-8。")
+    val normalized = ArchiveCodec.normalizeNewlines(templateText)
+    if (!normalized.startsWith(ArchiveCodec.GUIDE_PREFIX)) {
+        throw IllegalArgumentException("档案格式说明无效，请核对软件目录中的档案格式.md。")
+    }
+    val guideBytes = ArchiveCodec.encodeUtf8(normalized, "档案格式说明不是有效 UTF-8。")
+    if (guideBytes.size > ArchiveCodec.MAX_FILE_BYTES) {
+        throw IllegalArgumentException("档案格式说明过大，无法保存。")
+    }
+    return guideBytes
 }
 
 internal fun prepareArchiveSave(

@@ -179,7 +179,7 @@ internal class ArchiveSafDirectory(
 
     override fun writeDocument(document: ArchiveDocument, bytes: ByteArray) {
         verifyPersistedPermission()
-        if (bytes.size.toLong() > ArchiveCodec.MAX_FILE_BYTES) {
+        if (bytes.size.toLong() > VaultCrypto.MAX_ENVELOPE_BYTES) {
             throw IllegalArgumentException("档案文件过大，无法保存。")
         }
         val output = try {
