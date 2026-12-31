@@ -136,10 +136,16 @@ function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$Bun
         $zipPath = Join-Path $bundleFull $zipName
         $sumsPath = Join-Path $bundleFull 'SHA256SUMS.txt'
         $bundleVerify = Assert-PortableBundle -ZipPath $zipPath -Sha256SumsPath $sumsPath -ExpectedVersion $version
+        $apkName = "MyLifeOS-v$version-android.apk"
+        if ($guard.apk) {
+            $sums = "$($bundleVerify.sha256)  $zipName`n$($guard.apk.sha256)  $apkName`n"
+            [IO.File]::WriteAllText($sumsPath, $sums, [Text.UTF8Encoding]::new($false))
+        }
         $expectedAssets = @{
             $zipName = @{ size = [int64](Get-Item -LiteralPath $zipPath).Length; sha256 = $bundleVerify.sha256 }
             'SHA256SUMS.txt' = @{ size = [int64](Get-Item -LiteralPath $sumsPath).Length; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $sumsPath).Hash.ToLowerInvariant() }
         }
+        if ($guard.apk) { $expectedAssets[$apkName] = $guard.apk }
 
         # 禁止覆盖任何已存在的 Release（含按 tag 接口不可见的遗留草稿）；任何非 404 错误直接失败关闭。
         Assert-NoExistingReleaseForTag -Repo $Repo -Tag $Tag
@@ -147,7 +153,12 @@ function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$Bun
         # generate-notes 为纯计算接口，不保存或创建任何 Release。
         $notes = Invoke-GhApiJsonBody -Method POST -Path "repos/$Repo/releases/generate-notes" -Payload ([ordered]@{ tag_name = $Tag; target_commitish = $guard.commit })
         if (-not $notes -or -not $notes.body -or -not $notes.body.Trim()) { throw '自动说明生成结果为空，拒绝创建 Release。' }
-        $bodyText = "MyLifeOS Windows x64 便携包：解压 ``MyLifeOS-v$version-windows-x64.zip`` 后直接运行 ``MyLifeOS.exe``。下载后可用 ``SHA256SUMS.txt`` 核对 ZIP 的 SHA-256；第三方许可见包内 ``THIRD_PARTY_NOTICES.md`` 与 ``licenses/``。`n`n---`n`n" + $notes.body.Trim()
+        $bodyText = "**Windows 10/11 x64**　完整解压 ``$zipName`` 后运行 ``MyLifeOS.exe``。需 WebView2 Runtime。第三方许可见包内 ``THIRD_PARTY_NOTICES.md`` 与 ``licenses/``。`n`n"
+        if ($guard.apk) {
+            $bodyText += "**Android 9 及以上**　安装正式签名的 ``$apkName``，通过系统选择器打开本机档案目录。若已安装调试版，请先备份档案并卸载调试版，卸载会清除应用设置。`n`n"
+            $bodyText += "两端共用第一版 Markdown 档案格式，支持手动复制整个档案目录。请先备份，避免两端同时修改同一份档案。当前没有自动同步。`n`n"
+        }
+        $bodyText += "下载后请用 ``SHA256SUMS.txt`` 核对安装包的 SHA-256。`n`n---`n`n" + $notes.body.Trim()
 
         $draftPayload = [ordered]@{
             tag_name = $Tag
@@ -170,13 +181,21 @@ function Invoke-MylifeosReleasePublish([string]$Tag, [string]$Repo, [string]$Bun
 
         Invoke-ReleaseAssetUpload -UploadUrl ([string]$draft.upload_url) -ReleaseId ([string]$draftId) -Repo $Repo -Files @($zipPath, $sumsPath)
 
-        $cur = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/$draftId"
+        # 签名私钥留在发布者本机，等待同一草稿收到标签绑定的 APK。
+        $deadline = [DateTime]::UtcNow.AddMinutes(10)
+        do {
+            $cur = Invoke-GhApiJson -Method GET -Path "repos/$Repo/releases/$draftId"
+            if (-not $guard.apk -or $cur.draft -ne $true -or $cur.tag_name -cne $Tag) { break }
+            if (@($cur.assets | Where-Object { $_.name -ceq $apkName -and $_.state -eq 'uploaded' }).Count) { break }
+            if ([DateTime]::UtcNow -ge $deadline) { throw "等待本地签名的 $apkName 上传超时。" }
+            Start-Sleep -Seconds 10
+        } while ($true)
         $visibilityState = if ($cur -and $cur.draft -eq $true) { 'draft' } else { 'unknown' }
         if (-not $cur -or $cur.draft -ne $true -or $cur.tag_name -cne $Tag -or -not $cur.body -or -not $cur.body.Trim()) {
             throw '发布前回读草稿状态、标签或说明校验失败。'
         }
         $assets = @($cur.assets)
-        Assert-ExactStringSet @($assets | ForEach-Object { [string]$_.name }) @($zipName, 'SHA256SUMS.txt') '草稿资产清单'
+        Assert-ExactStringSet @($assets | ForEach-Object { [string]$_.name }) @($expectedAssets.Keys) '草稿资产清单'
         foreach ($a in $assets) {
             $exp = $expectedAssets[[string]$a.name]
             if ($a.state -cne 'uploaded' -or [int64]$a.size -ne $exp.size -or -not $a.digest -or ([string]$a.digest).ToLowerInvariant() -ne ('sha256:' + $exp.sha256)) {

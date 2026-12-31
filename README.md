@@ -1,10 +1,12 @@
 # MyLifeOS
 
-**本地个人档案 · Pulse 界面**　｜　Windows · Blood 0.0.28 · WebView2
+**本地个人档案 · Pulse 界面**　｜　Windows · Blood 0.0.28 · WebView2 ｜ Android · Kotlin
 
 从 [GitHub Releases](https://github.com/Luyuan3014/MyLifeOS/releases/latest) 下载 Windows x64 便携 ZIP，完整解压到独立的程序目录，运行 `MyLifeOS.exe`。需要 Windows 10/11 和 WebView2 Runtime。升级前关闭旧程序，保留原档案目录，解压新版本后重新选档。
 
 MyLifeOS 是面向个人的长期私人档案与决策助手。让今天记下的一段经历，多年后仍能为一次选择提供依据。
+
+在同一发布页下载 Android 9 及以上版本的正式签名 APK。安装后用系统文件夹选择器打开本机档案。若已安装调试版，请先备份档案再卸载调试版，卸载会清除应用设置。
 
 ## 开发方向
 
@@ -83,7 +85,7 @@ dist/
 
 ```powershell
 # 同步根 package.blood、native、dll、ui/package.json 与 ui/package-lock.json（不创建 git 提交或标签）：
-pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.3.0
+pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.4.0
 # 只读校验 5 处版本全部一致（发布守卫与 CI 自检使用）：
 pwsh -NoProfile -File scripts/sync-version.ps1 -Check
 ```
@@ -97,16 +99,28 @@ pwsh -NoProfile -File scripts/sync-version.ps1 -Check
 - 标签提交是 `origin/main`（或 `-MainRef` 指定引用）的祖先（`git merge-base --is-ancestor`，涵盖 `main` 已合并提交与当前 `main` 顶点），且 `-ExpectedCommit`（CI 中为 `GITHUB_SHA`）、`-CheckHead` 检出提交与标签 peel 提交一致。
 - 根、`native`、`dll`、`ui` 及前端锁文件全部版本等于标签版本；云端执行时 `GITHUB_REF` 必须是以 `refs/tags/` 开头的标签引用。任一条件不满足即非零退出，守卫本身绝不写远端或创建标签。
 
-发布操作步骤（以下标签创建与推送由维护者/协调者执行，本次开发不会执行）：
+维护者按以下顺序发布两个平台的安装包。
 
-1. 在 `main` 工作树干净的分支上运行 `pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.3.0`，再运行完整 `pwsh -NoProfile -File scripts/ci.ps1` 验收通过后单独提交，并按 PR 保护规则合入 `main`。
-2. 在该**已合入 `main` 的提交**上创建带说明的 annotated tag，例如 `git tag -a v0.3.0 -m "MyLifeOS v0.3.0"`，确认 `pwsh -File scripts/release-guard.ps1 -Tag v0.3.0 -MainRef origin/main` 通过后推送该标签 `git push origin v0.3.0`。建议在仓库规则集中对 `refs/tags/v*` 限制标签的创建/更新/删除权限（如仅允许管理员/发布者），防止误推轻量或错版本标签（即使误推，`verify` 也会在只读权限下失败）。
+1. 从最新 `origin/main` 建工作分支，递增安卓 `versionCode` 并运行 `pwsh -NoProfile -File scripts/sync-version.ps1 -Version 0.4.0`，再运行完整 `pwsh -NoProfile -File scripts/ci.ps1` 验收通过后单独提交，并按 PR 保护规则合入 `main`。
+2. 在已合入 `main` 的提交上运行 `.\android\gradlew.bat -p android :app:test :app:lintRelease :app:assembleRelease`。用本机正式密钥和 Android SDK 的 `apksigner sign` 签署 `android/app/build/outputs/apk/release/app-release-unsigned.apk`，输出到 `artifacts/MyLifeOS-v0.4.0-android.apk`。用 `apksigner verify --verbose --print-certs` 和 `aapt dump badging` 核对签名、包名、版本和递增的版本码。妥善保管同一密钥，禁止将密钥或口令上传至仓库。
+
+   ```powershell
+   $apk = Get-Item -LiteralPath 'artifacts/MyLifeOS-v0.4.0-android.apk'
+   $sha = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+   git tag -a v0.4.0 -m 'MyLifeOS v0.4.0' -m "Android-APK: $sha $($apk.Length)"
+   if ($LASTEXITCODE -ne 0) { throw '创建标签失败' }
+   pwsh -NoProfile -File scripts/release-guard.ps1 -Tag v0.4.0 -MainRef origin/main -CheckHead
+   if ($LASTEXITCODE -ne 0) { throw '发布守卫未通过' }
+   git push origin refs/tags/v0.4.0
+   ```
+
+   含安卓工程的提交必须在注释标签中绑定 APK 的 SHA-256 和字节数。建议在仓库规则集中对 `refs/tags/v*` 限制标签的创建/更新/删除权限（如仅允许管理员/发布者），防止误推轻量或错版本标签（即使误推，`verify` 也会在只读权限下失败）。
 3. `release.yml` 的 `verify` job（`permissions: contents: read`）重新获取最新 `main` 引用、运行 `release-guard.ps1`，随后完整运行与 `ci.yml` 完全相同的 `scripts/ci.ps1`（同一验证与打包逻辑）并再执行一次 `package-release.ps1 -VerifyOnly` 独立复核。全部通过才以内部 artifact（保留 1 天）把同一个 ZIP 与 `SHA256SUMS.txt` 交给发布 job；`verify` 失败时 `publish` 绝不运行，且 `verify` 只有只读令牌。
 4. `publish` job（唯一声明 `permissions: contents: write` 的 job，job `name` 为 `release-publish`，与 required check `ci-windows-required` 不冲突）不重新构建，只下载 `verify` 产出的同一产物并运行 `scripts/publish-release.ps1`（此步骤通过 `GH_TOKEN` 环境变量向 `gh` 提供写令牌，git 凭据持久化已关闭）：
    - 复核本地守卫、远端注释标签对象与 peel 提交一致、下载 ZIP 的外层 SHA-256、内层 `manifest.json` 与许可清单（`Assert-PortableBundle`）。
    - 防覆盖预检：官方 REST `GET releases/tags/{tag}` 只返回已发布版本，查不到草稿；因此先查 tag 接口，再用分页 `GET releases?per_page=100&page=N` 列表兜底查找同名草稿（发布 job 的 `contents: write` 令牌具备读取草稿列表权限）。只要列表或 tag 接口发现同名 Release（含任何一页的草稿）或遇到非 404 错误（如 403/500）立即抛错拒绝，绝不覆盖。
    - 调用纯计算的 `POST /releases/generate-notes` 生成自动说明（该接口本身不创建或保存 Release），附上便携包校验提示后创建**私有草稿**（`draft: true`），随后使用草稿响应返回的 `upload_url`（上传主机为 `uploads.github.com`，不能改用返回 `api.github.com` 的 `assets_url` 或相对路径）逐个上传 `MyLifeOS-vX.Y.Z-windows-x64.zip` 与 `SHA256SUMS.txt`：在携带任何凭据调用 `gh` 前先严格校验该 URL 为 HTTPS、主机精确等于 `uploads.github.com`（默认 443、无 userinfo）、路径精确等于当前仓库加草稿数字 ID 的 `/assets` 路径（模板只允许 `{?name,label}`、无额外 query/fragment），移除模板后按 `EscapeDataString` 转义 `name` 参数并以 `--input` 二进制流 POST 上传（同名由服务端 422 拒绝，不用 `--clobber`）。鉴权通过 `GH_TOKEN` 环境变量交给 `gh` HTTP transport（按 `gh` 源码把 `uploads.github.com` 归一化为 `github.com` 读取 `GH_TOKEN`，跨主机重定向不附加令牌），令牌不出现在命令行参数中；URL 不合规在调用 `gh` 之前直接抛错，绝不向任意 URL 发送令牌。
-   - 回读草稿确认仍为 `draft`、说明非空、恰好 2 个资产、状态均为 `uploaded`、字节数与本地一致且 GitHub 返回的资产 `digest` 等于本地 SHA-256。全部核对后才发出最后一次 `PATCH` 将 `draft` 改为 `false` 并再次回读确认已公开。
+   - 发布任务将 APK 摘要加入校验清单。确认本次 Actions 已创建对应标签的私有草稿后，维护者在 10 分钟内执行 `gh release upload v0.4.0 $apk.FullName`，不用 `--clobber`。任务回读草稿，要求说明非空，恰好包含 ZIP、APK 和校验清单，状态均为 `uploaded`，字节数与 SHA-256 均符合预期。超时或校验失败时保留草稿。全部核对后才发出最后一次 `PATCH` 将 `draft` 改为 `false` 并再次回读确认已公开。
    - 失败以非零退出并按真实已知状态如实报告：① 创建草稿前失败：未创建新 Release；② 已确认 `draft=true` 的草稿在 PATCH 前失败：报告草稿保持未公开；③ 一旦发出 `PATCH draft=false` 后请求报错或最终回读失败：如实报告**公开状态未知**（可能已公开也可能仍为草稿），提示立即 `gh release view` 核实，绝不误报“仍未公开”。脚本从不调用 `DELETE`，也不自动删除草稿或标签。维护者排查原因后如需重发同一标签，需先人工确认状态并清理私有草稿；已发布版本永远不改，只发新版本。
 
 ### 启动与离线运行
@@ -173,7 +187,7 @@ pwsh -NoProfile -File scripts/enable-main-protection.ps1 -Repo Luyuan3014/MyLife
 - 规则内容：`pull_request`（必须经 PR 合入，`required_approving_review_count: 0` 避免单人作者无法自审批卡死，不强制 code owner / last push approval）+ `required_status_checks`（`context: ci-windows-required`、`integration_id: 15368` 即 GitHub Actions、`strict_required_status_checks_policy: true` 要求分支与 main 同步）+ `bypass_actors: []`（含管理员在内都必须走 PR 且该 check 通过）。
 - 若仓库已有经典保护或其他规则集要求 `required_approving_review_count > 0`，叠加后单人作者仍会被旧规则拦住；脚本预览会明确输出 WARNING 提示，由协调者决定是否手工调整旧规则，脚本绝不代改。同样建议在 GitHub `Settings → Tags` 或规则集中限制 `v*` 标签仅允许管理员/发布者创建，与发布工作流配合。
 
-### Android 原生客户端（开发预览）
+### Android 原生客户端
 
 `android/` 是独立的 Kotlin + Android SDK Views 原生客户端（无 WebView、无第三方运行时依赖；包名 `com.mylifeos.app`，`minSdk 28`，`compileSdk`/`targetSdk 36`）。当前提供中文启动选档、档案主页、搜索与七类分类、详情、历史版本、复核与精确关联追溯、七类记录新建与修订、判断状态与有序精确关联选择、今日行动入口，并直接接通规划（`showPlans`）、求职与简历（`showCareer`）、AI 今日行动（`showAi`）三个页面。
 
@@ -185,11 +199,11 @@ cd android
 .\gradlew.bat :app:testDebugUnitTest
 ```
 
-调试包输出到 `android/app/build/outputs/apk/debug/app-debug.apk`。构建时任务会把仓库根目录的[档案格式说明](档案格式.md)原样复制进 APK 的 `assets/档案格式.md`，供应用内「格式说明」页离线阅读。版本号 `versionName` 目前手工设为 `0.3.0`，不在桌面版 `scripts/sync-version.ps1` 同步范围内。
+调试包输出到 `android/app/build/outputs/apk/debug/app-debug.apk`。构建时任务会把仓库根目录的[档案格式说明](档案格式.md)原样复制进 APK 的 `assets/档案格式.md`，供应用内「格式说明」页离线阅读。安卓构建从根清单读取 `versionName`，发版时还需递增 `versionCode`。
 
 **安卓存储**　通过系统文件夹选择器（SAF）选择一个独立目录作为档案，申请并验证可持久化的读写（READ 与 WRITE）URI 授权都已生效后记住目录位置：下次启动同样核对持久读写标志后才自动恢复；应用只读写所选目录，不申请存储权限。目录为空且缺少档案说明时先弹窗确认，只有点「新建档案」才写入档案格式说明；非空但缺少档案说明的目录拒绝打开且不改动文件。取消或失败保留当前档案会话；「只读刷新」重新读取磁盘快照而不写文件。修订只追加 `编号.版本.md` 新版本，不覆盖或删除旧版本。档案读写与写入侧结构化校验由安卓端 Kotlin 独立实现（`ArchiveCodec`、`ArchiveStore` 等），不调用桌面 Blood 程序或原生库；文件仍遵循第 1 版[档案格式说明](档案格式.md)，为可用普通文本编辑器阅读的 UTF-8 Markdown。应用只声明 `INTERNET` 权限（供 AI 功能访问配置的接口），通过 `usesCleartextTraffic=false` 与网络安全配置禁用明文流量，通过 `allowBackup=false` 与数据提取规则禁用云备份和设备迁移。档案不加密，请自行保护存储位置。
 
-**导出与限制**　简历经本人核对确认后调系统另存对话框写出 UTF-8 无 BOM 文本。为防止覆盖，先按名称与查询大小做预检：文件名非空且不属于档案保留名（`档案格式.md` 或 `<编号>.<版本>.md` 形式），大小非空且为 0；预检通过后使用非截断 `rw` 文件描述符打开，并在同一描述符上用 `statSize` 再次核对大小确实为 0 才写入。大小或文件名未知、非空或占用档案保留名的目标一律拒绝写入并中文提示。导出仅面向本机存储提供方 `com.android.externalstorage.documents` 的目标；云端或其他第三方 provider 返回的远端/非本地句柄（如 `statSize` 为 -1 或不可用的描述符）同样被拒写，不保证兼容。写入失败不删除目标文件，只提示本人前往所选位置手工检查。导出文本不进入档案记录。应用只展示正文，不主动打开 `附件/` 链接。存档与编辑器草稿支持旋转、后台保留及进程被杀后恢复（自身编辑器草稿随状态保存恢复）；功能页（规划/求职/AI）的未保存输入在系统字体缩放或进程被杀导致的页面重建后不保证恢复。本客户端尚未在 Windows 本机做桌面版那样的完整 CI 门禁，也不属于现有 `scripts/build.ps1` 与 GitHub Actions 发布包。
+**导出与限制**　简历经本人核对确认后调系统另存对话框写出 UTF-8 无 BOM 文本。为防止覆盖，先按名称与查询大小做预检：文件名非空且不属于档案保留名（`档案格式.md` 或 `<编号>.<版本>.md` 形式），大小非空且为 0；预检通过后使用非截断 `rw` 文件描述符打开，并在同一描述符上用 `statSize` 再次核对大小确实为 0 才写入。大小或文件名未知、非空或占用档案保留名的目标一律拒绝写入并中文提示。导出仅面向本机存储提供方 `com.android.externalstorage.documents` 的目标；云端或其他第三方 provider 返回的远端/非本地句柄（如 `statSize` 为 -1 或不可用的描述符）同样被拒写，不保证兼容。写入失败不删除目标文件，只提示本人前往所选位置手工检查。导出文本不进入档案记录。应用只展示正文，不主动打开 `附件/` 链接。存档与编辑器草稿支持旋转、后台保留及进程被杀后恢复（自身编辑器草稿随状态保存恢复）；功能页（规划/求职/AI）的未保存输入在系统字体缩放或进程被杀导致的页面重建后不保证恢复。安卓在本机构建、测试和签名，随 Windows 便携包一起发布。
 
 **本机存储范围与暂未提供的功能**　选档、档案读写和导出仅按本机存储提供方 `com.android.externalstorage.documents`（设备本地文件目录）设计与验证，其他云盘或第三方文档提供方目录未做兼容保证。暂未做多端同步：手机与桌面或其他手机之间不会自动同步，换设备需整份复制目录后重新选择副本打开。暂未做 AI 批量规划：AI 页只提供一条今日行动的建议、编辑与本人确认后写回，不包含桌面版的规划目标/项目/里程碑/行动 AI 批量建议审阅与整批入档。返回操作在 API 33 及以上使用平台 `OnBackInvokedDispatcher` 回调，在 API 28–32 通过兼容按键路径处理。
 
@@ -293,7 +307,7 @@ cd android
 - 简历导出只在本地写单个 UTF-8 无 BOM 文本文件：不覆盖已有同名文件，拒绝写入软件目录及其子目录（含解析后重叠路径）、禁止占用档案编号文件名或 `档案格式.md`。导出文件不入档案记录序列，用户需自行备份或移动到所需位置。
 - 档案目录不能与软件目录相同或互相包含，也不能位于 Git 仓库内；指向软件目录的 junction/符号链接同样被拒绝。
 - 应用只展示附件引用，不主动打开附件；不加密、不自动备份。
-- Android 原生客户端目前为开发预览：仅面向本机存储提供方 `com.android.externalstorage.documents` 并需持久读写授权；导出采用严格防覆盖策略（大小或文件名未知、非零或档案保留名目标拒写，不依赖“刚新建”时间推断），仅在已确认为空的目标上写入。暂未做多端同步和 AI 批量规划。运行时交互需在目标 Android 设备上按上文「Android 原生客户端（开发预览）」验收。
+- Android 原生客户端仅面向本机存储提供方 `com.android.externalstorage.documents` 并需持久读写授权；导出采用严格防覆盖策略（大小或文件名未知、非零或档案保留名目标拒写，不依赖“刚新建”时间推断），仅在已确认为空的目标上写入。暂未做多端同步和 AI 批量规划。
 
 ## 使用场景与设计来源
 

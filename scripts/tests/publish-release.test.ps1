@@ -496,6 +496,37 @@ try {
         if ($null -eq $savedReqAuth) { Remove-Item Env:FAKE_GH_REQUIRE_AUTH -ErrorAction SilentlyContinue } else { $env:FAKE_GH_REQUIRE_AUTH = $savedReqAuth }
     }
 
+    # 模拟发布者把已签名 APK 送到同一草稿，不把签名密钥交给 Actions。
+    New-Item -ItemType Directory -Path (Join-Path $gr 'android/app') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $gr 'android/app/build.gradle.kts') -Value '// fixture'
+    [void](Invoke-PubGit $gr @('add', 'android'))
+    [void](Invoke-PubGit $gr @('commit', '-qm', 'Android'))
+    $A = Invoke-PubGit $gr @('rev-parse', 'HEAD')
+    [void](Invoke-PubGit $gr @('update-ref', 'refs/remotes/origin/main', $A))
+    [void](Invoke-PubGit $gr @('tag', '-a', '-f', 'v0.2.1', '-m', 'no apk', $A))
+    Assert-Throws { Invoke-PublishWithMock } 'Android-APK' '有安卓工程时标签必须绑定 APK'
+    $apkName = 'MyLifeOS-v0.2.1-android.apk'
+    $apkPath = Join-Path $bundleOk $apkName
+    [IO.File]::WriteAllText($apkPath, 'apk')
+    $digest = (Get-FileHash -LiteralPath $apkPath).Hash.ToLowerInvariant()
+    [void](Invoke-PubGit $gr @('tag', '-a', '-f', 'v0.2.1', '-m', "Android-APK: $digest 3", $A))
+    $script:MockTagObjSha = Invoke-PubGit $gr @('rev-parse', 'refs/tags/v0.2.1')
+    $script:MockPeeledCommit = $A
+    foreach ($hash in @(('0' * 64), $digest)) {
+        Reset-PublishMock
+        $script:MockAssets[$apkName] = @{ name = $apkName; size = 3; state = 'uploaded'; digest = "sha256:$hash" }
+        if ($hash -ne $digest) {
+            Assert-Throws { Invoke-PublishWithMock } 'digest' '拒绝签名包哈希不符'
+            Assert-True ($script:MockPatchCalls -eq 0) 'APK 不匹配不得公开'
+        } else {
+            $both = Invoke-PublishWithMock
+            Assert-True ($both.ok -and $script:MockAssets.Count -eq 3 -and $script:MockPatchCalls -eq 1) '双端产物齐全时只发布一次'
+        }
+    }
+    $sums = Join-Path $bundleOk 'SHA256SUMS.txt'
+    Assert-True ((Get-Content -LiteralPath $sums) -ccontains "$digest  $apkName") '校验清单必须包含 APK'
+    [IO.File]::WriteAllText($apkPath, 'tampered')
+    Assert-Throws { Assert-PortableBundle (Join-Path $bundleOk $both.zip) $sums '0.2.1' } 'APK SHA-256' '拒绝被篡改的 APK'
     Write-Host 'PASS publish-release.test.ps1'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

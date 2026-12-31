@@ -28,7 +28,8 @@ android {
         minSdk = 28
         targetSdk = 36
         versionCode = 1
-        versionName = "0.3.0"
+        versionName = rootProject.file("../package.blood").readLines()
+            .single { it.trimStart().startsWith("version:") }.substringAfter('"').substringBefore('"')
     }
 
     buildTypes {
