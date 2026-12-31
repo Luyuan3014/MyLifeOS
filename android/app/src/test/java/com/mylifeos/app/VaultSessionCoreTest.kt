@@ -34,6 +34,33 @@ class VaultSessionCoreTest {
     }
 
     @Test
+    fun mixedPlaintextFolderRejectedWithoutDowngradingOrLosingCurrentSession() {
+        val currentDir = VaultTestDirectory()
+        currentDir.putFile(ArchiveCodec.GUIDE_NAME, "# MyLifeOS 档案 · 第 1 版\n\n旧说明\n".toByteArray(Charsets.UTF_8))
+        currentDir.putFile("0123456789abcdef.1.md", markdownBytes("经历", "原明文会话正文"))
+        val core = VaultSessionCore { "1111111111111111" }
+        core.openPlaintextLegacy(currentDir, "current", "当前明文")
+        val activeStore = core.currentStore
+        val activeRecords = core.records
+
+        val mixedDir = VaultTestDirectory()
+        mixedDir.putFile(ArchiveCodec.GUIDE_NAME, "# MyLifeOS 档案 · 第 1 版\n\n混入目录说明\n".toByteArray(Charsets.UTF_8))
+        mixedDir.putFile("0123456789abcdef".repeat(4) + ".enc", byteArrayOf(1, 2, 3))
+        val mixedBefore = mixedDir.nodeCount()
+
+        expectThrows(IllegalStateException::class.java) {
+            core.openPlaintextLegacy(mixedDir, "mixed", "混合")
+        }
+        assertEquals(activeStore, core.currentStore)
+        assertEquals(activeRecords, core.records)
+        assertEquals(mixedBefore, mixedDir.nodeCount())
+        assertEquals(0, mixedDir.createCalls)
+
+        val updated = activeStore!!.save(Draft("经历", "原会话继续正常修订")).let { it }
+        core.updateRecords(updated)
+        assertEquals(2, core.records.size)
+    }
+    @Test
     fun failedSwitchKeepsOldSessionAndMasterKeySuccessWipesOldKey() {
         val dirA = VaultTestDirectory()
         val dirB = VaultTestDirectory()
