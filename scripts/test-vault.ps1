@@ -185,8 +185,9 @@ function Read-SourceFilesMap([string]$DirPath) {
 }
 
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('mylifeos-vault-test-' + [guid]::NewGuid().ToString('N'))
-$extraA = Join-Path $Root 'artifacts\vault-test-extra-a'
-$extraB = Join-Path $Root 'artifacts\vault-test-extra-b'
+$runId = [guid]::NewGuid().ToString('N')
+$extraA = Join-Path $Root "artifacts\vault-test-extra-$runId-a"
+$extraB = Join-Path $Root "artifacts\vault-test-extra-$runId-b"
 $swTotal = [Diagnostics.Stopwatch]::StartNew()
 $failSummary = $null
 
@@ -208,7 +209,7 @@ try {
     $argonHash1 = (Get-FileHash -Algorithm SHA256 -LiteralPath $argonLibDefault).Hash.ToLowerInvariant()
     $vaultHash1 = (Get-FileHash -Algorithm SHA256 -LiteralPath $vaultLibDefault).Hash.ToLowerInvariant()
 
-    Assert-RunOk (Invoke-Captured $pwshPath @('-NoProfile', '-File', $setupScript, '-ExtraLibDirs', 'artifacts/vault-test-extra-a,artifacts/vault-test-extra-b') $Root) 'setup-vault-deps.ps1 -ExtraLibDirs'
+    Assert-RunOk (Invoke-Captured $pwshPath @('-NoProfile', '-File', $setupScript, '-ExtraLibDirs', "$extraA,$extraB") $Root) 'setup-vault-deps.ps1 -ExtraLibDirs'
     foreach ($ed in @($extraA, $extraB)) {
         foreach ($name in @('argon2.lib', 'vault.lib')) {
             $p = Join-Path $ed $name
