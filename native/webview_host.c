@@ -1538,6 +1538,7 @@ typedef struct {
     int status_id;
     int status_error;
     int special_static_id;
+    wchar_t rec_key[65];
 } VaultDlgCtx;
 
 static void dlg_raw(DlgBuf *b, const void *src, size_t n) {
@@ -2029,15 +2030,78 @@ __declspec(dllexport) int64_t mylifeos_host_unlock_prompt(const uint8_t *title, 
     return ctx.result_len;
 }
 
+static int copy_text_excluding_clipboard_cloud(HWND owner, const wchar_t *text) {
+    if (!text || wcslen(text) != 64u) return 0;
+    UINT fmt_excl = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    UINT fmt_hist = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    UINT fmt_cloud = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+    if (fmt_excl == 0u || fmt_hist == 0u || fmt_cloud == 0u) return 0;
+
+    size_t tbytes = 65u * sizeof(wchar_t);
+    HGLOBAL h_text = GlobalAlloc(GMEM_MOVEABLE, tbytes);
+    HGLOBAL h_excl = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    HGLOBAL h_hist = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    HGLOBAL h_cloud = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (!h_text || !h_excl || !h_hist || !h_cloud) {
+        if (h_text) GlobalFree(h_text);
+        if (h_excl) GlobalFree(h_excl);
+        if (h_hist) GlobalFree(h_hist);
+        if (h_cloud) GlobalFree(h_cloud);
+        return 0;
+    }
+    void *pt = GlobalLock(h_text);
+    void *pe = GlobalLock(h_excl);
+    void *ph = GlobalLock(h_hist);
+    void *pc = GlobalLock(h_cloud);
+    if (!pt || !pe || !ph || !pc) {
+        if (pt) GlobalUnlock(h_text);
+        if (pe) GlobalUnlock(h_excl);
+        if (ph) GlobalUnlock(h_hist);
+        if (pc) GlobalUnlock(h_cloud);
+        GlobalFree(h_text); GlobalFree(h_excl); GlobalFree(h_hist); GlobalFree(h_cloud);
+        return 0;
+    }
+    memcpy(pt, text, tbytes);
+    ((uint32_t *)pe)[0] = 0u;
+    ((uint32_t *)ph)[0] = 0u;
+    ((uint32_t *)pc)[0] = 0u;
+    GlobalUnlock(h_text); GlobalUnlock(h_excl); GlobalUnlock(h_hist); GlobalUnlock(h_cloud);
+
+    if (!OpenClipboard(owner)) {
+        GlobalFree(h_text); GlobalFree(h_excl); GlobalFree(h_hist); GlobalFree(h_cloud);
+        return 0;
+    }
+    EmptyClipboard();
+    int ok_text = SetClipboardData(CF_UNICODETEXT, h_text) != NULL;
+    int ok_excl = SetClipboardData(fmt_excl, h_excl) != NULL;
+    int ok_hist = SetClipboardData(fmt_hist, h_hist) != NULL;
+    int ok_cloud = SetClipboardData(fmt_cloud, h_cloud) != NULL;
+    int all_ok = ok_text && ok_excl && ok_hist && ok_cloud &&
+        IsClipboardFormatAvailable(CF_UNICODETEXT) &&
+        IsClipboardFormatAvailable(fmt_excl) &&
+        IsClipboardFormatAvailable(fmt_hist) &&
+        IsClipboardFormatAvailable(fmt_cloud);
+    if (!all_ok) {
+        EmptyClipboard();
+        CloseClipboard();
+        if (!ok_text) GlobalFree(h_text);
+        if (!ok_excl) GlobalFree(h_excl);
+        if (!ok_hist) GlobalFree(h_hist);
+        if (!ok_cloud) GlobalFree(h_cloud);
+        return 0;
+    }
+    CloseClipboard();
+    return 1;
+}
+
 static INT_PTR CALLBACK recovery_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     VaultDlgCtx *ctx = (VaultDlgCtx *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_INITDIALOG) {
         ctx = (VaultDlgCtx *)lParam;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)ctx);
         dlg_theme_init(&ctx->theme, hwnd);
-        SendMessageW(GetDlgItem(hwnd, 120), EM_SETSEL, 0, 0);
         EnableWindow(GetDlgItem(hwnd, IDOK), FALSE);
-        SetFocus(GetDlgItem(hwnd, 120));
+        SetFocus(GetDlgItem(hwnd, 124));
         return FALSE;
     }
     if (msg == WM_DESTROY) {
@@ -2057,29 +2121,16 @@ static INT_PTR CALLBACK recovery_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
     if (msg == WM_COMMAND) {
         int cid = LOWORD(wParam);
         if (cid == 124) {
-            wchar_t txt[65];
-            GetWindowTextW(GetDlgItem(hwnd, 120), txt, 65);
-            if (OpenClipboard(hwnd)) {
-                EmptyClipboard();
-                size_t bytes = (wcslen(txt) + 1u) * sizeof(wchar_t);
-                HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-                if (mem) {
-                    void *dst = GlobalLock(mem);
-                    if (dst) { memcpy(dst, txt, bytes); GlobalUnlock(mem); }
-                    if (dst && SetClipboardData(CF_UNICODETEXT, mem)) {
-                        SecureZeroMemory(txt, sizeof(txt));
-                        ctx->status_error = 0;
-                        SetDlgItemTextW(hwnd, 122, L"已复制到剪贴板；请立即粘贴到离线安全位置后勾选确认项。");
-                        InvalidateRect(GetDlgItem(hwnd, 122), NULL, TRUE);
-                        CloseClipboard();
-                        return TRUE;
-                    }
-                    GlobalFree(mem);
-                }
-                CloseClipboard();
+            int copied = copy_text_excluding_clipboard_cloud(hwnd, ctx->rec_key);
+            HWND st = GetDlgItem(hwnd, 122);
+            if (copied) {
+                ctx->status_error = 0;
+                SetDlgItemTextW(hwnd, 122, L"已复制（带历史/云同步排除标记）。粘贴到离线介质后请立即清空剪贴板。");
+                SetFocus(GetDlgItem(hwnd, 121));
+            } else {
+                set_status_error(ctx, hwnd, L"复制失败或未打上排除标记，已拒绝本次复制（未保留未受保护的剪贴板内容），请重试。");
             }
-            SecureZeroMemory(txt, sizeof(txt));
-            set_status_error(ctx, hwnd, L"复制到剪贴板失败，请在文本框内手动全选复制。");
+            if (st) InvalidateRect(st, NULL, TRUE);
             return TRUE;
         }
         if (cid == 121) {
@@ -2115,26 +2166,34 @@ __declspec(dllexport) int32_t mylifeos_host_show_recovery(const uint8_t *recover
     wchar_t hex_w[65];
     for (size_t i = 0; i < 64u; i++) hex_w[i] = (wchar_t)recovery[i];
     hex_w[64] = L'\0';
+    wchar_t disp_w[68];
+    for (size_t i = 0; i < 32u; i++) disp_w[i] = hex_w[i];
+    disp_w[32] = L'\r'; disp_w[33] = L'\n';
+    for (size_t i = 32u; i < 64u; i++) disp_w[i + 2u] = hex_w[i];
+    disp_w[66] = L'\0';
     DlgBuf b;
-    dlg_begin(&b, L"保存恢复密钥（仅显示一次）", 272u, 232u);
-    if (!b.ok) { SecureZeroMemory(hex_w, sizeof(hex_w)); free(b.data); return -1; }
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 12, 244, 68, 100, 0x0082,
-        L"这是恢复密钥唯一一次显示，密码解锁不会再次显示它。\n请立即复制并离线保存（如纸质介质或离线密码管理器），不要放在本机明文文件、截图或网盘中。\n密码与恢复密钥同时遗失将无法找回档案。取消不会进入档案。");
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_READONLY, 14, 86, 190, 20, 120, 0x0081, hex_w);
-    SecureZeroMemory(hex_w, sizeof(hex_w));
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 208, 85, 50, 22, 124, 0x0080, L"复制");
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 111, 244, 14, 123, 0x0082, L"也可在文本框按 Ctrl+A 全选、Ctrl+C 复制；请粘贴到离线介质。");
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 14, 130, 244, 28, 121, 0x0080, L"我已将恢复密钥离线保存到安全位置（未存入本机明文文件或截图）");
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 164, 244, 24, 122, 0x0082, L"请先勾选上方确认项。");
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 118, 196, 86, 24, IDOK, 0x0080, L"确认已离线保存");
-    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 210, 196, 48, 24, IDCANCEL, 0x0080, L"取消");
+    dlg_begin(&b, L"保存恢复密钥（仅显示一次）", 272u, 262u);
+    if (!b.ok) { SecureZeroMemory(hex_w, sizeof(hex_w)); SecureZeroMemory(disp_w, sizeof(disp_w)); free(b.data); return -1; }
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 10, 244, 70, 100, 0x0082,
+        L"恢复密钥仅显示这一次，密码解锁不会再次显示。密码与恢复密钥同时遗失将无法找回。\n请点击下方按钮复制并粘贴到离线介质（已排除剪贴板历史和云同步）。\n注意：剪贴板仍可能被其他程序读取，粘贴后请立即清空剪贴板；勿截图或存明文文件。");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_BORDER | SS_LEFT | SS_NOPREFIX, 14, 84, 244, 32, 120, 0x0082, disp_w);
+    SecureZeroMemory(disp_w, sizeof(disp_w));
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 14, 121, 96, 23, 124, 0x0080, L"复制恢复密钥");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 148, 244, 14, 123, 0x0082, L"上下两行合为完整 64 位密钥；仅上方专用按钮复制连续原文。");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 14, 166, 244, 26, 121, 0x0080, L"我已将恢复密钥离线保存到安全位置（未存入本机明文文件或截图）");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 14, 196, 244, 24, 122, 0x0082, L"请先复制离线保存（或手动抄录）并勾选上方确认项。");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 118, 226, 86, 24, IDOK, 0x0080, L"确认已离线保存");
+    dlg_item(&b, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 210, 226, 48, 24, IDCANCEL, 0x0080, L"取消");
     VaultDlgCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.kind = 3;
     ctx.status_id = 122;
     ctx.special_static_id = 120;
-    if (!dlg_finish(&b)) return -1;
+    memcpy(ctx.rec_key, hex_w, sizeof(ctx.rec_key));
+    SecureZeroMemory(hex_w, sizeof(hex_w));
+    if (!dlg_finish(&b)) { SecureZeroMemory(&ctx, sizeof(ctx)); return -1; }
     INT_PTR rc = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, g_hwnd, recovery_dlg_proc, (LPARAM)&ctx);
+    SecureZeroMemory(&ctx, sizeof(ctx));
     SecureZeroMemory(b.data, b.len);
     free(b.data);
     if (rc == 1) return 1;
