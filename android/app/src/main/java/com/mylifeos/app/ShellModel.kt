@@ -15,6 +15,14 @@ internal sealed interface ShellScreen {
         val returnKey: String? = null,
     ) : ShellScreen
     data object FormatDoc : ShellScreen
+    data class VaultUnlock(val uriString: String) : ShellScreen
+    data class CreateVaultPassword(
+        val targetUriString: String,
+        val forMigration: Boolean,
+        val sourceUriString: String? = null,
+        val sourceLabel: String = "",
+    ) : ShellScreen
+    data object VaultRecoveryKey : ShellScreen
 }
 
 internal data class ShellLinkStatus(
@@ -54,6 +62,7 @@ internal object ShellModel {
 
     private val spaceRegex = Regex("\\s+")
     private val archiveRecordNameRegex = Regex("^[0-9a-f]{16}\\.[0-9]+\\.md$")
+    private val vaultObjectNameRegex = Regex("^[0-9a-f]{64}\\.enc$")
 
     fun currentRecords(records: List<ArchiveRecord>): List<ArchiveRecord> =
         records.groupBy { it.uid }.values.mapNotNull { versions -> versions.maxByOrNull { it.version } }
@@ -367,6 +376,7 @@ internal object ShellModel {
     fun isReservedArchiveName(name: String): Boolean {
         val normalized = name.trim().lowercase()
         if (normalized == "档案格式.md") return true
+        if (normalized == VaultCrypto.VAULT_FILE_NAME || vaultObjectNameRegex.matches(normalized)) return true
         return archiveRecordNameRegex.matches(normalized)
     }
 
