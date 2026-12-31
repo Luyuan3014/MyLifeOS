@@ -3165,6 +3165,7 @@ html[data-theme="flexoki"][data-mode="light"] {
 .welcome-card h1 { margin: 0; font-size: clamp(26px, 4vw, 34px); line-height: 1.25; font-weight: 500; color: var(--halo); }
 .welcome-copy { margin: 12px 0 0; font-size: 14.5px; line-height: 1.7; color: var(--ash); }
 .welcome-primary { margin-top: 24px; min-height: 44px; padding: 10px 18px; }
+.welcome-secondary { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .welcome-note { margin: 12px 0 0; font-size: 12.5px; color: var(--warn-ink); }
 .welcome-foot { margin: 22px 0 0; font-size: 11.5px; color: var(--ink-3); }
 

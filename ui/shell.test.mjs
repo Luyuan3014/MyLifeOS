@@ -344,3 +344,60 @@ test("Today 首页渲染：单一输入、空提醒隐藏、真实待复核可�
   assert.ok(staleHtml.includes('长期未更新提醒'))
   assert.ok(/<details[^>]*data-today-notes[^>]*>/.test(staleHtml))
 })
+
+
+test("加密档案首页、切换菜单与快捷菜单入口一致且明确标示明文/加密", () => {
+  const vaultOutfile = join(temp, "vault-entries.cjs")
+  esbuild.buildSync({
+    stdin: {
+      contents: `
+        export {createElement} from "react"
+        export {renderToStaticMarkup} from "react-dom/server"
+        export {ArchiveLanding, ArchiveSwitch, ArchiveMenuPanel, ARCHIVE_ENTRY_ITEMS} from "./vaultEntries.tsx"
+        export {buildPaletteResults} from "./CommandPalette.tsx"
+      `,
+      resolveDir: uiDir,
+      loader: "tsx",
+    },
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    jsx: "automatic",
+    outfile: vaultOutfile,
+    logLevel: "silent",
+  })
+  const {createElement: h, renderToStaticMarkup, ArchiveLanding, ArchiveSwitch, ArchiveMenuPanel, ARCHIVE_ENTRY_ITEMS, buildPaletteResults} = require(vaultOutfile)
+  const labels = ["创建加密档案", "打开已有档案", "导入旧版 Markdown 档案"]
+  assert.deepEqual(ARCHIVE_ENTRY_ITEMS.map(x => x.label), labels)
+  assert.deepEqual(ARCHIVE_ENTRY_ITEMS.map(x => x.action), ["create", "open", "migrate"])
+
+  const landing = renderToStaticMarkup(h(ArchiveLanding, {ready: true, busy: false, onAction: () => {}}))
+  for (const label of labels) assert.ok(landing.includes(label), `landing missing ${label}`)
+  const primaryTag = landing.match(/<button[^>]*data-archive-entry="create"[^>]*>/)?.[0] || ""
+  assert.ok(primaryTag.includes("action primary welcome-primary"), "create is primary welcome action")
+  assert.ok(!landing.includes("选择档案文件夹"), "old plaintext-default button removed")
+  assert.ok(!landing.includes("Markdown 明文 · 修订"), "old plaintext foot removed")
+
+  const landingBusy = renderToStaticMarkup(h(ArchiveLanding, {ready: false, busy: false, onAction: () => {}}))
+  assert.equal((landingBusy.match(/disabled=""/g) || []).length, 3, "all three entries disabled when bridge unavailable")
+  assert.ok(landingBusy.includes("welcome-note"))
+
+  const fakeBook = {folder: "旧目录", kinds: ["经历"], states: [], records: [], latest: [], selected: null, achievements: []}
+  const plainSwitch = renderToStaticMarkup(h(ArchiveSwitch, {book: fakeBook, busy: false, disabled: false, onAction: () => {}}))
+  assert.ok(plainSwitch.includes('data-archive-encrypted="false"') && plainSwitch.includes("明文") && plainSwitch.includes("旧版明文档案"))
+  const encSwitch = renderToStaticMarkup(h(ArchiveSwitch, {book: {...fakeBook, encrypted: true}, busy: false, disabled: false, onAction: () => {}}))
+  assert.ok(encSwitch.includes('data-archive-encrypted="true"') && encSwitch.includes("加密"))
+
+  const menu = renderToStaticMarkup(h(ArchiveMenuPanel, {onPick: () => {}}))
+  assert.equal((menu.match(/role="menuitem"/g) || []).length, 3)
+  for (const label of labels) assert.ok(menu.includes(label), `switch menu missing ${label}`)
+
+  for (const book of [null, fakeBook]) {
+    const res = buildPaletteResults("", book).filter(r => ["vault-create", "choose", "vault-migrate"].includes(r.action))
+    assert.deepEqual(res.map(r => r.label), labels, "palette labels identical to landing")
+    assert.deepEqual(res.map(r => r.id), ["action:vault-create", "action:choose", "action:vault-migrate"])
+  }
+  assert.ok(buildPaletteResults("恢复密钥", null).some(r => r.action === "choose"))
+  assert.ok(buildPaletteResults("导入旧版", null).some(r => r.action === "vault-migrate"))
+  assert.ok(buildPaletteResults("原生加密", null).some(r => r.action === "vault-create"))
+})

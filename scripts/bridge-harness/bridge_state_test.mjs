@@ -310,4 +310,60 @@ const resyncChoose2 = bridge.choose()
 respond({ id: last().id, ok: true, data: snapshot("恢复") })
 await resyncChoose2
 ok("chooseUncertain blocks planSave and refresh until resync")
+const {runArchiveEntry} = await import(pathToFileURL(modPath).href)
+
+// vault_create / vault_migrate share choose uncertainty and cancellation semantics
+for (const [action, method] of [["create", "vault_create"], ["open", "choose"], ["migrate", "vault_migrate"]]) {
+  const p = runArchiveEntry(action)
+  assert.equal(last().method, method)
+  assert.deepEqual(last().params, {})
+  respond({id: last().id, ok: true, data: null})
+  assert.equal(await p, null, `${method} cancel resolves null`)
+}
+const afterCancelSave = bridge.save(values, null)
+respond({id: last().id, ok: true, data: snapshot("取消后")})
+assert.equal((await afterCancelSave).folder, "取消后")
+ok("vault_create/vault_migrate cancel is clean and params are empty")
+
+const vcErr = bridge.createVault()
+assert.equal(last().method, "vault_create")
+respond({id: last().id, ok: false, error: "密码或恢复密钥错误"})
+assert.ok("error" in (await vcErr))
+const afterVcErrSave = bridge.save(values, null)
+respond({id: last().id, ok: true, data: snapshot("错误未切")})
+assert.equal((await afterVcErrSave).folder, "错误未切")
+ok("explicit create error keeps current session unblocked")
+
+const vmBad = bridge.migrateVault()
+assert.equal(last().method, "vault_migrate")
+respond({id: last().id, ok: true, data: {folder: "缺字段"}})
+assert.ok("error" in (await vmBad))
+const nBeforeBadVm = count()
+assert.ok("error" in (await bridge.save(values, null)))
+assert.equal(count(), nBeforeBadVm)
+const resyncVc = bridge.createVault()
+respond({id: last().id, ok: true, data: {...snapshot("新建同步"), encrypted: true}})
+assert.equal((await resyncVc).encrypted, true)
+const afterResyncSave = bridge.save(values, null)
+respond({id: last().id, ok: true, data: snapshot("新建同步")})
+assert.equal((await afterResyncSave).folder, "新建同步")
+ok("malformed vault_migrate response blocks until valid vault switch resync")
+
+const beforeVt = new Set(timers.keys())
+const vtP = bridge.migrateVault()
+const vtId = last().id
+const vtTimer = [...timers.keys()].find(k => !beforeVt.has(k))
+timers.get(vtTimer)()
+await assert.rejects(vtP, /请求超时/)
+assert.ok("error" in (await bridge.refresh()))
+respond({id: vtId, ok: true, data: {...snapshot("迟到迁移"), encrypted: true}})
+assert.ok("error" in (await bridge.save(values, null)))
+const resyncAfterVt = bridge.choose()
+respond({id: last().id, ok: true, data: {...snapshot("重同步"), encrypted: false}})
+await resyncAfterVt
+const saveAfterVt = bridge.save(values, null)
+respond({id: last().id, ok: true, data: snapshot("重同步")})
+await saveAfterVt
+ok("vault_migrate timeout and late response keep protection until resync")
+
 console.log(JSON.stringify({passed: true, checks}))

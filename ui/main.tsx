@@ -5,7 +5,7 @@ import jura from "@fontsource-variable/jura/files/jura-latin-wght-normal.woff2"
 import geist from "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2"
 import {EmptyState, PageHeader, PageShell} from "./pulse/chrome"
 import {Section, SectionHead, Capsule, Dot} from "./pulse/marks"
-import {bridge, type SaveValues, type Snapshot, type SnapshotRecord} from "./bridge"
+import {bridge, runArchiveEntry, type ArchiveEntryAction, type SaveValues, type Snapshot, type SnapshotRecord} from "./bridge"
 import {AchievementsPage, AchievementEditor, seedForEdit, seedForNew, type AchFormSeed} from "./achievements"
 import {Today} from "./today"
 import {ArchiveViews} from "./archiveViews"
@@ -17,6 +17,7 @@ import {validatePlanBatchOutcomeMatch} from "./planReview"
 import type {PlanSaveItemInput, PlanSaveResult} from "./bridge"
 import {AppHeader} from "./AppHeader"
 import {CommandPalette} from "./CommandPalette"
+import {ArchiveLanding} from "./vaultEntries"
 import {isArchiveTab, isLibraryTab, isWorkTab, KIND_META, SHELL_ITEMS,
   headingOf, isInLibraryFilter, kindColor, kindIcon, kindInk, searchLatest, statusOf, tabTitle, versionsOf} from "./shellNav"
 
@@ -462,14 +463,14 @@ function App() {
     setAchSeed(seedForNew(key, all))
   }, [all])
 
-  async function choose() {
+  async function choose(action: ArchiveEntryAction = "open") {
     if (busy || choosingRef.current || !canChangeArchiveOrTab({savingCount: savingRef.current, uiLocked: navLockRef.current})) return
     choosingRef.current = true
     setBusy(true)
     fail("")
     try {
-      const result = await bridge.choose()
-      if (!result) { /* folder picker cancelled */ }
+      const result = await runArchiveEntry(action)
+      if (!result) { /* 用户取消选目录、密码输入或风险确认 */ }
       else if ("error" in result) fail(result.error)
       else {
         archiveToken.current += 1
@@ -480,7 +481,7 @@ function App() {
         view("今日")
       }
     } catch {
-      fail("未能打开本地目录，请重新选择。")
+      fail("未能完成档案操作，当前会话保持不变；若超时请先重新同步档案。")
     } finally {
       choosingRef.current = false
       setBusy(false)
@@ -504,7 +505,7 @@ function App() {
         跳到主要内容
       </a>
       <AppHeader book={book} tab={tab} now={now} counts={counts} chooseBusy={busy} canChoose={ready}
-        saving={activeSaves > 0 || navLocked} onTab={page => view(page)} onChoose={choose} onSearch={() => setPaletteOpen(true)} />
+        saving={activeSaves > 0 || navLocked} onTab={page => view(page)} onArchiveAction={action => { void choose(action) }} onSearch={() => setPaletteOpen(true)} />
 
       {error && (
         <div className="max-w-[1680px] mx-auto px-4 sm:px-8 pt-4">
@@ -535,21 +536,12 @@ function App() {
         </main>
       ) : (
         <main id="content" tabIndex={-1} className="landing outline-none focus:outline-none">
-          <div className="welcome-card">
-            <p className="welcome-eyebrow">本地个人档案</p>
-            <h1>打开我的档案</h1>
-            <p className="welcome-copy">选择已有档案，或选一个空文件夹开始。档案以 Markdown 文件保存在所选目录。</p>
-            <button type="button" className="action primary welcome-primary" disabled={!ready || busy} onClick={choose}>
-              <FolderOpen size={18} />{busy ? "正在选择…" : "选择档案文件夹"}<ArrowRight size={16} />
-            </button>
-            {!ready && <p className="welcome-note">请在 MyLifeOS 桌面应用中打开以访问本地目录。</p>}
-            <p className="welcome-foot">Markdown 明文 · 修订保留历史版本</p>
-          </div>
+          <ArchiveLanding ready={ready} busy={busy} onAction={action => { void choose(action) }} />
         </main>
       )}
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} book={book}
-        onTab={page => view(page)} onSelect={select} onChoose={choose} onNew={kind => edit({kind: kind || "经历"})} />
+        onTab={page => view(page)} onSelect={select} onArchiveAction={action => { void choose(action) }} onNew={kind => edit({kind: kind || "经历"})} />
 
       {draft && book && (
         <Editor original={draft} book={book} rows={rows} all={all} cancel={() => setDraft(null)}
