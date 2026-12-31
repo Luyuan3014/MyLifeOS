@@ -242,7 +242,7 @@ EXPORTS
         passed = $passed
         harness = [ordered]@{ passed = $harnessPassed; checks = $checks; calls_total = $calls.Count; big_snapshot_length = $report.bigSnapshotLength; over64_snapshot_length = $report.over64SnapshotLength; iframe_webview_available = $report.iframeWebviewAvailable; location_href = $report.locationHref }
         bridge_ts = [ordered]@{ passed = $bridgePassed; output = $bridgeOut }
-        core_rollback = [ordered]@{ passed = $corePassed; report = $coreReport }
+        core_rollback = [ordered]@{ passed = $corePassed; vault = $coreReport.vault; report = $coreReport }
         dist_clean = $distClean
         no_python_runner = $true
     }
