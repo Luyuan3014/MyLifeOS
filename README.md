@@ -49,6 +49,8 @@ MyLifeOS 是面向个人的长期私人档案与决策助手。让今天记下�
 - Blood `0.0.28` 并排安装于 `%LOCALAPPDATA%\Blood\toolchains\v0.0.28\bin\blood.exe`；构建脚本会精确核对版本。
 - 系统已安装 Microsoft Edge WebView2 Evergreen Runtime。缺失时程序会显示中文错误与微软官方安装链接：<https://developer.microsoft.com/microsoft-edge/webview2/>。
 - WebView2 编译 SDK 固定为 `1.0.4443.33`。缓存为空时，`scripts/build.ps1` 会从指定的 NuGet 地址下载并核对固定 SHA-256，哈希不符立即停止；无需手工准备 SDK。
+- Windows 原生加密库使用系统 CNG 和 Argon2 官方参考实现。构建时需要访问 GitHub 下载固定提交的源码，校验 SHA-256 通过后再编译。运行时解锁和迁移不需要联网。依赖来源和许可见[第三方声明](THIRD_PARTY_NOTICES.md)。
+- 在仓库根目录运行 `./scripts/test-vault.ps1` 验证 Windows 加密库及 Android 互通样本。测试还会下载 Unicode 15.0 数据用于核对路径映射表。
 
 ### 环境准备（本地与云端统一）
 

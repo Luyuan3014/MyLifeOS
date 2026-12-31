@@ -2,7 +2,7 @@
 
 ## 构建依赖
 
-Windows 桌面入口由纯 Blood 业务核心、C WebView2 宿主与系统 WebView2 Runtime 组成；构建使用 Blood 0.0.28、LLVM 工具链与 WebView2 SDK。前端使用 React、React DOM、Lucide、Tailwind CSS、esbuild，以及 Fontsource 提供的 Jura 与 Geist Mono 字体。源码仓库不分发这些依赖的安装目录或编译产物。便携分发 ZIP（`MyLifeOS-vX.Y.Z-windows-x64.zip`）在程序根目录保留本文件，并在 `licenses/` 内附带打包所涉及的第三方许可全文：React/React DOM/scheduler/Tailwind（MIT）、Lucide（ISC）、Jura 与 Geist Mono 字体（OFL-1.1）、Blood 运行时（`LICENSE`、`THIRD-PARTY-NOTICES.md`、`UNICODE-LICENSE.txt`）以及 WebView2 静态加载库（`LICENSE.txt`）。 Windows 原生加密档案库另使用系统 Windows CNG（操作系统组件）、静态链接的 Argon2 官方参考实现（双许可 CC0-1.0 或 Apache-2.0，本项目选用 Apache-2.0）与由 Unicode 15.0.0 UCD 数据生成的静态小写映射表（Unicode License）；发布含该原生加密库的便携包时，`licenses/` 还须附带下文列出的 Argon2 `LICENSE`（含 Apache-2.0 全文）与 Unicode 许可全文。
+Windows 桌面入口由纯 Blood 业务核心、C WebView2 宿主与系统 WebView2 Runtime 组成；构建使用 Blood 0.0.28、LLVM 工具链与 WebView2 SDK。前端使用 React、React DOM、Lucide、Tailwind CSS、esbuild，以及 Fontsource 提供的 Jura 与 Geist Mono 字体。源码仓库不分发这些依赖的安装目录或编译产物。便携分发 ZIP（`MyLifeOS-vX.Y.Z-windows-x64.zip`）在程序根目录保留本文件，并在 `licenses/` 内附带打包所涉及的第三方许可全文：React/React DOM/scheduler/Tailwind（MIT）、Lucide（ISC）、Jura 与 Geist Mono 字体（OFL-1.1）、Blood 运行时（`LICENSE`、`THIRD-PARTY-NOTICES.md`、`UNICODE-LICENSE.txt`）以及 WebView2 静态加载库（`LICENSE.txt`）。 Windows 原生加密档案库另使用系统 Windows CNG（操作系统组件）、静态链接的 Argon2 官方参考实现（双许可 CC0-1.0 或 Apache-2.0，本项目选用 Apache-2.0）与由 Unicode 15.0.0 UCD 数据生成的静态小写映射表（Unicode License）。便携包根目录的本声明包含下文所列 Argon2 的 Apache-2.0 许可全文与 Unicode 许可全文。
 
 ## LifeOS · Pulse
 
