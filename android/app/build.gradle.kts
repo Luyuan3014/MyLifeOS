@@ -27,7 +27,7 @@ android {
         applicationId = "com.mylifeos.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
+        versionCode = 2
         versionName = rootProject.file("../package.blood").readLines()
             .single { it.trimStart().startsWith("version:") }.substringAfter('"').substringBefore('"')
     }
