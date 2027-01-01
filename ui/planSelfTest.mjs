@@ -119,7 +119,7 @@ function makeArchiveFixture() {
     if (!cur || r.version > cur.version) latestMap.set(r.uid, r)
   }
   const rows = [...latestMap.values()]
-  const book = { folder: "虚构规划档案", kinds: ["经历", "人物", "项目", "求职", "判断", "目标", "决策"], states: ["待确认", "已确认", "已撤回"], records: allRows, latest: rows.map(r => r.key), selected: null, achievements: [] }
+  const book = { folder: "虚构规划档案", encrypted: true, kinds: ["经历", "人物", "项目", "求职", "判断", "目标", "决策"], states: ["待确认", "已确认", "已撤回"], records: allRows, latest: rows.map(r => r.key), selected: null, achievements: [] }
   return { exp, legacyGoalV1, legacyGoalV2, legacyProj, goal, proj, mile, actA, actB, actArch, ach, jd, resume, badMile, badAct, person, decision, all, rows, book }
 }
 

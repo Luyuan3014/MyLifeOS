@@ -60,7 +60,7 @@ function readIndex() {
 }
 function readSnapshot() {
   const records = readIndex().filter(r => existsSync(join(archiveDir, `${r.key}.md`)))
-  return { folder: "隔离规划测试档案", kinds: [], states: [], records, latest: records.map(r => r.key), selected: null }
+  return { folder: "隔离规划测试档案", encrypted: true, kinds: [], states: [], records, latest: records.map(r => r.key), selected: null }
 }
 
 let server = null

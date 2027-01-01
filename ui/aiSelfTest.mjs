@@ -623,7 +623,7 @@ test("chooseUncertain 时阻止发起 ai_chat 且不发送宿主消息，重新�
   await flush()
   reqs = takePosted()
   assert.equal(reqs[0].method, "choose")
-  const snapshot = { folder: "C:/fake/archive", kinds: [], states: [], records: [], latest: [], selected: null }
+  const snapshot = { folder: "C:/fake/archive", encrypted: true, kinds: [], states: [], records: [], latest: [], selected: null }
   deliver({ id: reqs[0].id, ok: true, data: snapshot })
   assert.deepEqual(await again, snapshot)
 
