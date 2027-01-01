@@ -185,7 +185,6 @@ internal class ShellSession private constructor(private val appContext: Context)
                         screen = ShellScreen.Home()
                         navigationSeq++
                         host?.renderFromSession()
-                        Toast.makeText(appContext, "已解锁加密档案库", Toast.LENGTH_SHORT).show()
                     },
                     onFailure = { error ->
                         unlockMessage = chineseError(error, "解锁失败")
@@ -296,11 +295,6 @@ internal class ShellSession private constructor(private val appContext: Context)
         screen = ShellScreen.Home()
         navigationSeq++
         host?.renderFromSession()
-        Toast.makeText(
-            appContext,
-            "已从内存清除恢复密钥。请牢记密码并妥善保管离线恢复密钥。",
-            Toast.LENGTH_LONG,
-        ).show()
     }
 
     fun remindRecoveryKeyConfirmation() {
@@ -322,7 +316,8 @@ internal class ShellSession private constructor(private val appContext: Context)
         lastHomeQuery = ""
         lastHomeKind = ShellModel.FILTER_ALL
         if (lockedVaultUri != null) {
-            unlockMessage = "已锁定并清除内存中的主密钥。输入密码或恢复密钥可重新解锁。"
+            unlockMessage = null
+            unlockByRecoveryMode = false
             screen = ShellScreen.VaultUnlock(lockedVaultUri)
         } else {
             pickerMessage = "已关闭当前档案会话，未修改任何文件。"

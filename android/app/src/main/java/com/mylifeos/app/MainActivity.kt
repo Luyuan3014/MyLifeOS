@@ -179,7 +179,7 @@ class MainActivity : Activity() {
         if (isFinishing || isDestroyed) return
         AlertDialog.Builder(this, R.style.Theme_MyLifeOS_Dialog)
             .setTitle("请先离线保存恢复密钥")
-            .setMessage("恢复密钥只显示这一次。请先在上方勾选「我已将恢复密钥离线保存」，再点击「确认已离线保存并进入档案库」。")
+            .setMessage("恢复密钥仅显示一次。保存后勾选确认，再进入档案。")
             .setPositiveButton("继续保存", null)
             .create()
             .also { dialog ->

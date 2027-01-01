@@ -483,7 +483,7 @@ internal class VaultStore internal constructor(
             val root = directory.verifyRoot()
             if (root.isLink || !root.isDirectory) throw VaultException("档案根目录无效或为链接。")
             val header = directory.listChildren().singleOrNull { it.name == VaultCrypto.VAULT_FILE_NAME }
-                ?: throw VaultException("未找到有效的加密档案，请选择包含 vault.mlv 的文件夹。")
+                ?: throw VaultException("此文件夹中未找到加密档案。")
             if (header.isDirectory || header.isLink) throw VaultException("加密档案头文件不是普通文件或存在链接。")
             return header
         }

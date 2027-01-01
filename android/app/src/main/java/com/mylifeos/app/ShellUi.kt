@@ -354,7 +354,8 @@ internal object ShellUi {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, 16), dp(context, 4), dp(context, 16), dp(context, 24))
         }
-        wrapper.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        if (!showBar) wrapper.gravity = Gravity.CENTER
+        wrapper.addView(content, params(if (showBar) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT))
         scroll.addView(wrapper, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         applyShellInsets(root)
