@@ -277,25 +277,15 @@ test "加密档案创建、读写修订关联、密码/恢复重开、失败保�
             }
             assert vault_test_find_body(vault_test_snap(mut s_pw), rev1).contains("第二版")
 
-            // 空目录通过「打开已有档案」绝不创建明文；旧明文目录可打开且 encrypted=false 明确标示
-            let empty_plain = tmp.join("旧空目录")?
-            std.sys.Fs.create_dir(empty_plain)?
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", empty_plain.clone())
-            match Session.choose(mut s) {
-                SessionResult.Error { message } => assert message.contains("不会新建明文"),
-                _ => assert false,
-            }
-            assert std.sys.Fs.list(empty_plain)?.len() == 0u64
-
-            let legacy = tmp.join("旧明文兼容库")?
+            // 旧档案不能切换会话，也不在原目录写入文件
+            let legacy = tmp.join("旧档案")?
             std.sys.Fs.create_dir(legacy)?
             seed_plaintext_dir(legacy, app)?
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", legacy.clone())
-            let leg_snap = vault_test_commit(mut s, Session.choose_pending(s))
-            assert !leg_snap.encrypted
-            let leg_key = vault_test_sel_key(Session.save(mut s, SaveValues { body: "旧明文兼容虚构记录", kind: "经历" }, .None))
-            assert leg_key.len() > 0u64
-            assert std.sys.Fs.exists(mylifeos.core.join_path(legacy, "${leg_key}.md"))?
+            let before_legacy = vault_test_snap(mut s_pw)
+            match Session.choose(mut s_pw) { .Error { .. } => (), _ => assert false }
+            assert vault_test_snap(mut s_pw) == before_legacy
+            assert std.sys.Fs.list(legacy)?.len() == 1u64
 
             // 加密目录含混入明文文件时，打开失败不回退明文，当前会话保持不变
             let mixed = tmp.join("加密混入目录")?
@@ -340,165 +330,28 @@ test "加密档案创建、读写修订关联、密码/恢复重开、失败保�
 }
 
 
-test "旧明文库导入迁移源不变、按应用规则预检零写、警告与目录边界及明文导出保护" {
+test "加密档案简历明文导出保护" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
-        let tmp = std.r#test.TempDir.with_prefix("mylifeos-vault-migrate")?
+        let tmp = std.r#test.TempDir.with_prefix("mylifeos-vault-export")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = tmp.join("软件")?
         std.sys.Fs.create_dir(app)?
-        std.sys.Fs.write(mylifeos.core.join_path(app, mylifeos.core.GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n迁移测试说明\n"))?
+        std.sys.Fs.write(mylifeos.core.join_path(app, mylifeos.core.GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n\n导出测试说明\n"))?
 
-        let src = tmp.join("旧明文源库")?
-        std.sys.Fs.create_dir(src)?
-        seed_plaintext_dir(src, app)?
-        let dst = tmp.join("迁移目标空目录")?
+        let dst = tmp.join("加密档案")?
         std.sys.Fs.create_dir(dst)?
         let out_dir = tmp.join("外部导出目录")?
         std.sys.Fs.create_dir(out_dir)?
-        let rec_out = tmp.join("mig-rec.txt")?
-        let pw_called = tmp.join("pw-called.txt")?
-        let warn_out = tmp.join("warn-msg.txt")?
         let risk_log = tmp.join("risk-log.txt")?
-        let mig_pw = "迁移密码 migrate-pass-2026"
-
         provide { std.sys.Env.Test, FakeDialog, FakeExportDialog, FakeVaultPrompt } {
-            let s_plain = Session.new(app.clone())
-            defer Session.close(mut s_plain)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", src.clone())
-            let src_snap = vault_test_commit(mut s_plain, Session.choose_pending(s_plain))
-            assert !src_snap.encrypted
-            let exp_key = vault_test_sel_key(Session.save(mut s_plain, SaveValues { body: "我编写迁移清单，两组采用 SRC_SECRET_BODY_777", kind: "经历" }, .None))
-            assert exp_key.len() > 0u64
-            Session.close(mut s_plain)
-            let src_guide_before = std.sys.Fs.read_text(mylifeos.core.join_path(src, mylifeos.core.GUIDE))?
-            let src_rec_leaf = "${exp_key}.md"
-            let src_rec_before = std.sys.Fs.read_text(mylifeos.core.join_path(src, src_rec_leaf))?
-            let src_files_before = std.sys.Fs.list(src)?.len()
-
             let s = Session.new(app.clone())
             defer Session.close(mut s)
-            // 先打开另一个明文档案作为当前会话，验证迁移取消/失败不切库
-            let keep_plain = tmp.join("当前明文会话")?
-            std.sys.Fs.create_dir(keep_plain)?
-            seed_plaintext_dir(keep_plain, app)?
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", keep_plain.clone())
-            let keep_snap = vault_test_commit(mut s, Session.choose_pending(s))
-            assert !keep_snap.encrypted
-
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_SRC", src.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_PW", "导出测试-password-2026")
             std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", dst.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_PW", mig_pw)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_REC_OUT", rec_out.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_WARN_OUT", warn_out.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_PW_CALLED", pw_called.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_SAVE_OK", "1")
-
-            // 用户拒绝迁移风险警告：取消、目标目录保持空、绝不询问密码、当前会话不变
-            let _ = try std.sys.Fs.remove(pw_called)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_WARN_OK", "0")
-            match Session.migrate_vault_pending(s) {
-                ChooseOutcome.Cancelled => (),
-                _ => assert false,
-            }
-            assert std.sys.Fs.list(dst)?.len() == 0u64
-            assert !std.sys.Fs.exists(pw_called)?
-            assert std.sys.Fs.read_text(warn_out)?.contains("源目录仍是未加密明文")
-            assert vault_test_snap(mut s) == keep_snap
-
-            // 目标与源相同 / 包含于源 / 目标非空：均在询问密码前拒绝
-            let _ = try std.sys.Fs.remove(pw_called)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_WARN_OK", "1")
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", src.clone())
-            match Session.migrate_vault_pending(s) {
-                ChooseOutcome.Error { message } => assert message.contains("相同或互相包含"),
-                _ => assert false,
-            }
-            assert !std.sys.Fs.exists(pw_called)?
-
-            let non_empty_dst = tmp.join("非空目标")?
-            std.sys.Fs.create_dir(non_empty_dst)?
-            std.sys.Fs.write(mylifeos.core.join_path(non_empty_dst, "keep.txt"), std.bytes.of_str("existing"))?
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", non_empty_dst.clone())
-            match Session.migrate_vault_pending(s) {
-                ChooseOutcome.Error { message } => assert message.contains("必须为空"),
-                _ => assert false,
-            }
-            assert !std.sys.Fs.exists(pw_called)?
-            assert std.sys.Fs.exists(mylifeos.core.join_path(non_empty_dst, "keep.txt"))?
-
-            // 源业务校验失败（坏记录原件）：密码框与警告框都不调用、目标零写、源不动
-            let _ = try std.sys.Fs.remove(pw_called)
-            let bad_src = tmp.join("坏格式源")?
-            std.sys.Fs.create_dir(bad_src)?
-            std.sys.Fs.write(mylifeos.core.join_path(bad_src, mylifeos.core.GUIDE), std.bytes.of_str("# MyLifeOS 档案 · 第 1 版\n"))?
-            std.sys.Fs.write(mylifeos.core.join_path(bad_src, "0123456789abcdef.1.md"), std.bytes.of_str("# 坏格式\n不是合法记录"))?
-            let bad_dst = tmp.join("坏源目标")?
-            std.sys.Fs.create_dir(bad_dst)?
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_SRC", bad_src.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", bad_dst.clone())
-            match Session.migrate_vault_pending(s) {
-                ChooseOutcome.Error { message } => assert message.contains("应用规则校验"),
-                _ => assert false,
-            }
-            assert !std.sys.Fs.exists(pw_called)?
-            assert std.sys.Fs.list(bad_dst)?.len() == 0u64
-            assert vault_test_snap(mut s) == keep_snap
-
-            // 源已是加密目录拒绝导入
-            let _ = try std.sys.Fs.remove(pw_called)
-            let enc_src = tmp.join("已是加密源")?
-            std.sys.Fs.create_dir(enc_src)?
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", enc_src.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_PW", mig_pw)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_SAVE_OK", "1")
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_REC_OUT", tmp.join("encsrc-r.txt")?)
-            let s_tmp_enc = Session.new(app.clone())
-            let _ = vault_test_commit(mut s_tmp_enc, Session.create_vault_pending(s_tmp_enc))
-            Session.close(mut s_tmp_enc)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_SRC", enc_src.clone())
-            let _ = try std.sys.Fs.remove(pw_called)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", dst.clone())
-            match Session.migrate_vault_pending(s) {
-                ChooseOutcome.Error { message } => assert message.contains("已是加密档案"),
-                _ => assert false,
-            }
-            assert !std.sys.Fs.exists(pw_called)?
-            assert vault_test_snap(mut s) == keep_snap
-
-            // 正式迁移成功：源逐字节不变仍明文，目标无 .md、不含明文密码/正文/恢复密钥，重开可读
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_SRC", src.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", dst.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_REC_OUT", rec_out.clone())
-            let mig_snap = vault_test_commit(mut s, Session.migrate_vault_pending(s))
-            assert mig_snap.encrypted && mig_snap.records.len() == 1u64 && mig_snap.latest.len() == 1u64
-            assert mig_snap.latest[0] == exp_key
-            assert vault_test_find_body(mig_snap, exp_key).contains("SRC_SECRET_BODY_777")
-            assert vault_test_enc_layout(dst)
-            assert !vault_test_dir_has_text(dst, "SRC_SECRET_BODY_777")
-            assert !vault_test_dir_has_text(dst, mig_pw)
-            let mig_rec = std.sys.Fs.read_text(rec_out)?
-            assert is_strict_recovery_hex(mig_rec)
-            assert !vault_test_dir_has_text(dst, mig_rec)
-            assert std.sys.Fs.read_text(mylifeos.core.join_path(src, mylifeos.core.GUIDE))? == src_guide_before
-            assert std.sys.Fs.read_text(mylifeos.core.join_path(src, src_rec_leaf))? == src_rec_before
-            assert std.sys.Fs.list(src)?.len() == src_files_before
-            assert !std.sys.Fs.exists(mylifeos.core.join_path(src, "vault.mlv"))?
-
-            // 迁移产物密码/恢复密钥重开均一致
-            let s_check = Session.new(app.clone())
-            defer Session.close(mut s_check)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_MODE", "recovery")
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_RECOVERY", mig_rec)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", dst.clone())
-            let via_rec = vault_test_commit(mut s_check, Session.choose_pending(s_check))
-            assert via_rec.encrypted && via_rec.latest[0] == exp_key
-
-            // 简历明文导出：构建满足预览条件的草稿
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_MODE", "password")
-            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_PW", mig_pw)
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", dst.clone())
-            let mig_open_snap = vault_test_commit(mut s, Session.choose_pending(s))
-            assert mig_open_snap.encrypted
+            let created = vault_test_commit(mut s, Session.create_vault_pending(s))
+            assert created.encrypted
+            let exp_key = vault_test_sel_key(Session.save(mut s, SaveValues { body: "我编写迁移清单，两组采用", kind: "经历" }, .None))
+            assert exp_key.len() > 0u64
             let ach_key = vault_test_sel_key(Session.save(mut s, SaveValues {
                 body: mylifeos.core.format_achievement_body(mylifeos.core.AchievementDraft { action: "编写迁移清单", result: "两组采用" })?,
                 kind: "项目", links: [exp_key.clone()],
@@ -735,10 +588,6 @@ test "明文打开与重读拒绝密文保留名混入、打开后注入拒写�
             std.sys.Fs.write(mylifeos.core.join_path(ok_utf8_plain, mid_utf8_name), std.bytes.of_str("普通非记录文件名兼容"))?
             let plain_utf8_open = mylifeos.core.Archive.open(ok_utf8_plain, app, false)?
             assert plain_utf8_open.records.len() == 0u64
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", ok_utf8_plain.clone())
-            let utf8_choose = vault_test_commit(mut s, Session.choose_pending(s))
-            assert !utf8_choose.encrypted
-
             let mix2 = tmp.join("大写后缀混入目录")?
             std.sys.Fs.create_dir(mix2)?
             seed_plaintext_dir(mix2, app)?
@@ -755,9 +604,8 @@ test "明文打开与重读拒绝密文保留名混入、打开后注入拒写�
             let live = tmp.join("在营明文库")?
             std.sys.Fs.create_dir(live)?
             seed_plaintext_dir(live, app)?
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", live.clone())
-            let snap0 = vault_test_commit(mut s, Session.choose_pending(s))
-            assert !snap0.encrypted
+            let live_book = mylifeos.core.Archive.open(live, app, false)?
+            Session.commit_choose(mut s, move live_book)
             let k1 = vault_test_sel_key(Session.save(mut s, SaveValues { body: "注入前正常虚构记录", kind: "经历" }, .None))
             assert k1.len() > 0u64
             let k1_leaf = "${k1}.md"

@@ -118,13 +118,10 @@ test "规划批量保存取消/无效零写、部分失败与重试不重复、�
         std.sys.Fs.create_dir(data)?
         seed_plaintext_dir(data, app)?
 
-        let session = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
-            let chosen = chosen_snapshot(Session.choose(mut session))
+        let session = plaintext_fixture(data, app)?
+        if Session.snapshot(session, .None) is .Some(chosen) {
             assert chosen.records.len() == 0u64
-        }
+        } else { assert false }
         let expSnap = chosen_snapshot(Session.save(mut session, SaveValues { body: "规划来源经历虚构", kind: "经历", when: "", state: "", links: [] }, .None))
         let expKey = expSnap.selected ?? ""
         assert expKey.len() > 0u64
@@ -223,17 +220,15 @@ test "规划批量保存取消/无效零写、部分失败与重试不重复、�
             .Err(_) => assert false,
         }
 
-        let freshSession = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            let chosen = chosen_snapshot(Session.choose(mut freshSession))
+        let freshSession = plaintext_fixture(data, app)?
+        if Session.snapshot(freshSession, .None) is .Some(chosen) {
             assert chosen.records.len() == 6u64
             assert chosen.latest.len() == 5u64
             assert chosen.achievements.len() == 0u64
             assert plan_snap_has_latest(chosen, "${gUid}.2")
             assert has_snap_key(chosen, gKey)
             assert !plan_snap_has_latest(chosen, gKey)
-        }
+        } else { assert false }
         let reopenedBook = mylifeos.core.Archive.open(data.clone(), app.clone(), false)?
         assert reopenedBook.records.len() == 6u64 && reopenedBook.latest.len() == 5u64
         assert mylifeos.core.build_achievements(reopenedBook).len() == 0u64
@@ -277,12 +272,7 @@ test "规划批量保存真实发布中途 I/O 失败：已写项保留、未写
         let data = tmp.join("档案")?
         std.sys.Fs.create_dir(data)?
         seed_plaintext_dir(data, app)?
-        let session = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
-            let _ = Session.choose(mut session)
-        }
+        let session = plaintext_fixture(data, app)?
         assert count_plan_records_on_disk(data)? == 0u64
 
         let u1 = "00000000000000a1"
@@ -317,12 +307,10 @@ test "规划批量保存真实发布中途 I/O 失败：已写项保留、未写
             assert !std.sys.Fs.exists(mylifeos.core.join_path(data, "${u}.2.md"))?
         }
 
-        let reopened = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            let snap = chosen_snapshot(Session.choose(mut reopened))
+        let reopened = plaintext_fixture(data, app)?
+        if Session.snapshot(reopened, .None) is .Some(snap) {
             assert snap.latest.len() == 4u64 && snap.records.len() == 4u64
-        }
+        } else { assert false }
     }
 }
 
@@ -336,12 +324,7 @@ test "规划批量幂等复用严格比较 links 顺序：行动参考顺序变�
         let data = tmp.join("档案")?
         std.sys.Fs.create_dir(data)?
         seed_plaintext_dir(data, app)?
-        let session = Session.new(app.clone())
-        provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
-            let _ = Session.choose(mut session)
-        }
+        let session = plaintext_fixture(data, app)?
         let mileSnap = chosen_snapshot(Session.save(mut session, SaveValues {
             body: mylifeos.core.format_plan_milestone_body(mylifeos.core.PlanMilestoneDraft { title: "里程碑父", status: "进行中", progress: 0u64, condition_text: "条件C", result: "", parent_key: "-" })?,
             kind: "项目", when: "", state: "", links: [],

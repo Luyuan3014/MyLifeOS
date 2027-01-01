@@ -1044,7 +1044,6 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     else if (strcmp(method, "plan_save") == 0) m_kind = 9;
     else if (strcmp(method, "refresh") == 0) m_kind = 10;
     else if (strcmp(method, "vault_create") == 0) m_kind = 11;
-    else if (strcmp(method, "vault_migrate") == 0) m_kind = 12;
     if (m_kind == 0) {
         snprintf(out->error, sizeof(out->error), "未知方法。");
         return;
@@ -1054,7 +1053,7 @@ static void validate_request(const char *json, size_t len, RequestCheck *out) {
     out->params_start = params_start;
     out->params_end = params_end;
     int params_ok = 0;
-    if (m_kind == 1 || m_kind == 11 || m_kind == 12) params_ok = validate_choose_params(params_start, params_end);
+    if (m_kind == 1 || m_kind == 11) params_ok = validate_choose_params(params_start, params_end);
     else if (m_kind == 2) params_ok = validate_save_params(params_start, params_end);
     else if (m_kind == 3) params_ok = validate_resume_preview_params(params_start, params_end);
     else if (m_kind == 4) params_ok = validate_export_resume_params(params_start, params_end);
@@ -1384,7 +1383,7 @@ static int64_t choose_folder_impl(const uint8_t *title, size_t title_len, uint8_
     if (SUCCEEDED(IFileOpenDialog_GetOptions(dialog, &options))) {
         IFileOpenDialog_SetOptions(dialog, options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
     }
-    IFileOpenDialog_SetTitle(dialog, wtitle ? wtitle : L"选择档案文件夹");
+    IFileOpenDialog_SetTitle(dialog, wtitle ? wtitle : L"打开加密档案 · 选择档案文件夹");
     free(wtitle);
     hr = IFileOpenDialog_Show(dialog, g_hwnd);
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || hr == E_ABORT) {

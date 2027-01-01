@@ -62,11 +62,7 @@ test "简历会话保存重开、预览与导出真实落盘及失败零损坏" 
         std.sys.Fs.create_dir(out)?
 
         provide { std.sys.Env.Test, FakeDialog, FakeExportDialog, FakeVaultPrompt } {
-            let session = Session.new(app.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
-            let chosen = Session.choose(mut session)
-            match chosen { .Ok { .. } => (), _ => assert false }
+            let session = plaintext_fixture(data, app)?
 
             let person_key = saved_key(Session.save(mut session, SaveValues { body: "林晓华", kind: "人物" }, .None))
             let exp_key = saved_key(Session.save(mut session, SaveValues {
@@ -224,11 +220,7 @@ test "两组采用改为一组试用：简历旧链接待复核、手工修订�
         std.sys.Fs.create_dir(out)?
 
         provide { std.sys.Env.Test, FakeDialog, FakeExportDialog, FakeVaultPrompt } {
-            let session = Session.new(app.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
-            let chosen = Session.choose(mut session)
-            match chosen { .Ok { .. } => (), _ => assert false }
+            let session = plaintext_fixture(data, app)?
 
             let exp_key = saved_key(Session.save(mut session, SaveValues {
                 body: "我整理了交付检查清单，后来两组采用了我的清单。", kind: "经历",
