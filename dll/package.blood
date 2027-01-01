@@ -20,7 +20,6 @@ Package {
             "mylifeos_vault_create",
             "mylifeos_vault_unlock_password",
             "mylifeos_vault_unlock_recovery",
-            "mylifeos_vault_migrate",
             "mylifeos_vault_close",
             "mylifeos_vault_reload",
             "mylifeos_vault_count",

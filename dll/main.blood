@@ -98,9 +98,6 @@ pub layer DesktopVaultPrompt: mylifeos.app.VaultPrompt needs { Host, mylifeos.ap
         Host.show_recovery(recovery_hex) == 1
     }
 
-    fn confirm_warning(title: str, message: str) -> bool {
-        Host.confirm_warning(title, message) == 1
-    }
 }
 
 priv const MAX_SMALL_STRING: u64 = 64u64
@@ -164,7 +161,6 @@ priv enum RequestError {
 priv enum ParsedRequest {
     Choose { id: str },
     VaultCreate { id: str },
-    VaultMigrate { id: str },
     Save { id: str, values: mylifeos.app.SaveValues, previous: Option<str> },
     PlanSave { id: str, batch_id: str, confirmed: bool, items: Vec<mylifeos.app.PlanSaveItemInput> },
     Refresh { id: str },
@@ -278,12 +274,9 @@ priv fn parse_request(req: [u8]) -> Result<ParsedRequest, RequestError> {
         if params.len() != 0u64 { return .Err(RequestError.BadParams) }
         return .Ok(ParsedRequest.Refresh { id })
     }
-    if method == "vault_create" || method == "vault_migrate" {
+    if method == "vault_create" {
         if params.len() != 0u64 { return .Err(RequestError.BadParams) }
-        if method == "vault_create" {
-            return .Ok(ParsedRequest.VaultCreate { id: id.clone() })
-        }
-        return .Ok(ParsedRequest.VaultMigrate { id: id.clone() })
+        return .Ok(ParsedRequest.VaultCreate { id })
     }
     if method == "plan_save" {
         if params.len() != 3u64 { return .Err(RequestError.BadParams) }
@@ -593,10 +586,6 @@ priv fn dispatch(
         },
         ParsedRequest.VaultCreate { id } => {
             let outcome = mylifeos.app.Session.create_vault_pending(session)
-            let _ = deliver_choose(id, move outcome, mut session)
-        },
-        ParsedRequest.VaultMigrate { id } => {
-            let outcome = mylifeos.app.Session.migrate_vault_pending(session)
             let _ = deliver_choose(id, move outcome, mut session)
         },
         ParsedRequest.Save { id, values, previous } => match mylifeos.app.Session.save(mut session, values, previous) {

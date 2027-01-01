@@ -157,8 +157,8 @@ EXPORTS
     $callsPath = Join-Path $harness 'calls.log'
     $calls = if (Test-Path -LiteralPath $callsPath) { @(Get-Content -LiteralPath $callsPath -Encoding utf8) } else { @() }
     $callSet = @($calls)
-    $rejectedIds = @('bad-unknown', 'bad-body-type', 'bad-prev-type', 'bad-link-type', 'bad-nul', 'bad-extra', 'big-body', 'reenter-second', 'wrong-origin-1', 'bad-preview-params', 'bad-export-params', 'bad-plan-empty', 'bad-plan-uid', 'bad-plan-upper-uid', 'bad-plan-extra-item', 'bad-plan-confirmed-type', 'bad-plan-missing-links', 'bad-plan-top-extra', 'bad-plan-item-id', 'bad-refresh-params', 'bad-vault-create-params', 'bad-vault-migrate-params')
-    $expectedIds = @('ok-choose-1', 'reordered-1', 'big-snapshot-1', 'over64-snapshot-1', 'after-big-save', 'trap-choose-1', 'trap-save-1', 'trap-plan-save-1', 'ok-plan-1', 'ok-refresh-1', 'after-trap-1', 'double-respond-1', 'reenter-first', 'ok-vault-create', 'ok-vault-migrate')
+    $rejectedIds = @('bad-unknown', 'bad-body-type', 'bad-prev-type', 'bad-link-type', 'bad-nul', 'bad-extra', 'big-body', 'reenter-second', 'wrong-origin-1', 'bad-preview-params', 'bad-export-params', 'bad-plan-empty', 'bad-plan-uid', 'bad-plan-upper-uid', 'bad-plan-extra-item', 'bad-plan-confirmed-type', 'bad-plan-missing-links', 'bad-plan-top-extra', 'bad-plan-item-id', 'bad-refresh-params', 'bad-vault-create-params', 'bad-vault-migrate-params', 'bad-vault-migrate')
+    $expectedIds = @('ok-choose-1', 'reordered-1', 'big-snapshot-1', 'over64-snapshot-1', 'after-big-save', 'trap-choose-1', 'trap-save-1', 'trap-plan-save-1', 'ok-plan-1', 'ok-refresh-1', 'after-trap-1', 'double-respond-1', 'reenter-first', 'ok-vault-create')
     $doubleRc = if (Test-Path -LiteralPath (Join-Path $harness 'double_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'double_rc.txt') -Raw).Trim() } else { 0 }
     $bigRc = if (Test-Path -LiteralPath (Join-Path $harness 'big_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'big_rc.txt') -Raw).Trim() } else { -99 }
     $over64Rc = if (Test-Path -LiteralPath (Join-Path $harness 'over64_rc.txt')) { [int](Get-Content -LiteralPath (Join-Path $harness 'over64_rc.txt') -Raw).Trim() } else { -99 }
@@ -224,7 +224,7 @@ EXPORTS
     $coreApp = Join-Path $coreDir 'app'
     New-Item -ItemType Directory -Path $coreApp -Force | Out-Null
     $coreExe = Join-Path $coreApp 'MyLifeOS.exe'
-    & $clang -O2 -std=c11 -D_CRT_SECURE_NO_WARNINGS '-Wl,/export:mylifeos_host_respond' '-Wl,/export:mylifeos_host_choose_folder' '-Wl,/export:mylifeos_host_confirm_create' '-Wl,/export:mylifeos_host_save_file' (Join-Path $Root 'scripts\bridge-harness\core_rollback_test.c') -ladvapi32 -luser32 -o $coreExe
+    & $clang -O2 -std=c11 -D_CRT_SECURE_NO_WARNINGS '-Wl,/export:mylifeos_host_respond' '-Wl,/export:mylifeos_host_choose_folder' '-Wl,/export:mylifeos_host_confirm_create' '-Wl,/export:mylifeos_host_save_file' (Join-Path $Root 'scripts\bridge-harness\core_rollback_test.c') (Join-Path $Root 'vendor\vault.lib') (Join-Path $Root 'vendor\argon2.lib') -lbcrypt -lnormaliz -ladvapi32 -luser32 -o $coreExe
     if ($LASTEXITCODE -ne 0) { throw '编译 core_rollback_test.c 失败' }
     Copy-Item -LiteralPath $prodDll -Destination (Join-Path $coreApp 'webview_core.dll') -Force
     Copy-Item -LiteralPath $prodGuide -Destination (Join-Path $coreApp '档案格式.md') -Force

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../native/vault.h"
 
 typedef int32_t (*handle_request_fn)(const uint8_t *req, size_t len, const uint8_t *app_root, size_t app_root_len, uint64_t *state);
 
@@ -55,7 +56,6 @@ int64_t mylifeos_host_save_file(const uint8_t *suggest, size_t suggest_len, uint
     return (int64_t)n;
 }
 
-static char g_choose_src[2048] = "";
 static char g_choose_dst[2048] = "";
 static char g_password_in[2048] = "";
 static char g_recovery_in[256] = "";
@@ -72,11 +72,8 @@ static char g_last_warn_message[8192] = "";
 static wchar_t g_guide_src_w[2048] = L"";
 
 __declspec(dllexport) int64_t mylifeos_host_choose_dir(const uint8_t *title, size_t title_len, uint8_t *out, size_t out_len) {
-    char t[512];
-    size_t tn = title_len < sizeof(t) - 1u ? title_len : sizeof(t) - 1u;
-    if (title && tn) memcpy(t, title, tn);
-    t[tn] = '\0';
-    const char *path = strstr(t, "源目录") ? g_choose_src : g_choose_dst;
+    (void)title; (void)title_len;
+    const char *path = g_choose_dst;
     size_t n = strlen(path);
     if (n == 0u) return 0;
     if (n > out_len) return -2;
@@ -132,6 +129,25 @@ static void seed_plain_guide_w(const wchar_t *dir) {
 static int wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
     return n > 0 ? n - 1 : 0;
+}
+
+static int count_files_all(const wchar_t *dir);
+static int vault_layout_ok(const wchar_t *dir);
+
+static int count_vault_records(const wchar_t *dir) {
+    // These fixtures contain only the header, guide and one object per record version.
+    return vault_layout_ok(dir) ? count_files_all(dir) - 2 : -1;
+}
+
+static int seed_vault(const wchar_t *dir) {
+    char path[2048];
+    int n = wide_to_utf8(dir, path, sizeof(path));
+    const char *guide = "# MyLifeOS 档案 · 第 1 版\n\n桥接测试\n";
+    strcpy(g_password_in, "fixture-vault-password");
+    int64_t h = mylifeos_vault_create((uint8_t *)path, n, (uint8_t *)g_password_in, strlen(g_password_in),
+        (const uint8_t *)guide, strlen(guide), (uint8_t *)g_recovery_in, 64);
+    if (h <= 0) return 0;
+    return mylifeos_vault_close(h) == 0;
 }
 
 static int count_record_files(const wchar_t *dir) {
@@ -225,7 +241,7 @@ static int send_save_custom(handle_request_fn fn, const char *id, const char *ki
 
 static int achievement_bridge_flow(handle_request_fn fn, const wchar_t *dir_ach, const char *app_utf8, uint64_t *state, int *subchecks, int *file_delta_after_reject) {
     CreateDirectoryW(dir_ach, NULL);
-    seed_plain_guide_w(dir_ach);
+    if (!seed_vault(dir_ach)) return 0;
     char ach_utf8[2048];
     wide_to_utf8(dir_ach, ach_utf8, sizeof(ach_utf8));
     strncpy(g_choose_path, ach_utf8, sizeof(g_choose_path) - 1u);
@@ -262,23 +278,10 @@ static int achievement_bridge_flow(handle_request_fn fn, const wchar_t *dir_ach,
             && strstr(g_last, pat_lk) != NULL);
     }
 
-    wchar_t pat1[2200];
-    _snwprintf(pat1, 2200, L"%ls\\*.md", dir_ach);
-    WIN32_FIND_DATAW fd;
-    int files_before = 0;
-    HANDLE h = FindFirstFileW(pat1, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do { if (wcscmp(fd.cFileName, L"档案格式.md") != 0) files_before++; } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
+    int files_before = count_files_all(dir_ach);
     int reject_ok = (send_save_custom(fn, "ach-bad", "项目", "【MyLifeOS 成果整理 v1】\n- 个人行动：坏格式", links1, NULL, app_utf8, state) == 0
         && g_last && strstr(g_last, "\"ok\":false") && strstr(g_last, "成果整理格式无效"));
-    int files_after = 0;
-    h = FindFirstFileW(pat1, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do { if (wcscmp(fd.cFileName, L"档案格式.md") != 0) files_after++; } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
+    int files_after = count_files_all(dir_ach);
     *file_delta_after_reject = files_after - files_before;
 
     char links2[128];
@@ -399,7 +402,7 @@ static int resume_bridge_flow(handle_request_fn fn, const wchar_t *base, const w
     _snwprintf(dir_r, 2048, L"%ls\\dataResume", base);
     _snwprintf(dir_e, 2048, L"%ls\\dataExport", base);
     CreateDirectoryW(dir_r, NULL);
-    seed_plain_guide_w(dir_r);
+    if (!seed_vault(dir_r)) return 0;
     CreateDirectoryW(dir_e, NULL);
     char dir_r_utf8[2048], dir_e_utf8[2048], target_utf8[2400];
     wide_to_utf8(dir_r, dir_r_utf8, sizeof(dir_r_utf8));
@@ -551,10 +554,24 @@ static int file_absent_leaf(const wchar_t *dir, const wchar_t *leaf) {
     return file_absent_w(full);
 }
 
-static long read_leaf_bytes(const wchar_t *dir, const wchar_t *leaf, char *buf, size_t cap) {
-    wchar_t full[2400];
-    _snwprintf(full, 2400, L"%ls\\%ls", dir, leaf);
-    return read_file_bytes(full, buf, cap);
+static long read_plan_record(const char *dir, const char *leaf, char *buf, size_t cap) {
+    int64_t h = mylifeos_vault_unlock_recovery((const uint8_t *)dir, strlen(dir), (uint8_t *)g_recovery_in, 64);
+    if (h <= 0) return -1;
+    long result = -1;
+    int64_t count = mylifeos_vault_count(h);
+    for (int64_t i = 0; i < count; i++) {
+        uint8_t name[128];
+        int64_t n = mylifeos_vault_name(h, i, name, sizeof(name));
+        if (n != (int64_t)strlen(leaf) || memcmp(name, leaf, n)) continue;
+        int64_t len = mylifeos_vault_data(h, i, (uint8_t *)buf, cap - 1);
+        if (len > 0 && len < (int64_t)cap) {
+            buf[len] = '\0';
+            result = (long)len;
+        }
+        break;
+    }
+    mylifeos_vault_close(h);
+    return result;
 }
 
 static size_t count_substr_c(const char *s, const char *needle) {
@@ -589,7 +606,7 @@ static int plan_bridge_flow(handle_request_fn fn, const wchar_t *base, uint64_t 
     wchar_t dir_p[2048];
     _snwprintf(dir_p, 2048, L"%ls\\dataPlan", base);
     CreateDirectoryW(dir_p, NULL);
-    seed_plain_guide_w(dir_p);
+    if (!seed_vault(dir_p)) return 0;
     char dir_p_utf8[2048];
     wide_to_utf8(dir_p, dir_p_utf8, sizeof(dir_p_utf8));
 
@@ -612,14 +629,14 @@ static int plan_bridge_flow(handle_request_fn fn, const wchar_t *base, uint64_t 
     plan_item_json("badm", "5555555555555555", "项目", "", bad_m_body, "[]", ibad, sizeof(ibad));
     snprintf(all4, sizeof(all4), "%s,%s,%s,%s", ig, ip, im, ia);
 
-    int ok_choose = (call_method_json(fn, "pl-c0", "choose", "{}", app_utf8, &sp) == 0 && g_last && strstr(g_last, "\"ok\":true") && count_record_files(dir_p) == 0);
+    int ok_choose = (call_method_json(fn, "pl-c0", "choose", "{}", app_utf8, &sp) == 0 && g_last && strstr(g_last, "\"ok\":true") && count_vault_records(dir_p) == 0);
     sub[0] = ok_choose ? 1 : 0;
 
     send_plan_batch_c(fn, "pl-unconf", "b-unconf", 0, ig, app_utf8, &sp);
-    int unconf_ok = (g_last && strstr(g_last, "\"ok\":false") && strstr(g_last, "未确认") && count_record_files(dir_p) == 0);
+    int unconf_ok = (g_last && strstr(g_last, "\"ok\":false") && strstr(g_last, "未确认") && count_vault_records(dir_p) == 0);
     snprintf(tmp, sizeof(tmp), "%s,%s", ig, ibad);
     send_plan_batch_c(fn, "pl-badpre", "b-badpre", 1, tmp, app_utf8, &sp);
-    int badpre_ok = (g_last && strstr(g_last, "\"ok\":false") && count_record_files(dir_p) == 0);
+    int badpre_ok = (g_last && strstr(g_last, "\"ok\":false") && count_vault_records(dir_p) == 0);
     sub[1] = (unconf_ok && badpre_ok) ? 1 : 0;
 
     send_plan_batch_c(fn, "pl-valid1", "b-valid1", 1, all4, app_utf8, &sp);
@@ -628,12 +645,12 @@ static int plan_bridge_flow(handle_request_fn fn, const wchar_t *base, uint64_t 
         && item_slice_has(g_last, "p", "\"ok\":true") && item_slice_has(g_last, "p", "\"key\":\"2222222222222222.1\"")
         && item_slice_has(g_last, "m", "\"ok\":true") && item_slice_has(g_last, "m", "\"key\":\"3333333333333333.1\"")
         && item_slice_has(g_last, "a", "\"ok\":true") && item_slice_has(g_last, "a", "\"key\":\"4444444444444444.1\"")
-        && count_record_files(dir_p) == 4);
+        && count_vault_records(dir_p) == 4);
     sub[2] = valid_ok ? 1 : 0;
 
     char file_p[8192], file_a[8192];
-    long np = read_leaf_bytes(dir_p, L"2222222222222222.1.md", file_p, sizeof(file_p));
-    long na = read_leaf_bytes(dir_p, L"4444444444444444.1.md", file_a, sizeof(file_a));
+    long np = read_plan_record(dir_p_utf8, "2222222222222222.1.md", file_p, sizeof(file_p));
+    long na = read_plan_record(dir_p_utf8, "4444444444444444.1.md", file_a, sizeof(file_a));
     sub[3] = (np > 0 && na > 0 && strstr(file_p, "- 上级：1111111111111111.1") && strstr(file_p, "[1111111111111111.1](1111111111111111.1.md)")
         && strstr(file_a, "3333333333333333.1") && strstr(file_a, "- 重点：桥测试行动")) ? 1 : 0;
 
@@ -645,12 +662,12 @@ static int plan_bridge_flow(handle_request_fn fn, const wchar_t *base, uint64_t 
     int partial_ok = (g_last && strstr(g_last, "\"ok\":true")
         && item_slice_has(g_last, "gB", "\"ok\":true") && item_slice_has(g_last, "gB", "\"key\":\"55555555555555aa.1\"")
         && item_slice_has(g_last, "mB", "\"ok\":false") && item_slice_has(g_last, "aB", "\"ok\":false")
-        && count_record_files(dir_p) == 5
-        && file_absent_leaf(dir_p, L"66666666666666bb.1.md") && file_absent_leaf(dir_p, L"77777777777777cc.1.md"));
+        && count_vault_records(dir_p) == 5
+        && !strstr(g_last, "\"key\":\"66666666666666bb.1\"") && !strstr(g_last, "\"key\":\"77777777777777cc.1\""));
     sub[4] = partial_ok ? 1 : 0;
 
     char gB_before[8192], gB_after[8192];
-    long nBefore5 = read_leaf_bytes(dir_p, L"55555555555555aa.1.md", gB_before, sizeof(gB_before));
+    long nBefore5 = read_plan_record(dir_p_utf8, "55555555555555aa.1.md", gB_before, sizeof(gB_before));
     plan_item_json("mB", "66666666666666bb", "项目", "", m_body, "[\"2222222222222222.1\"]", i6fix, sizeof(i6fix));
     snprintf(tmp, sizeof(tmp), "%s,%s,%s", i5, i6fix, i7);
     send_plan_batch_c(fn, "pl-retry1", "b-partial", 1, tmp, app_utf8, &sp);
@@ -658,27 +675,25 @@ static int plan_bridge_flow(handle_request_fn fn, const wchar_t *base, uint64_t 
         && item_slice_has(g_last, "gB", "\"reused\":true")
         && item_slice_has(g_last, "mB", "\"ok\":true") && item_slice_has(g_last, "mB", "\"reused\":false") && item_slice_has(g_last, "mB", "\"key\":\"66666666666666bb.1\"")
         && item_slice_has(g_last, "aB", "\"ok\":true") && item_slice_has(g_last, "aB", "\"key\":\"77777777777777cc.1\"")
-        && count_record_files(dir_p) == 7);
-    long nAfter5 = read_leaf_bytes(dir_p, L"55555555555555aa.1.md", gB_after, sizeof(gB_after));
+        && count_vault_records(dir_p) == 7);
+    long nAfter5 = read_plan_record(dir_p_utf8, "55555555555555aa.1.md", gB_after, sizeof(gB_after));
     int gB_unchanged = (nBefore5 > 0 && nBefore5 == nAfter5 && memcmp(gB_before, gB_after, (size_t)nBefore5) == 0);
     sub[5] = (retry1_ok && gB_unchanged) ? 1 : 0;
 
     send_plan_batch_c(fn, "pl-retry2", "b-partial", 1, tmp, app_utf8, &sp);
     int again_ok = (g_last && item_slice_has(g_last, "gB", "\"reused\":true") && item_slice_has(g_last, "mB", "\"reused\":true") && item_slice_has(g_last, "aB", "\"reused\":true")
-        && count_record_files(dir_p) == 7 && file_absent_leaf(dir_p, L"55555555555555aa.2.md")
-        && file_absent_leaf(dir_p, L"66666666666666bb.2.md") && file_absent_leaf(dir_p, L"77777777777777cc.2.md")
-        && file_absent_leaf(dir_p, L"1111111111111111.2.md"));
+        && count_vault_records(dir_p) == 7 && !strstr(g_last, ".2\""));
     sub[6] = again_ok ? 1 : 0;
 
     call_method_json(fn, "pl-refresh1", "refresh", "{}", app_utf8, &sp);
-    int refresh_ok = (g_last && strstr(g_last, "\"ok\":true") && count_record_files(dir_p) == 7);
+    int refresh_ok = (g_last && strstr(g_last, "\"ok\":true") && count_vault_records(dir_p) == 7);
     call_method_json(fn, "pl-refresh-bad", "refresh", "{\"extra\":1}", app_utf8, &sp);
     refresh_ok = refresh_ok && (g_last && strstr(g_last, "\"ok\":false"));
     uint64_t extState = 0;
     call_method_json(fn, "pl-ext-choose", "choose", "{}", app_utf8, &extState);
     send_save_custom(fn, "pl-ext-save", "经历", "外部新写入规划测试经历", "[]", NULL, app_utf8, &extState);
     call_method_json(fn, "pl-refresh2", "refresh", "{}", app_utf8, &sp);
-    refresh_ok = refresh_ok && (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "外部新写入规划测试经历") && count_record_files(dir_p) == 8);
+    refresh_ok = refresh_ok && (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "外部新写入规划测试经历") && count_vault_records(dir_p) == 8);
     sub[7] = refresh_ok ? 1 : 0;
 
     uint64_t freshState = 0;
@@ -693,7 +708,7 @@ static int plan_bridge_flow(handle_request_fn fn, const wchar_t *base, uint64_t 
     const char *bdata1 = g_last ? strstr(g_last, "\"data\":") : NULL;
     int outer_same = (outer_state_valid && g_last && strstr(g_last, "\"ok\":true") && bdata1 && strcmp(bdata1, outer_snap0) == 0) ? 1 : 0;
     free(outer_snap0);
-    sub[9] = (outer_same && count_record_files(dir_p) == 8) ? 1 : 0;
+    sub[9] = (outer_same && count_vault_records(dir_p) == 8) ? 1 : 0;
 
     for (int i = 0; i < 10; i++) if (!sub[i]) return 0;
     return 1;
@@ -710,7 +725,6 @@ static void reset_vault_prompts(void) {
     g_unlock_mode = 1;
     g_password_in[0] = '\0';
     g_recovery_in[0] = '\0';
-    g_choose_src[0] = '\0';
     g_choose_dst[0] = '\0';
 }
 
@@ -825,28 +839,24 @@ static void set_choose_path_w(const wchar_t *dir) {
 }
 
 struct VaultChecks {
-    int empty_no_plain, legacy_open_marked, create, write_rev_link, plan_save, disk_no_plain;
-    int pwd_reopen, rec_unlock, wrong_pw_keep, switch_clean, migrate_ok, migrate_src_same;
-    int migrate_precheck, create_refusal, export_guard, tamper_fail_closed, ufeff_pw, close_core;
+    int empty_no_plain, legacy_rejected, create, write_rev_link, plan_save, disk_no_plain;
+    int pwd_reopen, rec_unlock, wrong_pw_keep, switch_clean;
+    int migration_rejected, create_refusal, export_guard, tamper_fail_closed, ufeff_pw, close_core;
 };
 
 static int vault_bridge_flow(handle_request_fn fn, vault_close_core_fn close_core, uint64_t *main_state, const wchar_t *base, const char *app_utf8, char *out_json, size_t out_cap) {
     struct VaultChecks c;
     memset(&c, 0, sizeof(c));
-    wchar_t v1[2048], v2[2048], msrc[2048], mdst[2048], mdst2[2048], exp_out[2048], dir_e[2048], vc_refuse[2048], bad_src[2048], bad_dst[2048], v_ufeff[2048];
+    wchar_t v1[2048], v2[2048], msrc[2048], exp_out[2048], dir_e[2048], vc_refuse[2048], v_ufeff[2048];
     _snwprintf(v1, 2048, L"%ls\\v1", base);
     _snwprintf(v2, 2048, L"%ls\\v2", base);
     _snwprintf(msrc, 2048, L"%ls\\msrc", base);
-    _snwprintf(mdst, 2048, L"%ls\\mdst", base);
-    _snwprintf(mdst2, 2048, L"%ls\\mdst2", base);
     _snwprintf(exp_out, 2048, L"%ls\\exp_out", base);
     _snwprintf(dir_e, 2048, L"%ls\\emptyDir", base);
     _snwprintf(vc_refuse, 2048, L"%ls\\vcRefuse", base);
-    _snwprintf(bad_src, 2048, L"%ls\\badSrc", base);
-    _snwprintf(bad_dst, 2048, L"%ls\\badDst", base);
     _snwprintf(v_ufeff, 2048, L"%ls\\vUfeff", base);
-    wchar_t *dirs[] = { v1, v2, msrc, mdst, mdst2, exp_out, dir_e, vc_refuse, bad_src, bad_dst, v_ufeff };
-    for (int i = 0; i < 11; i++) CreateDirectoryW(dirs[i], NULL);
+    wchar_t *dirs[] = { v1, v2, msrc, exp_out, dir_e, vc_refuse, v_ufeff };
+    for (int i = 0; i < _countof(dirs); i++) CreateDirectoryW(dirs[i], NULL);
 
     uint64_t st_tmp = 0;
     set_choose_path_w(dir_e);
@@ -858,10 +868,7 @@ static int vault_bridge_flow(handle_request_fn fn, vault_close_core_fn close_cor
     seed_plain_guide_w(msrc);
     set_choose_path_w(msrc);
     call_method_json(fn, "v-leg-choose", "choose", "{}", app_utf8, &st_tmp);
-    int leg_marked = (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"encrypted\":false")) ? 1 : 0;
-    send_save_custom(fn, "v-leg-save", "经历", "我编写桥接迁移清单，两组采用 SRC_C_PLAIN_SECRET_123", "[]", NULL, app_utf8, &st_tmp);
-    char exp_src_key[64] = "";
-    int got_src_key = extract_selected_key(exp_src_key, sizeof(exp_src_key));
+    int leg_blocked = g_last && strstr(g_last, "\"ok\":false") && count_files_all(msrc) == 1;
     close_core(&st_tmp);
     st_tmp = 0;
 
@@ -877,22 +884,13 @@ static int vault_bridge_flow(handle_request_fn fn, vault_close_core_fn close_cor
     call_method_json(fn, "v-mix-choose", "choose", "{}", app_utf8, &st_mix);
     int mix_blocked = g_last && strstr(g_last, "\"ok\":false") && count_record_files(mix_dir) == 0 && count_files_all(mix_dir) == 2;
     close_core(&st_mix);
-    c.legacy_open_marked = leg_marked && mix_blocked && count_files_all(mix_dir) == 2;
-
-    wchar_t src_rec_name[128], src_rec_leaf[140];
-    MultiByteToWideChar(CP_UTF8, 0, exp_src_key, -1, src_rec_name, 128);
-    _snwprintf(src_rec_leaf, 140, L"%ls.md", src_rec_name);
-    char *src_rec_before = (char *)malloc(16384u);
-    char *src_guide_before = (char *)malloc(16384u);
-    long src_rec_len_before = (got_src_key && src_rec_before) ? read_leaf_bytes(msrc, src_rec_leaf, src_rec_before, 16384u) : -1;
-    long src_guide_len_before = src_guide_before ? read_leaf_bytes(msrc, L"档案格式.md", src_guide_before, 16384u) : -1;
-    int src_md_before = count_record_files(msrc);
+    c.legacy_rejected = leg_blocked && mix_blocked;
 
     const char *pw1 = "原生桥接密码 Alpha-2026";
     const char *pw2 = "第二加密库密码 Beta-2026";
     reset_vault_prompts();
-    char v1_u[2048], v2_u[2048], mdst_u[2048];
-    wide_to_utf8(v1, v1_u, sizeof(v1_u)); wide_to_utf8(v2, v2_u, sizeof(v2_u)); wide_to_utf8(mdst, mdst_u, sizeof(mdst_u));
+    char v1_u[2048], v2_u[2048];
+    wide_to_utf8(v1, v1_u, sizeof(v1_u)); wide_to_utf8(v2, v2_u, sizeof(v2_u));
 
     // Create A on main_state
     strncpy(g_choose_dst, v1_u, sizeof(g_choose_dst) - 1u);
@@ -979,51 +977,15 @@ static int vault_bridge_flow(handle_request_fn fn, vault_close_core_fn close_cor
     c.switch_clean = (switched_b && g_last && strstr(g_last, "\"ok\":true") &&
         count_files_all(v2) == v2_nb2 + 1 && count_files_all(v1) == v1_nb2) ? 1 : 0;
 
-    // Migration from legacy source to another empty dir
-    reset_vault_prompts();
-    char msrc_u[2048]; wide_to_utf8(msrc, msrc_u, sizeof(msrc_u));
-    strncpy(g_choose_src, msrc_u, sizeof(g_choose_src) - 1u);
-    strncpy(g_choose_dst, mdst_u, sizeof(g_choose_dst) - 1u);
-    char mig_pw[] = "迁移桥接密码 Migrate-2026";
-    strncpy(g_password_in, mig_pw, sizeof(g_password_in) - 1u);
-    int pw_calls_b = g_pw_prompt_calls;
+    set_choose_path_w(msrc);
+    call_method_json(fn, "v-legacy-switch", "choose", "{}", app_utf8, main_state);
+    int rejected = g_last && strstr(g_last, "\"ok\":false");
+    int prompts = g_pw_prompt_calls;
+    wide_to_utf8(msrc, g_choose_dst, sizeof(g_choose_dst));
+    call_method_json(fn, "v-create-nonempty", "vault_create", "{}", app_utf8, main_state);
+    rejected = rejected && g_last && strstr(g_last, "\"ok\":false") && g_pw_prompt_calls == prompts;
     call_method_json(fn, "v-migrate", "vault_migrate", "{}", app_utf8, main_state);
-    c.migrate_ok = (g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"encrypted\":true") &&
-        strstr(g_last, "\"folder\":\"mdst\"") && strstr(g_last, "SRC_C_PLAIN_SECRET_123") && vault_layout_ok(mdst)) ? 1 : 0;
-
-    char rbuf[16384], gbuf[16384];
-    long rn = read_leaf_bytes(msrc, src_rec_leaf, rbuf, sizeof(rbuf));
-    long gn = read_leaf_bytes(msrc, L"档案格式.md", gbuf, sizeof(gbuf));
-    wchar_t mlv_check[2400]; _snwprintf(mlv_check, 2400, L"%ls\\vault.mlv", msrc);
-    c.migrate_src_same = (src_rec_len_before >= 0 && rn == src_rec_len_before && memcmp(rbuf, src_rec_before, (size_t)rn) == 0 &&
-        src_guide_len_before >= 0 && gn == src_guide_len_before && memcmp(gbuf, src_guide_before, (size_t)gn) == 0 &&
-        count_record_files(msrc) == src_md_before && file_absent_w(mlv_check) &&
-        g_pw_prompt_calls == pw_calls_b + 1 && strstr(g_last_warn_message, "明文") != NULL) ? 1 : 0;
-
-    // Precheck before password prompt: bad source app validation, overlap/non-empty target, warning cancel
-    seed_plain_guide_w(bad_src);
-    wchar_t bad_rec_w[2400]; _snwprintf(bad_rec_w, 2400, L"%ls\\0123456789abcdef.1.md", bad_src);
-    write_small_file_w(bad_rec_w, "# broken record body");
-    char bad_src_u[2048], bad_dst_u[2048], mdst2_u[2048];
-    wide_to_utf8(bad_src, bad_src_u, sizeof(bad_src_u));
-    wide_to_utf8(bad_dst, bad_dst_u, sizeof(bad_dst_u));
-    wide_to_utf8(mdst2, mdst2_u, sizeof(mdst2_u));
-    pw_calls_b = g_pw_prompt_calls;
-    strncpy(g_choose_src, bad_src_u, sizeof(g_choose_src) - 1u);
-    strncpy(g_choose_dst, bad_dst_u, sizeof(g_choose_dst) - 1u);
-    call_method_json(fn, "v-mig-badsrc", "vault_migrate", "{}", app_utf8, main_state);
-    int bad_src_ok = g_last && strstr(g_last, "\"ok\":false") && g_pw_prompt_calls == pw_calls_b && count_files_all(bad_dst) == 0;
-
-    pw_calls_b = g_pw_prompt_calls;
-    g_warn_ok = 0;
-    strncpy(g_choose_src, msrc_u, sizeof(g_choose_src) - 1u);
-    strncpy(g_choose_dst, mdst2_u, sizeof(g_choose_dst) - 1u);
-    call_method_json(fn, "v-mig-cancel", "vault_migrate", "{}", app_utf8, main_state);
-    int cancel_ok = g_last && strstr(g_last, "\"data\":null") && g_pw_prompt_calls == pw_calls_b && count_files_all(mdst2) == 0;
-    g_warn_ok = 1;
-    int mdst_n_b = count_files_all(mdst);
-    send_save_custom(fn, "v-after-mig-cancel", "经历", "STILL_ON_MDST_MARK", "[]", NULL, app_utf8, main_state);
-    c.migrate_precheck = (bad_src_ok && cancel_ok && count_files_all(mdst) == mdst_n_b + 1 && count_files_all(mdst2) == 0) ? 1 : 0;
+    c.migration_rejected = rejected && g_last && strstr(g_last, "\"ok\":false") && count_files_all(msrc) == 1;
 
     // Refuse recovery offline-save on create: show once, fail, keep old session, close handle
     char vc_refuse_u[2048]; wide_to_utf8(vc_refuse, vc_refuse_u, sizeof(vc_refuse_u));
@@ -1034,8 +996,8 @@ static int vault_bridge_flow(handle_request_fn fn, vault_close_core_fn close_cor
     call_method_json(fn, "v-create-refuse", "vault_create", "{}", app_utf8, main_state);
     int refused_ok = g_last && strstr(g_last, "\"ok\":false") && g_show_recovery_calls == rec_calls_b + 1;
     g_save_recovery_ok = 1;
-    call_method_json(fn, "v-refresh-mdts", "refresh", "{}", app_utf8, main_state);
-    c.create_refusal = (refused_ok && g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"folder\":\"mdst\"")) ? 1 : 0;
+    call_method_json(fn, "v-refresh-b", "refresh", "{}", app_utf8, main_state);
+    c.create_refusal = (refused_ok && g_last && strstr(g_last, "\"ok\":true") && strstr(g_last, "\"folder\":\"v2\"")) ? 1 : 0;
 
     // Resume export: blocked inside current vault, cancellable & risk-acknowledged outside
     set_choose_path_w(v1); g_unlock_mode = 1; strncpy(g_password_in, pw1, sizeof(g_password_in) - 1u);
@@ -1140,19 +1102,18 @@ static int vault_bridge_flow(handle_request_fn fn, vault_close_core_fn close_cor
         g_last && strstr(g_last, "\"ok\":false") && count_record_files(v1) == 0) ? 1 : 0;
     close_core(main_state);
 
-    free(src_rec_before); free(src_guide_before);
-    int total = c.empty_no_plain + c.legacy_open_marked + c.create + c.write_rev_link + c.plan_save + c.disk_no_plain +
-        c.pwd_reopen + c.rec_unlock + c.wrong_pw_keep + c.switch_clean + c.migrate_ok + c.migrate_src_same +
-        c.migrate_precheck + c.create_refusal + c.export_guard + c.tamper_fail_closed + c.ufeff_pw + c.close_core;
+    int total = c.empty_no_plain + c.legacy_rejected + c.create + c.write_rev_link + c.plan_save + c.disk_no_plain +
+        c.pwd_reopen + c.rec_unlock + c.wrong_pw_keep + c.switch_clean +
+        c.migration_rejected + c.create_refusal + c.export_guard + c.tamper_fail_closed + c.ufeff_pw + c.close_core;
     snprintf(out_json, out_cap,
-        "\"vault\":{\"emptyNoPlain\":%s,\"legacyMarkedAndMixRejected\":%s,\"create\":%s,\"writeRevLink\":%s,\"planSave\":%s,\"diskNoPlain\":%s,\"pwdReopen\":%s,\"recUnlock\":%s,\"wrongPwKeep\":%s,\"switchClean\":%s,\"migrateOk\":%s,\"migrateSrcSame\":%s,\"migratePrecheck\":%s,\"createRefusal\":%s,\"exportGuard\":%s,\"tamperFailClosed\":%s,\"ufeffPw\":%s,\"closeCore\":%s}",
-        c.empty_no_plain ? "true" : "false", c.legacy_open_marked ? "true" : "false", c.create ? "true" : "false",
+        "\"vault\":{\"emptyNoPlain\":%s,\"legacyAndMixRejected\":%s,\"create\":%s,\"writeRevLink\":%s,\"planSave\":%s,\"diskNoPlain\":%s,\"pwdReopen\":%s,\"recUnlock\":%s,\"wrongPwKeep\":%s,\"switchClean\":%s,\"migrationRejected\":%s,\"createRefusal\":%s,\"exportGuard\":%s,\"tamperFailClosed\":%s,\"ufeffPw\":%s,\"closeCore\":%s}",
+        c.empty_no_plain ? "true" : "false", c.legacy_rejected ? "true" : "false", c.create ? "true" : "false",
         c.write_rev_link ? "true" : "false", c.plan_save ? "true" : "false", c.disk_no_plain ? "true" : "false",
         c.pwd_reopen ? "true" : "false", c.rec_unlock ? "true" : "false", c.wrong_pw_keep ? "true" : "false",
-        c.switch_clean ? "true" : "false", c.migrate_ok ? "true" : "false", c.migrate_src_same ? "true" : "false",
-        c.migrate_precheck ? "true" : "false", c.create_refusal ? "true" : "false", c.export_guard ? "true" : "false",
+        c.switch_clean ? "true" : "false",
+        c.migration_rejected ? "true" : "false", c.create_refusal ? "true" : "false", c.export_guard ? "true" : "false",
         c.tamper_fail_closed ? "true" : "false", c.ufeff_pw ? "true" : "false", c.close_core ? "true" : "false");
-    return total == 18;
+    return total == 16;
 }
 
 int main(void) {
@@ -1176,8 +1137,8 @@ int main(void) {
     _snwprintf(dll_path, 2048, L"%ls\\webview_core.dll", app_dir);
     CreateDirectoryW(dir_a, NULL);
     CreateDirectoryW(dir_b, NULL);
-    seed_plain_guide_w(dir_a);
-    seed_plain_guide_w(dir_b);
+    if (!seed_vault(dir_a)) return 1;
+    if (!seed_vault(dir_b)) return 1;
     HMODULE mod = LoadLibraryW(dll_path);
     if (!mod) {
         printf("{\"passed\":false,\"error\":\"load dll failed %lu\"}\n", (unsigned long)GetLastError());
@@ -1199,7 +1160,7 @@ int main(void) {
     g_respond_rc = 0;
     const char *c1 = "{\"id\":\"c1\",\"method\":\"choose\",\"params\":{}}";
     int32_t rc1 = call_req(handle, c1, strlen(c1), app_utf8, &state);
-    int choose_a = (rc1 == 0 && g_respond_calls == 1 && g_last && strstr(g_last, "\"ok\":true") && count_record_files(dir_a) == 0);
+    int choose_a = (rc1 == 0 && g_respond_calls == 1 && g_last && strstr(g_last, "\"ok\":true") && count_vault_records(dir_a) == 0);
 
     strncpy(g_choose_path, b_utf8, sizeof(g_choose_path) - 1u);
     g_respond_rc = -1;
@@ -1210,7 +1171,7 @@ int main(void) {
 
     const char *s1 = "{\"id\":\"s1\",\"method\":\"save\",\"params\":{\"values\":{\"kind\":\"经历\",\"when\":\"\",\"state\":\"\",\"body\":\"回包失败后应写回A\",\"links\":[]},\"previous\":null}}";
     int32_t rc3 = call_req(handle, s1, strlen(s1), app_utf8, &state);
-    int save_stayed_a = (rc3 == 0 && g_last && strstr(g_last, "\"ok\":true") && count_record_files(dir_a) == 1 && count_record_files(dir_b) == 0);
+    int save_stayed_a = (rc3 == 0 && g_last && strstr(g_last, "\"ok\":true") && count_vault_records(dir_a) == 1 && count_vault_records(dir_b) == 0);
 
     int big_saves_ok = 1;
     for (int i = 1; i <= 3; i++) {
@@ -1269,7 +1230,7 @@ int main(void) {
         pl_sub[0] ? "true" : "false", pl_sub[1] ? "true" : "false", pl_sub[2] ? "true" : "false", pl_sub[3] ? "true" : "false",
         pl_sub[4] ? "true" : "false", pl_sub[5] ? "true" : "false", pl_sub[6] ? "true" : "false", pl_sub[7] ? "true" : "false",
         pl_sub[8] ? "true" : "false", pl_sub[9] ? "true" : "false",
-        vault_json, big_save_response, big_choose_response, count_record_files(dir_a), count_record_files(dir_b));
+        vault_json, big_save_response, big_choose_response, count_vault_records(dir_a), count_vault_records(dir_b));
     free(g_last);
     return passed ? 0 : 1;
 }

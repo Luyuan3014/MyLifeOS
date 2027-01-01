@@ -17,9 +17,8 @@ pub layer FakeDialog: ArchiveDialog needs { std.sys.Env } {
 }
 
 pub layer FakeVaultPrompt: VaultPrompt needs { std.sys.Env, std.sys.Fs } {
-    fn choose_folder(title: str) -> Option<str> {
-        let key = if title.contains("源目录") { "MYLIFEOS_TEST_VAULT_SRC" } else { "MYLIFEOS_TEST_VAULT_DST" }
-        match std.sys.Env.var(key) {
+    fn choose_folder(_title: str) -> Option<str> {
+        match std.sys.Env.var("MYLIFEOS_TEST_VAULT_DST") {
             .Some(v) => if v == "__CANCEL__" || v.len() == 0u64 { .None } else { .Some(v) },
             .None => .None,
         }
@@ -63,16 +62,11 @@ pub layer FakeVaultPrompt: VaultPrompt needs { std.sys.Env, std.sys.Fs } {
         }
     }
 
-    fn confirm_warning(_title: str, message: str) -> bool {
-        match std.sys.Env.var("MYLIFEOS_TEST_VAULT_WARN_OUT") {
-            .Some(p) => { let _ = try std.sys.Fs.write(p, std.bytes.of_str(message)) },
-            .None => (),
-        }
-        match std.sys.Env.var("MYLIFEOS_TEST_VAULT_WARN_OK") {
-            .Some(v) => v == "1",
-            .None => true,
-        }
-    }
+}
+
+pub fn plaintext_fixture(dir: str, app: str) -> Session needs { std.sys.Fs, std.sys.Random, mylifeos.core.PublishNoReplace } fails { mylifeos.core.ArchiveError } {
+    let book = mylifeos.core.Archive.open(dir, app, false)?
+    Session { app_root: app.clone(), book: .Some(book) }
 }
 
 pub fn seed_plaintext_dir(dir: str, app: str) needs { std.sys.Fs, std.sys.Random, mylifeos.core.PublishNoReplace } fails { mylifeos.core.ArchiveError } {
@@ -99,7 +93,7 @@ priv fn latest_contains(snapshot: Snapshot, key: str) -> bool {
     false
 }
 
-test "choose 打开已有明文/取消与失败保持原会话且空目录不建明文" {
+test "choose 拒绝明文且取消与失败保持加密会话" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, mylifeos.Win32PublishSys, mylifeos.Win32Publish, VaultNative } {
         let tmp = std.r#test.TempDir.with_prefix("mylifeos-session-choose")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -130,18 +124,18 @@ test "choose 打开已有明文/取消与失败保持原会话且空目录不建
             std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
             let empty_still = Session.choose(mut session)
             match empty_still {
-                .Error { message } => assert message.contains("不会新建明文"),
+                .Error { message } => assert message.contains("未找到加密档案"),
                 _ => assert false,
             }
             assert std.sys.Fs.list(data)?.len() == 0u64
 
-            seed_plaintext_dir(data, app)?
-            let chosen = Session.choose(mut session)
-            match chosen {
-                .Ok { snapshot } => {
-                    assert snapshot.folder == "空档案"
-                    assert snapshot.latest.len() == 0u64
-                    assert !snapshot.encrypted
+            defer Session.close(mut session)
+            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_PW", "加密档案测试密码-2026")
+            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", data.clone())
+            match Session.create_vault_pending(session) {
+                .Ok { book, snapshot } => {
+                    assert snapshot.encrypted && snapshot.latest.len() == 0u64
+                    Session.commit_choose(mut session, move book)
                 },
                 _ => assert false,
             }
@@ -175,11 +169,12 @@ test "choose 打开已有明文/取消与失败保持原会话且空目录不建
 
             seed_plaintext_dir(data2, app)?
             std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data2.clone())
-            let next = Session.choose(mut session)
-            match next {
-                .Ok { snapshot } => assert snapshot.folder == "第二档案",
+            match Session.choose(mut session) {
+                .Error { message } => assert message.contains("未找到加密档案"),
                 _ => assert false,
             }
+            assert Session.snapshot(session, .None) == before
+            assert std.sys.Fs.list(data2)?.len() == 1u64
         }
     }
 }
@@ -195,14 +190,8 @@ test "link、修订与历史快照" {
         std.sys.Fs.create_dir(data)?
         seed_plaintext_dir(data, app)?
         provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
-            let session = Session.new(app.clone())
-            let chosen = Session.choose(mut session)
-            match chosen {
-                .Ok { snapshot } => assert snapshot.latest.len() == 0u64,
-                _ => assert false,
-            }
+            let session = plaintext_fixture(data, app)?
+            assert Session.snapshot(session, .None) is .Some(_)
 
             let event_values = SaveValues {
                 body: "整理了交付清单", kind: "经历", when: "去年", state: "", links: [],
@@ -284,15 +273,14 @@ test "选档未提交时保留原会话" {
         write_session_guide(app)?
         let data = tmp.join("档案甲")?
         std.sys.Fs.create_dir(data)?
-        seed_plaintext_dir(data, app)?
         let data2 = tmp.join("档案乙")?
         std.sys.Fs.create_dir(data2)?
-        seed_plaintext_dir(data2, app)?
         provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
+            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", data.clone())
+            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_PW", "测试密码-2026-abcdef")
             let session = Session.new(app.clone())
-            let first = Session.choose_pending(session)
+            defer Session.close(mut session)
+            let first = Session.create_vault_pending(session)
             match first {
                 .Ok { book, snapshot } => {
                     assert snapshot.folder == "档案甲"
@@ -308,10 +296,13 @@ test "选档未提交时保留原会话" {
             let before = Session.snapshot(session, .None)
             assert before is .Some(_)
 
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data2.clone())
-            let pending = Session.choose_pending(session)
+            std.sys.Env.Test.set("MYLIFEOS_TEST_VAULT_DST", data2.clone())
+            let pending = Session.create_vault_pending(session)
             match pending {
-                .Ok { snapshot, .. } => assert snapshot.folder == "档案乙",
+                .Ok { book, snapshot } => {
+                    assert snapshot.folder == "档案乙"
+                    close_archive_storage(mut book)
+                },
                 _ => assert false,
             }
             assert Session.snapshot(session, .None) == before
@@ -320,10 +311,16 @@ test "选档未提交时保留原会话" {
                 .Ok { snapshot } => assert snapshot.folder == "档案甲",
                 _ => assert false,
             }
-            let reopened_a = mylifeos.core.Archive.open(data, app, false)?
-            let reopened_b = mylifeos.core.Archive.open(data2, app, false)?
-            assert reopened_a.records.len() == 2u64
-            assert reopened_b.records.len() == 0u64
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
+            match Session.choose(mut session) {
+                .Ok { snapshot } => assert snapshot.records.len() == 2u64,
+                _ => assert false,
+            }
+            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data2.clone())
+            match Session.choose(mut session) {
+                .Ok { snapshot } => assert snapshot.records.len() == 0u64,
+                _ => assert false,
+            }
         }
     }
 }
@@ -339,13 +336,7 @@ test "成果整理会话快照：保存重开、待复核联动与坏格式拒�
         std.sys.Fs.create_dir(data)?
         seed_plaintext_dir(data, app)?
         provide { std.sys.Env.Test, FakeDialog, FakeVaultPrompt } {
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CHOOSE", data.clone())
-            std.sys.Env.Test.set("MYLIFEOS_TEST_CONFIRM", "1")
-            let session = Session.new(app.clone())
-            match Session.choose(mut session) {
-                .Ok { .. } => (),
-                _ => assert false,
-            }
+            let session = plaintext_fixture(data, app)?
             let ev = Session.save(mut session, SaveValues {
                 body: "我和同事甲整理了清单，后来两组采用。", kind: "经历", when: "去年", state: "", links: [],
             }, .None)

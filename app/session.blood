@@ -178,7 +178,7 @@ priv fn recovery_text_from_buf(mut arr: [u8; 64]) -> Option<str> needs { VaultNa
 }
 
 priv fn unlock_vault_at(root: str, app_root: str) -> ChooseOutcome needs { VaultPrompt, VaultNative } {
-    let cred_opt = VaultPrompt.unlock_credential("打开加密档案", "目录：${root}\n\n可选择密码或恢复密钥解锁。解锁失败不会回退读取任何明文文件，也不会改变当前已打开的档案。")
+    let cred_opt = VaultPrompt.unlock_credential("打开加密档案", "目录：${root}")
     let cred = match cred_opt {
         .Some(c) => c,
         .None => return ChooseOutcome.Cancelled,
@@ -226,24 +226,14 @@ pub fn Session.choose_pending(s: Session) -> ChooseOutcome needs { ArchiveDialog
     let has_vault = std.sys.Fs.exists(mylifeos.core.join_path(root, "vault.mlv")) catch {
         std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "检查档案目录失败：${kind.message()}" },
     }
-    if has_vault {
-        return unlock_vault_at(root, s.app_root)
+    if !has_vault {
+        return ChooseOutcome.Error { message: "未找到加密档案，请选择包含 vault.mlv 的文件夹。" }
     }
-    let entries = std.sys.Fs.list(root) catch {
-        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "读取档案目录失败：${kind.message()}" },
-    }
-    if entries.len() == 0u64 {
-        return ChooseOutcome.Error { message: "所选文件夹为空，不会新建明文档案。新建请使用「创建加密档案」；迁移旧明文请使用「导入旧版 Markdown 档案」。" }
-    }
-    let book = mylifeos.core.Archive.open(root, s.app_root, false) catch {
-        e => return ChooseOutcome.Error { message: e.message() },
-    }
-    let snap = snapshot_of(book, .None)
-    ChooseOutcome.Ok { book, snapshot: snap }
+    unlock_vault_at(root, s.app_root)
 }
 
 pub fn Session.create_vault_pending(s: Session) -> ChooseOutcome needs { VaultPrompt, VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
-    let folder = match VaultPrompt.choose_folder("创建加密档案：选择目标目录") {
+    let folder = match VaultPrompt.choose_folder("创建加密档案 · 选择空文件夹") {
         .Some(p) => p,
         .None => return ChooseOutcome.Cancelled,
     }
@@ -254,12 +244,12 @@ pub fn Session.create_vault_pending(s: Session) -> ChooseOutcome needs { VaultPr
         std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "读取目标目录失败：${kind.message()}" },
     }
     if entries.len() != 0u64 {
-        return ChooseOutcome.Error { message: "创建加密档案的目标文件夹必须为空，未写入任何文件。" }
+        return ChooseOutcome.Error { message: "请选择空文件夹。" }
     }
     let guide = mylifeos.core.load_guide_template(s.app_root) catch {
         e => return ChooseOutcome.Error { message: e.message() },
     }
-    let pw_val = match VaultPrompt.new_password("创建加密档案", "目标目录：${root}\n\n密码至少 12 个 Unicode 码点、UTF-8 不超过 1024 字节，禁止 NUL；首尾空格不去除。\n创建后仅展示一次恢复密钥，密码与恢复密钥同时遗失将无法找回。") {
+    let pw_val = match VaultPrompt.new_password("创建加密档案", "目标目录：${root}\n\n密码至少 12 个字符。请离线保存仅显示一次的恢复密钥。\n密码和恢复密钥都丢失后，档案将无法找回。") {
         .Some(v) => v,
         .None => return ChooseOutcome.Cancelled,
     }
@@ -286,74 +276,6 @@ pub fn Session.create_vault_pending(s: Session) -> ChooseOutcome needs { VaultPr
         },
     }
     finish_new_vault(h, root, s.app_root, move rec)
-}
-
-pub fn Session.migrate_vault_pending(s: Session) -> ChooseOutcome needs { VaultPrompt, VaultNative, std.sys.Fs, std.sys.Clock, std.sys.Random, mylifeos.core.PublishNoReplace } {
-    let src_folder = match VaultPrompt.choose_folder("导入旧版 Markdown 档案：选择源目录") {
-        .Some(p) => p,
-        .None => return ChooseOutcome.Cancelled,
-    }
-    let src_root = mylifeos.core.check_root(src_folder, s.app_root) catch {
-        e => return ChooseOutcome.Error { message: "源目录无效：${e.message()}" },
-    }
-    let src_is_vault = std.sys.Fs.exists(mylifeos.core.join_path(src_root, "vault.mlv")) catch {
-        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "检查源目录失败：${kind.message()}" },
-    }
-    if src_is_vault {
-        return ChooseOutcome.Error { message: "所选源目录已是加密档案（含 vault.mlv），请直接使用「打开已有档案」，无需导入。" }
-    }
-    let src_res: Result<mylifeos.core.Archive, mylifeos.core.ArchiveError> = try mylifeos.core.Archive.open(src_root, s.app_root, false)
-    let src_book = match src_res {
-        .Ok(b) => b,
-        .Err(e) => return ChooseOutcome.Error { message: "源目录未通过应用规则校验，未执行迁移：${e.message()}" },
-    }
-    let dst_folder = match VaultPrompt.choose_folder("导入旧版 Markdown 档案：选择目标目录") {
-        .Some(p) => p,
-        .None => return ChooseOutcome.Cancelled,
-    }
-    let dst_root = mylifeos.core.check_root(dst_folder, s.app_root) catch {
-        e => return ChooseOutcome.Error { message: "目标目录无效：${e.message()}" },
-    }
-    if mylifeos.core.paths_overlap(src_root, dst_root) {
-        return ChooseOutcome.Error { message: "源目录与目标目录不能相同或互相包含，请选择互不包含的另一空目录。" }
-    }
-    let dst_entries = std.sys.Fs.list(dst_root) catch {
-        std.sys.IoError { kind, .. } => return ChooseOutcome.Error { message: "读取目标目录失败：${kind.message()}" },
-    }
-    if dst_entries.len() != 0u64 {
-        return ChooseOutcome.Error { message: "目标目录必须为空，未开始迁移。" }
-    }
-    let warn_msg = "源目录：${src_root}\n目标目录：${dst_root}\n源记录版本数：${src_book.records.len()}\n\n迁移不会修改源文件，源目录仍是未加密明文（存在泄露风险，请自行妥善保管或在确认后安全处理）。\n目标目录将写入原生加密档案；恢复密钥仅显示一次，密码与恢复密钥同时遗失无法找回。\n若迁移中途失败，目标目录可能残留密文，须废弃后另选全新空目录重试。"
-    if !VaultPrompt.confirm_warning("确认导入旧版档案并加密（源目录仍为明文）", warn_msg) {
-        return ChooseOutcome.Cancelled
-    }
-    let pw_val = match VaultPrompt.new_password("为迁移后的加密档案设置密码", "源目录保持只读明文不变，新加密档案写入另一空目录。\n密码至少 12 个 Unicode 码点、UTF-8 不超过 1024 字节，禁止 NUL，首尾空格有效。") {
-        .Some(v) => v,
-        .None => return ChooseOutcome.Cancelled,
-    }
-    let pw = pw_val
-    defer std.text.zeroize(mut pw)
-    if password_create_error(pw) is .Some(msg) {
-        return ChooseOutcome.Error { message: msg }
-    }
-    let recovery: [u8; 64] = [0u8; 64]
-    let h = VaultNative.migrate(src_root, dst_root, pw, mut recovery)
-    std.text.zeroize(mut pw)
-    if h <= 0i64 {
-        let _ = VaultNative.zero(mut recovery)
-        let code = if h < 0i64 { -h } else { 51818i64 }
-        let msg = vault_error_message(code, "导入迁移")
-        return ChooseOutcome.Error { message: "${msg} 源目录未改动；请废弃目标目录残留内容后另选全新空目录重试。" }
-    }
-    let rec_opt = recovery_text_from_buf(mut recovery)
-    let rec = match rec_opt {
-        .Some(r) => r,
-        .None => {
-            let _ = VaultNative.close(h)
-            return ChooseOutcome.Error { message: "引擎未返回有效的恢复密钥格式，已关闭新会话且未切换档案；源目录未改动。" }
-        },
-    }
-    finish_new_vault(h, dst_root, s.app_root, move rec)
 }
 
 pub fn Session.commit_choose(mut s: Session, move book: mylifeos.core.Archive) needs { VaultNative } {

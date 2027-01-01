@@ -4,7 +4,6 @@ pub shareable extern service VaultNative {
     fn create(dir: [u8], password: [u8], guide: [u8], mut recovery: [u8]) -> i64 = "mylifeos_vault_create"
     fn unlock_password(dir: [u8], password: [u8]) -> i64 = "mylifeos_vault_unlock_password"
     fn unlock_recovery(dir: [u8], hex: [u8]) -> i64 = "mylifeos_vault_unlock_recovery"
-    fn migrate(src: [u8], dst: [u8], password: [u8], mut recovery: [u8]) -> i64 = "mylifeos_vault_migrate"
     fn close(session: i64) -> i32 = "mylifeos_vault_close"
     fn reload(session: i64) -> i32 = "mylifeos_vault_reload"
     fn count(session: i64) -> i64 = "mylifeos_vault_count"
@@ -24,7 +23,6 @@ pub service VaultPrompt {
     fn new_password(title: str, message: str) -> Option<str>;
     fn unlock_credential(title: str, message: str) -> Option<VaultCredential>;
     fn confirm_recovery_saved(recovery_hex: str) -> bool;
-    fn confirm_warning(title: str, message: str) -> bool;
 }
 
 pub fn password_create_error(pw: str) -> Option<str> {
@@ -78,7 +76,6 @@ pub fn vault_error_message(code: i64, action: str) -> str {
     if code == 51813i64 { return "${action}失败：档案条目索引越界。" }
     if code == 51814i64 { return "${action}中止：加密档案在打开后被外部改动（目录标识或头变化），为保护数据未覆盖；请核对后重新打开。" }
     if code == 51815i64 { return "${action}失败：档案对象数量、大小或记录版本总数超出协议上限。" }
-    if code == 51816i64 { return "${action}失败：迁移源含加密协议不支持的项目或缺少档案格式说明（源目录未改动）。" }
     if code == 51817i64 { return "${action}失败：写入后逐字节核对未通过，结果未确认；请勿盲目重复写入，请重新打开核对。" }
     if code == 51818i64 { return "${action}失败：系统加密组件内部错误，已失败关闭且不降级。" }
     if code == 80i64 || code == 183i64 { return "目标版本已存在，无法覆盖。" }

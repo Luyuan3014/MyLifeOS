@@ -121,8 +121,8 @@ async function main() {
     const badRef = await sendObj({id: 'bad-refresh-params', method: 'refresh', params: {extra: 1}});
     out.refreshBadRejected = badRef.got && badRef.msg.ok === false;
     const vcOk = await sendObj({id: 'ok-vault-create', method: 'vault_create', params: {}});
-    const vmOk = await sendObj({id: 'ok-vault-migrate', method: 'vault_migrate', params: {}});
-    out.vaultMethodsAllowed = vcOk.got && vcOk.msg.ok === true && vmOk.got && vmOk.msg.ok === true;
+    const vmRemoved = await sendObj({id: 'bad-vault-migrate', method: 'vault_migrate', params: {}});
+    out.vaultMethodsAllowed = vcOk.got && vcOk.msg.ok === true && vmRemoved.got && vmRemoved.msg.ok === false;
     const vcBad = await sendObj({id: 'bad-vault-create-params', method: 'vault_create', params: {password: 'frontend-secret-should-be-rejected'}});
     const vmBad = await sendObj({id: 'bad-vault-migrate-params', method: 'vault_migrate', params: {password: 'frontend-secret-should-be-rejected'}});
     out.vaultBadParamsRejected = vcBad.got && vcBad.msg.ok === false && vmBad.got && vmBad.msg.ok === false;
