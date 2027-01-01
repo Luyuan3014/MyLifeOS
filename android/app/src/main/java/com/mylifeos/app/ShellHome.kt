@@ -28,11 +28,9 @@ internal object ShellHome {
         }
         val titleBox = ShellUi.column(context)
         titleBox.addView(ShellUi.text(context, "MyLifeOS", 25f, ShellTheme.TEXT, bold = true))
-        val modeLabel = if (session.isEncryptedArchive) "已加密" else "未加密"
-        val folderText = if (session.archiveLabel.isNotBlank()) "档案 · ${session.archiveLabel} · $modeLabel" else "私人档案"
-        titleBox.addView(ShellUi.text(context, folderText, 13f, ShellTheme.DIM))
+        titleBox.addView(ShellUi.text(context, session.archiveLabel, 14f, ShellTheme.DIM))
         header.addView(titleBox, ShellUi.params(0, ViewGroup.LayoutParams.WRAP_CONTENT).apply { weight = 1f })
-        val switchButton = ShellUi.textButton(context, "切换档案", ShellTheme.ACCENT) { host.launchTreePicker() }
+        val switchButton = ShellUi.textButton(context, "切换档案", ShellTheme.ACCENT) { session.showPicker() }
         switchButton.contentDescription = "切换档案文件夹"
         header.addView(switchButton)
         root.addView(header, ShellUi.params(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -53,36 +51,6 @@ internal object ShellHome {
         }
         val content = ShellUi.column(context).apply {
             setPadding(dp(16), dp(4), dp(16), dp(24))
-        }
-
-        if (!session.isEncryptedArchive) {
-            val plainCard = ShellUi.card(context, 14, 14f, ShellTheme.WARN_BG, ShellTheme.WARN)
-            plainCard.addView(ShellUi.text(context, "当前是未加密的旧版明文档案", 15f, ShellTheme.WARN, bold = true))
-            plainCard.addView(ShellUi.spacer(context, 6))
-            plainCard.addView(
-                ShellUi.text(
-                    context,
-                    "此文件夹中的记录可被其他程序直接读取。你可以继续使用，也可以显式迁移到独立的新加密目录：迁移不修改或删除源目录，迁移后旧目录副本仍然是明文。",
-                    13f,
-                    ShellTheme.TEXT,
-                ),
-            )
-            plainCard.addView(
-                ShellUi.button(context, "迁移到独立加密档案库", primary = true) { session.beginMigration() },
-                ShellUi.params(top = dp(10)),
-            )
-            content.addView(plainCard, ShellUi.params(bottom = dp(12)))
-        }
-
-        val migrationNotice = session.lastMigratedSourceNotice
-        if (!migrationNotice.isNullOrBlank()) {
-            val noticeCard = ShellUi.card(context, 14, 14f, ShellTheme.ACCENT_BG, ShellTheme.ACCENT)
-            noticeCard.addView(ShellUi.text(context, migrationNotice, 13f, ShellTheme.TEXT))
-            noticeCard.addView(
-                ShellUi.textButton(context, "我知道了", ShellTheme.ACCENT) { session.dismissMigrationNotice() },
-                ShellUi.params(top = dp(6)),
-            )
-            content.addView(noticeCard, ShellUi.params(bottom = dp(12)))
         }
 
         val todayCard = ShellUi.card(context, 16, 16f, ShellTheme.SURFACE, ShellTheme.ACCENT)

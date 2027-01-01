@@ -65,8 +65,6 @@ internal class ShellSession private constructor(private val appContext: Context)
     var externalPage: Boolean = false
 
     val hasArchive: Boolean get() = core.hasArchive
-    val isEncryptedArchive: Boolean get() = core.isEncryptedArchive
-    val lastMigratedSourceNotice: String? get() = core.lastMigratedSourceNotice
 
     fun attach(activity: MainActivity) {
         host = activity
@@ -83,20 +81,12 @@ internal class ShellSession private constructor(private val appContext: Context)
         if (saved != null) {
             val uri = Uri.parse(saved)
             if (hasPersistedAccess(uri)) {
-                archiveUri = uri
-                archiveLabel = labelOf(uri)
-                screen = ShellScreen.Picker
-                openInBackground(
-                    uri,
-                    userInitiated = false,
-                    navigateOnSuccess = false,
-                    restoredScreen = restoredScreen,
-                )
+                requestOpenUri(uri, create = false)
             } else {
                 prefs.edit().remove(KEY_ARCHIVE_URI).apply()
                 archiveUri = null
                 archiveLabel = ""
-                pickerMessage = "上次档案文件夹的持久读写授权已失效或被撤销，请重新选择并允许读写。档案内容没有被改动。"
+                pickerMessage = "上次授权已失效，请重新选择文件夹。"
                 screen = ShellScreen.Picker
             }
         } else if (restoredScreen == null || restoredScreen == ShellScreen.Picker) {
@@ -113,7 +103,7 @@ internal class ShellSession private constructor(private val appContext: Context)
     private fun labelOf(uri: Uri): String =
         ShellModel.shortFolderLabel(uri.lastPathSegment ?: uri.toString())
 
-    fun requestOpenUri(uri: Uri, fromUser: Boolean) {
+    fun requestOpenUri(uri: Uri, create: Boolean) {
         if (loading || saving) {
             Toast.makeText(
                 appContext,
@@ -122,146 +112,33 @@ internal class ShellSession private constructor(private val appContext: Context)
             ).show()
             return
         }
-        openInBackground(uri, userInitiated = fromUser, navigateOnSuccess = true, restoredScreen = null)
-    }
-
-    private sealed interface OpenOutcome {
-        data object NeedsVaultUnlock : OpenOutcome
-        data object NeedsEmptyCreate : OpenOutcome
-        data object OpenedPlaintext : OpenOutcome
-    }
-
-    private fun openInBackground(
-        uri: Uri,
-        userInitiated: Boolean,
-        navigateOnSuccess: Boolean,
-        restoredScreen: ShellScreen?,
-    ) {
+        pickerMessage = null
         val generation = ++openGeneration
         loading = true
         host?.onSessionBusyChanged()
         io.execute {
             val result = runCatching {
                 val directory = ArchiveSafDirectory(appContext, uri)
-                when (VaultFolderProbe.inspect(directory)) {
-                    VaultFolderProbe.Result.EncryptedVault -> OpenOutcome.NeedsVaultUnlock
-                    VaultFolderProbe.Result.PlaintextLegacy -> {
-                        core.openPlaintextLegacy(directory, uri.toString(), labelOf(uri)) { generation == openGeneration }
-                        OpenOutcome.OpenedPlaintext
-                    }
-                    VaultFolderProbe.Result.Empty -> OpenOutcome.NeedsEmptyCreate
+                if (create) {
+                    VaultStore.requireEmptyFolder(directory)
+                    ShellScreen.CreateVaultPassword(uri.toString())
+                } else {
+                    VaultStore.requireVaultHeader(directory)
+                    ShellScreen.VaultUnlock(uri.toString())
                 }
             }
             main.post {
                 if (generation != openGeneration) return@post
                 loading = false
-                result.fold(
-                    onSuccess = { outcome ->
-                        when (outcome) {
-                            OpenOutcome.NeedsVaultUnlock -> {
-                                unlockMessage = null
-                                screen = ShellScreen.VaultUnlock(uri.toString())
-                                navigationSeq++
-                                host?.renderFromSession()
-                            }
-                            OpenOutcome.NeedsEmptyCreate -> {
-                                if (userInitiated || navigateOnSuccess) {
-                                    host?.onSessionBusyChanged()
-                                    host?.askCreateArchive(uri, labelOf(uri))
-                                } else {
-                                    pickerMessage = "所选文件夹当前为空，尚未建立档案。"
-                                    screen = ShellScreen.Picker
-                                    host?.renderFromSession()
-                                }
-                            }
-                            OpenOutcome.OpenedPlaintext -> {
-                                val label = labelOf(uri)
-                                val switched = archiveUri != uri
-                                archiveUri = uri
-                                archiveLabel = label
-                                pickerMessage = null
-                                prefs.edit().putString(KEY_ARCHIVE_URI, uri.toString()).apply()
-                                if (navigateOnSuccess) {
-                                    externalPage = false
-                                    lastHomeQuery = ""
-                                    lastHomeKind = ShellModel.FILTER_ALL
-                                    screen = ShellScreen.Home()
-                                    navigationSeq++
-                                    host?.renderFromSession()
-                                    if (userInitiated || switched) {
-                                        Toast.makeText(
-                                            appContext,
-                                            "已打开未加密旧版明文档案「$label」，可在主页迁移到加密档案库",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                } else {
-                                    screen = when (val restored = restoredScreen) {
-                                        null, is ShellScreen.Picker, is ShellScreen.VaultUnlock,
-                                        is ShellScreen.CreateVaultPassword, ShellScreen.VaultRecoveryKey,
-                                        -> ShellScreen.Home()
-                                        else -> restored
-                                    }
-                                    if (restoredScreen is ShellScreen.Home) {
-                                        lastHomeQuery = restoredScreen.query
-                                        lastHomeKind = restoredScreen.kind
-                                    }
-                                    if (externalPage) host?.onSessionBusyChanged() else host?.renderFromSession()
-                                }
-                            }
-                        }
-                    },
-                    onFailure = { error ->
-                        val message = chineseError(error, "打开档案失败")
-                        if (!core.hasArchive) {
-                            pickerMessage = "无法打开所选文件夹：$message"
-                            screen = ShellScreen.Picker
-                            navigationSeq++
-                            host?.renderFromSession()
-                        } else {
-                            Toast.makeText(
-                                appContext,
-                                "未能打开所选文件夹，已保留当前档案：$message",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                            if (screen is ShellScreen.Picker) {
-                                screen = homeScreen(preserveFilters = true)
-                                navigationSeq++
-                                host?.renderFromSession()
-                            } else {
-                                host?.onSessionBusyChanged()
-                            }
-                        }
-                    },
-                )
-            }
-        }
-    }
-
-    fun beginCreateVault(uri: Uri) {
-        passwordSetupError = null
-        screen = ShellScreen.CreateVaultPassword(
-            targetUriString = uri.toString(),
-            forMigration = false,
-        )
-        navigationSeq++
-        host?.renderFromSession()
-    }
-
-    fun declineCreate() {
-        if (!core.hasArchive) {
-            pickerMessage = "已取消新建档案，所选文件夹没有被写入任何内容。"
-            screen = ShellScreen.Picker
-            navigationSeq++
-            host?.renderFromSession()
-        } else {
-            Toast.makeText(appContext, "已取消新建，仍停留在当前档案。", Toast.LENGTH_SHORT).show()
-            if (screen !is ShellScreen.Home) {
-                screen = homeScreen(preserveFilters = true)
+                screen = result.getOrElse { error ->
+                    pickerMessage = chineseError(error, "无法读取档案文件夹。")
+                    ShellScreen.Picker
+                }
+                passwordSetupError = null
+                unlockMessage = null
+                unlockByRecoveryMode = false
                 navigationSeq++
                 host?.renderFromSession()
-            } else {
-                host?.onSessionBusyChanged()
             }
         }
     }
@@ -308,7 +185,6 @@ internal class ShellSession private constructor(private val appContext: Context)
                         screen = ShellScreen.Home()
                         navigationSeq++
                         host?.renderFromSession()
-                        Toast.makeText(appContext, "已解锁加密档案库", Toast.LENGTH_SHORT).show()
                     },
                     onFailure = { error ->
                         unlockMessage = chineseError(error, "解锁失败")
@@ -323,19 +199,16 @@ internal class ShellSession private constructor(private val appContext: Context)
         }
     }
 
-    fun leaveUnlockScreen() {
-        cancelPendingBackgroundWork()
-        if (core.hasArchive) showHome(preserveFilters = true) else backToPicker()
-    }
-
-    fun leavePasswordSetup() {
+    fun leaveVaultEntry() {
         cancelPendingBackgroundWork()
         passwordSetupError = null
-        if (core.hasArchive) showHome(preserveFilters = true) else backToPicker()
+        unlockMessage = null
+        if (core.hasArchive) showHome(preserveFilters = true) else showPicker()
     }
 
-    private fun backToPicker() {
-        cancelPendingBackgroundWork()
+    fun showPicker() {
+        if (loading || saving) return
+        pickerMessage = null
         screen = ShellScreen.Picker
         navigationSeq++
         host?.renderFromSession()
@@ -344,63 +217,6 @@ internal class ShellSession private constructor(private val appContext: Context)
     private fun cancelPendingBackgroundWork() {
         openGeneration++
         loading = false
-    }
-
-    fun beginMigration() {
-        if (!core.hasArchive || core.isEncryptedArchive) return
-        if (loading || saving) {
-            Toast.makeText(appContext, "正在处理档案，请稍候再迁移。", Toast.LENGTH_SHORT).show()
-            return
-        }
-        host?.askMigrateLegacy()
-    }
-
-    fun onMigrationTargetPicked(targetUri: Uri) {
-        val sourceUri = archiveUri
-        if (sourceUri == null || !core.hasArchive || core.isEncryptedArchive) {
-            Toast.makeText(appContext, "请先打开要迁移的明文旧档案。", Toast.LENGTH_LONG).show()
-            return
-        }
-        if (loading || saving) {
-            Toast.makeText(appContext, "正在处理档案，请稍候。", Toast.LENGTH_SHORT).show()
-            return
-        }
-        loading = true
-        val generation = ++openGeneration
-        host?.onSessionBusyChanged()
-        io.execute {
-            val result = runCatching {
-                VaultMigration.verifyMigrationTargets(
-                    ArchiveSafDirectory(appContext, sourceUri),
-                    ArchiveSafDirectory(appContext, targetUri),
-                )
-            }
-            main.post {
-                if (generation != openGeneration) return@post
-                loading = false
-                result.fold(
-                    onSuccess = {
-                        passwordSetupError = null
-                        screen = ShellScreen.CreateVaultPassword(
-                            targetUriString = targetUri.toString(),
-                            forMigration = true,
-                            sourceUriString = sourceUri.toString(),
-                            sourceLabel = labelOf(sourceUri),
-                        )
-                        navigationSeq++
-                        host?.renderFromSession()
-                    },
-                    onFailure = { error ->
-                        Toast.makeText(
-                            appContext,
-                            "该文件夹不能作为迁移目标（仍保留当前档案）：${chineseError(error, "目标目录无效")}",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                        host?.onSessionBusyChanged()
-                    },
-                )
-            }
-        }
     }
 
     fun submitVaultPassword(screenArg: ShellScreen.CreateVaultPassword, password: String, confirmPassword: String) {
@@ -428,25 +244,12 @@ internal class ShellSession private constructor(private val appContext: Context)
         host?.onSessionBusyChanged()
         io.execute {
             val result: Result<CharArray> = runCatching {
-                if (screenArg.forMigration) {
-                    val sourceUri = screenArg.sourceUriString?.let { Uri.parse(it) }
-                        ?: throw VaultException("找不到迁移源目录，请重新打开旧明文档案后再迁移。")
-                    core.migrateLegacyToEncrypted(
-                        ArchiveSafDirectory(appContext, sourceUri),
-                        ArchiveSafDirectory(appContext, targetUri),
-                        password,
-                        screenArg.targetUriString,
-                        labelOf(targetUri),
-                        screenArg.sourceLabel,
-                    ) { generation == openGeneration }
-                } else {
-                    core.createNewEncryptedVault(
-                        ArchiveSafDirectory(appContext, targetUri),
-                        password,
-                        screenArg.targetUriString,
-                        labelOf(targetUri),
-                    ) { generation == openGeneration }
-                }
+                core.createNewEncryptedVault(
+                    ArchiveSafDirectory(appContext, targetUri),
+                    password,
+                    screenArg.targetUriString,
+                    labelOf(targetUri),
+                ) { generation == openGeneration }
             }
             main.post {
                 if (generation != openGeneration) {
@@ -463,10 +266,7 @@ internal class ShellSession private constructor(private val appContext: Context)
                         openOneTimeRecovery(hexChars)
                     },
                     onFailure = { error ->
-                        passwordSetupError = chineseError(
-                            error,
-                            if (screenArg.forMigration) "迁移失败，源目录未改动，当前会话已保留" else "新建加密档案失败，未写入可用档案",
-                        )
+                        passwordSetupError = chineseError(error, "创建加密档案失败。")
                         if (screen is ShellScreen.CreateVaultPassword) {
                             host?.renderFromSession()
                         } else {
@@ -495,11 +295,6 @@ internal class ShellSession private constructor(private val appContext: Context)
         screen = ShellScreen.Home()
         navigationSeq++
         host?.renderFromSession()
-        Toast.makeText(
-            appContext,
-            "已从内存清除恢复密钥。请牢记密码并妥善保管离线恢复密钥。",
-            Toast.LENGTH_LONG,
-        ).show()
     }
 
     fun remindRecoveryKeyConfirmation() {
@@ -511,7 +306,7 @@ internal class ShellSession private constructor(private val appContext: Context)
             Toast.makeText(appContext, "正在读取或保存，请稍候再锁定。", Toast.LENGTH_SHORT).show()
             return
         }
-        val lockedVaultUri = if (core.isEncryptedArchive) archiveUri?.toString() else null
+        val lockedVaultUri = archiveUri?.toString()
         cancelPendingBackgroundWork()
         core.lockSession()
         pendingRecoveryKey?.fill('0')
@@ -521,18 +316,14 @@ internal class ShellSession private constructor(private val appContext: Context)
         lastHomeQuery = ""
         lastHomeKind = ShellModel.FILTER_ALL
         if (lockedVaultUri != null) {
-            unlockMessage = "已锁定并清除内存中的主密钥。输入密码或恢复密钥可重新解锁。"
+            unlockMessage = null
+            unlockByRecoveryMode = false
             screen = ShellScreen.VaultUnlock(lockedVaultUri)
         } else {
             pickerMessage = "已关闭当前档案会话，未修改任何文件。"
             screen = ShellScreen.Picker
         }
         navigationSeq++
-        host?.renderFromSession()
-    }
-
-    fun dismissMigrationNotice() {
-        core.dismissMigrationNotice()
         host?.renderFromSession()
     }
 
@@ -554,7 +345,7 @@ internal class ShellSession private constructor(private val appContext: Context)
         host?.onSessionBusyChanged()
         val generation = openGeneration
         io.execute {
-            val result = runCatching { currentStore.open(false) }
+            val result = runCatching { currentStore.open() }
             main.post {
                 if (generation != openGeneration || core.currentStore !== currentStore) return@post
                 loading = false
@@ -725,35 +516,17 @@ internal class ShellSession private constructor(private val appContext: Context)
     }
 
     fun exportTo(uri: Uri, text: String, onFinished: (String?) -> Unit) {
-        val encryptedVault = isEncryptedArchive
-        val vaultTreeDocId: String? = if (encryptedVault) {
-            archiveUri?.let { treeUri ->
-                try {
-                    DocumentsContract.getTreeDocumentId(treeUri)
-                } catch (error: Exception) {
-                    null
-                }
-            }
-        } else {
-            null
+        val vaultTreeDocId = archiveUri?.let { treeUri ->
+            runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
         }
         io.execute {
             val error: String? = try {
                 val resolver = appContext.contentResolver
-                val locationError = if (encryptedVault) {
-                    val targetDocId = try {
-                        DocumentsContract.getDocumentId(uri)
-                    } catch (error: Exception) {
-                        null
-                    }
-                    VaultExportGuard.encryptedVaultContainmentError(
-                        authority = if (uri.scheme == ContentResolver.SCHEME_CONTENT) uri.authority else null,
-                        documentId = targetDocId,
-                        vaultTreeDocumentId = vaultTreeDocId,
-                    )
-                } else {
-                    null
-                }
+                val locationError = VaultExportGuard.encryptedVaultContainmentError(
+                    authority = if (uri.scheme == ContentResolver.SCHEME_CONTENT) uri.authority else null,
+                    documentId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull(),
+                    vaultTreeDocumentId = vaultTreeDocId,
+                )
                 if (locationError != null) {
                     locationError
                 } else {
@@ -763,7 +536,7 @@ internal class ShellSession private constructor(private val appContext: Context)
                 }
             } catch (error: Exception) {
                 val base = chineseError(error, "导出失败")
-                if (encryptedVault) "$base（若系统已预先创建空文件，请手动核对并移出或清理，应用不会删除该文件。）" else base
+                "$base（若系统已预先创建空文件，请手动核对并移出或清理，应用不会删除该文件。）"
             }
             main.post { onFinished(error) }
         }
