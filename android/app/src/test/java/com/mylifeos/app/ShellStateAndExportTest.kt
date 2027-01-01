@@ -42,12 +42,7 @@ class ShellStateAndExportTest {
         assertEquals(setOf("shell_screen_type", "shell_vault_uri"), unlockBag.map.keys)
         assertEquals(unlock, ShellStateCodec.restoreFrom(unlockBag))
 
-        val createScreen = ShellScreen.CreateVaultPassword(
-            targetUriString = uri,
-            forMigration = true,
-            sourceUriString = "content://source",
-            sourceLabel = "旧明文",
-        )
+        val createScreen = ShellScreen.CreateVaultPassword(uri)
         val createBag = MapBag()
         ShellStateCodec.saveTo(createBag, createScreen)
         assertEquals(mapOf("shell_screen_type" to "picker"), createBag.map)

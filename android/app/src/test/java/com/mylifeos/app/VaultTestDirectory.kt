@@ -38,7 +38,6 @@ internal class VaultTestDirectory : ArchiveDirectory {
     var rootMissing = false
     var rootFlags = 8
     var rootIsLink = false
-    var rootIsolation = "vol:primary/vault-root"
     var verifyRootError: String? = null
     var listError: String? = null
     var guideAsset = "# MyLifeOS 档案 · 第 1 版\n\n虚构测试说明\n".toByteArray(Charsets.UTF_8)
@@ -90,13 +89,6 @@ internal class VaultTestDirectory : ArchiveDirectory {
     }
 
     override fun listChildren(): List<ArchiveDocument> = listChildrenById(rootNode.id)
-
-    override fun listChildren(parent: ArchiveDocument): List<ArchiveDocument> {
-        if (!parent.isDirectory || parent.isLink) throw IllegalArgumentException("不是普通目录。")
-        return listChildrenById(parent.id)
-    }
-
-    override fun isolationKey(): String = rootIsolation
 
     private fun listChildrenById(parentId: String): List<ArchiveDocument> {
         listError?.let { throw IllegalStateException(it) }

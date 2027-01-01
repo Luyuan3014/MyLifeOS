@@ -23,11 +23,6 @@ internal data class ArchiveDocument(
 internal interface ArchiveDirectory {
     fun verifyRoot(): ArchiveDocument
     fun listChildren(): List<ArchiveDocument>
-    fun listChildren(parent: ArchiveDocument): List<ArchiveDocument> {
-        if (parent.id == verifyRoot().id) return listChildren()
-        throw IllegalStateException("当前存储目录不支持读取子文件夹。")
-    }
-    fun isolationKey(): String = verifyRoot().id
     fun createDocument(name: String, mimeType: String): ArchiveDocument?
     fun readDocument(document: ArchiveDocument, maxBytes: Int): ByteArray
     fun writeDocument(document: ArchiveDocument, bytes: ByteArray)
@@ -98,25 +93,9 @@ internal class ArchiveSafDirectory(
     }
 
     override fun listChildren(): List<ArchiveDocument> {
-        return listChildrenOf(treeDocumentId, childPrefixOf(treeDocumentId))
-    }
-
-    override fun listChildren(parent: ArchiveDocument): List<ArchiveDocument> {
-        if (!parent.isDirectory || parent.isLink) {
-            throw IllegalArgumentException("只能读取非链接文件夹的子项。")
-        }
-        val prefix = childPrefixOf(parent.id)
-        if (!parent.id.startsWith(childPrefixOf(treeDocumentId)) && parent.id != treeDocumentId) {
-            throw IllegalStateException("子文件夹不属于当前档案根目录。")
-        }
-        return listChildrenOf(parent.id, prefix)
-    }
-
-    override fun isolationKey(): String = treeDocumentId
-
-    private fun listChildrenOf(parentId: String, expectedPrefix: String): List<ArchiveDocument> {
+        val expectedPrefix = childPrefixOf(treeDocumentId)
         verifyPersistedPermission()
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocumentId)
         val cursor = try {
             resolver.query(childrenUri, projection, null, null, null)
         } catch (error: Exception) {

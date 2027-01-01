@@ -15,13 +15,11 @@ internal class VaultStore internal constructor(
     private val directory: ArchiveDirectory,
     private val masterKey: ByteArray,
     private val uidGenerator: () -> String = { randomArchiveUid() },
-) : OpenedArchive {
+) {
     constructor(context: Context, tree: Uri, masterKey: ByteArray) : this(
         ArchiveSafDirectory(context, tree),
         masterKey,
     )
-
-    override val isEncrypted: Boolean get() = true
 
     private var rootId: String? = null
     private var vaultDocId: String? = null
@@ -30,7 +28,7 @@ internal class VaultStore internal constructor(
     private val knownObjectDocIds = LinkedHashMap<String, String>()
     private var wiped = false
 
-    override fun open(create: Boolean): List<ArchiveRecord> {
+    fun open(): List<ArchiveRecord> {
         ensureUsable()
         val root = directory.verifyRoot()
         val snapshot = loadSnapshot(root)
@@ -38,7 +36,7 @@ internal class VaultStore internal constructor(
         return snapshot.records
     }
 
-    override fun save(draft: Draft): List<ArchiveRecord> {
+    fun save(draft: Draft): List<ArchiveRecord> {
         ensureUsable()
         val root = directory.verifyRoot()
         ensureSameRoot(root)
@@ -385,11 +383,7 @@ internal class VaultStore internal constructor(
             uidGenerator: () -> String = { randomArchiveUid() },
         ): VaultBootstrap {
             val passwordBytes = VaultCrypto.validateNewPassword(password)
-            val root = directory.verifyRoot()
-            if (root.isLink || !root.isDirectory) throw IllegalArgumentException("档案路径必须是普通文件夹。")
-            if (directory.listChildren().isNotEmpty()) {
-                throw IllegalStateException("新建加密档案库要求空文件夹；为避免覆盖或混入文件已拒绝。")
-            }
+            val root = requireEmptyFolder(directory)
             val guideBytes = readGuideTemplateBytes(directory)
             val salt = VaultCrypto.randomBytes(VaultCrypto.SALT_BYTES)
             val master = VaultCrypto.randomBytes(VaultCrypto.KEY_BYTES)
@@ -478,16 +472,24 @@ internal class VaultStore internal constructor(
             }
         }
 
-        private fun readHeader(directory: ArchiveDirectory): VaultHeader {
+        fun requireEmptyFolder(directory: ArchiveDirectory): ArchiveDocument {
+            val root = directory.verifyRoot()
+            if (root.isLink || !root.isDirectory) throw IllegalArgumentException("档案路径必须是普通文件夹。")
+            check(directory.listChildren().isEmpty()) { "请选择空文件夹。" }
+            return root
+        }
+
+        fun requireVaultHeader(directory: ArchiveDirectory): ArchiveDocument {
             val root = directory.verifyRoot()
             if (root.isLink || !root.isDirectory) throw VaultException("档案根目录无效或为链接。")
-            val docs = directory.listChildren()
-            val vaultDocs = docs.filter { it.name == VaultCrypto.VAULT_FILE_NAME }
-            if (vaultDocs.size != 1) throw VaultException("未找到唯一的加密档案头文件。")
-            val vaultDoc = vaultDocs.single()
-            if (vaultDoc.isDirectory || vaultDoc.isLink) {
-                throw VaultException("加密档案头文件不是普通文件或存在链接。")
-            }
+            val header = directory.listChildren().singleOrNull { it.name == VaultCrypto.VAULT_FILE_NAME }
+                ?: throw VaultException("未找到有效的加密档案，请选择包含 vault.mlv 的文件夹。")
+            if (header.isDirectory || header.isLink) throw VaultException("加密档案头文件不是普通文件或存在链接。")
+            return header
+        }
+
+        private fun readHeader(directory: ArchiveDirectory): VaultHeader {
+            val vaultDoc = requireVaultHeader(directory)
             return VaultCrypto.parseVaultFile(
                 directory.readDocument(vaultDoc, VaultCrypto.MAX_VAULT_FILE_BYTES),
             )
@@ -512,7 +514,7 @@ internal class VaultStore internal constructor(
                 }
                 val store = VaultStore(directory, master.copyOf(), uidGenerator)
                 try {
-                    val records = store.open(false)
+                    val records = store.open()
                     return store to records
                 } catch (error: Throwable) {
                     store.wipeMasterKey()

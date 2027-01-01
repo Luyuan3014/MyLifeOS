@@ -79,7 +79,7 @@ internal object VaultUnlockScreen {
                 ),
             )
             keepCard.addView(
-                ShellUi.button(context, "放弃切换，返回当前已解锁档案") { session.leaveUnlockScreen() },
+                ShellUi.button(context, "放弃切换，返回当前已解锁档案") { session.leaveVaultEntry() },
                 ShellUi.params(top = dp(10)),
             )
             content.addView(keepCard, ShellUi.params())
@@ -120,7 +120,7 @@ internal object VaultUnlockScreen {
         recoveryBox.addView(
             ShellUi.text(
                 context,
-                "须严格为 64 位 0-9、a-f 小写字符（建库或迁移时展示过一次），不含空格或 0x 前缀。",
+                "须严格为 64 位 0-9、a-f 小写字符，不含空格或 0x 前缀。",
                 12f,
                 ShellTheme.DIM,
             ),
@@ -192,7 +192,7 @@ internal object VaultUnlockScreen {
             content,
             showBack = true,
             backLabel = if (session.hasArchive) "‹ 返回当前档案" else "‹ 选择其他目录",
-            onBack = { session.leaveUnlockScreen() },
+            onBack = { session.leaveVaultEntry() },
         )
     }
 }
@@ -205,29 +205,7 @@ internal object VaultPasswordSetupScreen {
         autofillSafe(content)
 
         val info = ShellUi.card(context, 16, 16f)
-        if (screen.forMigration) {
-            info.addView(ShellUi.text(context, "显式迁移到独立的新加密目录", 16f, ShellTheme.ACCENT, bold = true))
-            info.addView(ShellUi.spacer(context, 8))
-            info.addView(
-                ShellUi.text(
-                    context,
-                    "将明文旧档案「${screen.sourceLabel}」的全部说明、所有历史版本与附件原始字节迁移到你刚选择的空文件夹。\n\n· 源目录只读：不修改、不删除、不清空源内任何文件。\n· 目标独立：只写入 vault.mlv 和 .enc 密文对象，不写入明文记录。\n· 逐字节核对：全部写入后重新打开新库，用密码与恢复密钥核对并逐文件与源比较原始字节，全部一致才报告成功。\n· 旧副本仍为明文：迁移不会把旧目录变成加密目录，旧副本仍是明文。",
-                    14f,
-                    ShellTheme.DIM,
-                ),
-            )
-        } else {
-            info.addView(ShellUi.text(context, "新建原生加密档案库（MLV1）", 16f, ShellTheme.ACCENT, bold = true))
-            info.addView(ShellUi.spacer(context, 8))
-            info.addView(
-                ShellUi.text(
-                    context,
-                    "将在所选空文件夹中创建加密档案库。磁盘上只会有加密头文件 vault.mlv 和密文对象（64 位 hex 命名的 .enc），说明与记录加密保存，不产生明文档案文件。\n目录位置：${folderLabel(screen.targetUriString)}",
-                    14f,
-                    ShellTheme.DIM,
-                ),
-            )
-        }
+        info.addView(ShellUi.text(context, folderLabel(screen.targetUriString), 16f, ShellTheme.ACCENT, bold = true))
         content.addView(info, ShellUi.params())
 
         val errorText = session.passwordSetupError
@@ -260,7 +238,7 @@ internal object VaultPasswordSetupScreen {
 
         val submitButton = ShellUi.button(
             context,
-            if (screen.forMigration) "开始迁移、加密并逐字节核对" else "创建加密档案库",
+            "创建加密档案",
             primary = true,
         ) {
             val p = first.text.toString()
@@ -292,11 +270,11 @@ internal object VaultPasswordSetupScreen {
 
         return ShellUi.pageScaffold(
             context,
-            if (screen.forMigration) "迁移到加密档案库" else "设置新档案密码",
+            "设置密码",
             content,
             showBack = true,
             backLabel = "‹ 返回",
-            onBack = { session.leavePasswordSetup() },
+            onBack = { session.leaveVaultEntry() },
         )
     }
 }

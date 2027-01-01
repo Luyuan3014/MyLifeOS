@@ -177,8 +177,7 @@ class VaultStoreTest {
         assertEquals(1, header.initialIds.size)
         assertEquals(24 + 32 + 120, fake.bytesOf(VaultCrypto.VAULT_FILE_NAME)!!.size)
         assertTrue(boot.records.isEmpty())
-        assertTrue(boot.store.isEncrypted)
-        assertTrue(boot.store.open(false).isEmpty())
+        assertTrue(boot.store.open().isEmpty())
 
         val guideBytes = boot.store.readFileBytes(ArchiveCodec.GUIDE_NAME)
         assertTrue(guideBytes.toString(Charsets.UTF_8).startsWith(ArchiveCodec.GUIDE_PREFIX))
@@ -202,16 +201,16 @@ class VaultStoreTest {
         val fake = VaultTestDirectory()
         val boot = VaultStore.createNew(fake, TEST_PASSWORD)
         boot.store.save(Draft("项目", "虚构项目内容"))
-        val allRecords = boot.store.open(false)
+        val allRecords = boot.store.open()
         val recoveryHex = VaultCrypto.formatRecoveryKey(boot.recoveryKey)
 
         val (byPassword, recordsByPassword) = VaultStore.openWithPassword(fake, TEST_PASSWORD)
         assertEquals(allRecords, recordsByPassword)
-        assertEquals(allRecords, byPassword.open(false))
+        assertEquals(allRecords, byPassword.open())
 
         val (byRecovery, recordsByRecovery) = VaultStore.openWithRecoveryKey(fake, recoveryHex)
         assertEquals(allRecords, recordsByRecovery)
-        assertEquals(allRecords, byRecovery.open(false))
+        assertEquals(allRecords, byRecovery.open())
 
         val errWrongPwd = expectThrows(VaultException::class.java) {
             VaultStore.openWithPassword(fake, WRONG_PASSWORD)
@@ -231,8 +230,8 @@ class VaultStoreTest {
         expectThrows(VaultException::class.java) { VaultStore.openWithPassword(fake, recoveryHex) }
         expectThrows(VaultException::class.java) { VaultStore.openWithRecoveryKey(fake, TEST_PASSWORD) }
 
-        assertEquals(allRecords, byPassword.open(false))
-        assertEquals(allRecords, byRecovery.open(false))
+        assertEquals(allRecords, byPassword.open())
+        assertEquals(allRecords, byRecovery.open())
     }
 
     @Test
@@ -304,7 +303,7 @@ class VaultStoreTest {
         }
         assertTrue(wrongKindError.message.orEmpty().contains("同类型"))
 
-        val allVersions = VaultStore.openWithPassword(fake, TEST_PASSWORD).first.open(false)
+        val allVersions = VaultStore.openWithPassword(fake, TEST_PASSWORD).first.open()
         assertEquals(3, allVersions.size)
         assertEquals(
             listOf("初版虚构经历", "第二版虚构修订"),
@@ -329,7 +328,7 @@ class VaultStoreTest {
 
         fake.replaceBytes(targetEnc, goodEncBytes.copyOf().also { it[it.size - 1] = (it.last() + 1).toByte() })
         expectThrows(VaultException::class.java) { VaultStore.openWithPassword(fake, TEST_PASSWORD) }
-        expectThrows(VaultException::class.java) { boot.store.open(false) }
+        expectThrows(VaultException::class.java) { boot.store.open() }
         expectThrows(VaultException::class.java) { boot.store.save(Draft("经历", "篡改后不可继续保存")) }
         fake.replaceBytes(targetEnc, goodEncBytes)
 
@@ -362,7 +361,7 @@ class VaultStoreTest {
         for (badExtra in listOf("档案格式.md", ".DS_Store", "0123456789abcdef.9.md", "abc.enc", "ABCDEF00.enc")) {
             fake.putFile(badExtra, "明文不应存在".toByteArray(Charsets.UTF_8))
             expectThrows(VaultException::class.java) { VaultStore.openWithPassword(fake, TEST_PASSWORD) }
-            expectThrows(VaultException::class.java) { boot.store.open(false) }
+            expectThrows(VaultException::class.java) { boot.store.open() }
             fake.removePath(badExtra)
         }
         fake.putDir("附件")
@@ -514,7 +513,7 @@ class VaultStoreTest {
         expectThrows(VaultException::class.java) { VaultStore.openWithPassword(fake, TEST_PASSWORD) }
         fake.removePath(leftoverTemp)
         fake.renameMode = VaultTestDirectory.RenameMode.NORMAL
-        assertEquals(1, store.open(false).size)
+        assertEquals(1, store.open().size)
 
         fake.renameMode = VaultTestDirectory.RenameMode.AUTO_RENAME
         expectThrows(IllegalStateException::class.java) {
@@ -565,7 +564,7 @@ class VaultStoreTest {
 
         fake.nowIso = "2025-05-01T10:00:00+00:00"
         store.save(Draft("经历", "通过会话保存"))
-        assertEquals(1, store.open(false).size)
+        assertEquals(1, store.open().size)
 
         val extPath = "2222222222222222.1.md"
         val extId = VaultCrypto.computeObjectId(fixture.masterKey, extPath)
@@ -574,13 +573,13 @@ class VaultStoreTest {
         plain.fill(0)
         fake.putFile(VaultCrypto.idToFileName(extId), env)
 
-        val refreshed = store.open(false)
+        val refreshed = store.open()
         assertEquals(2, refreshed.size)
         assertTrue(refreshed.any { it.body == "外部客户端追加的记录" })
         assertEquals(2, VaultStore.openWithPassword(fake, TEST_PASSWORD).second.size)
 
         store.wipeMasterKey()
-        expectThrows(IllegalStateException::class.java) { store.open(false) }
+        expectThrows(IllegalStateException::class.java) { store.open() }
         expectThrows(IllegalStateException::class.java) { store.save(Draft("经历", "锁定后不可写")) }
         assertEquals(2, VaultStore.openWithRecoveryKey(fake, VaultCrypto.formatRecoveryKey(fixture.recoveryKey)).second.size)
         Arrays.fill(fixture.masterKey, 0)

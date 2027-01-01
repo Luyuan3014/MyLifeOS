@@ -16,12 +16,7 @@ internal sealed interface ShellScreen {
     ) : ShellScreen
     data object FormatDoc : ShellScreen
     data class VaultUnlock(val uriString: String) : ShellScreen
-    data class CreateVaultPassword(
-        val targetUriString: String,
-        val forMigration: Boolean,
-        val sourceUriString: String? = null,
-        val sourceLabel: String = "",
-    ) : ShellScreen
+    data class CreateVaultPassword(val targetUriString: String) : ShellScreen
     data object VaultRecoveryKey : ShellScreen
 }
 
