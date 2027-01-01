@@ -86,7 +86,7 @@ export type Snapshot = {
   latest: string[]
   selected: string | null
   achievements?: AchievementView[]
-  encrypted?: boolean
+  encrypted: true
 }
 
 export type ResumeDraftItemInput = {
@@ -177,8 +177,8 @@ export type AiChatParams = {baseUrl: string; model: string; prompt: string; conf
 export type AiChatOutcome = {ok: true; content: string} | {cancelled: true} | BridgeError
 export type AiChatHandlers = {onText?: (text: string) => void; onId?: (id: string) => void}
 export type AiCancelResult = true | BridgeError
-export type BridgeMethod = "choose" | "save" | "plan_save" | "refresh" | "resume_preview" | "export_resume" | "ai_config" | "ai_configure" | "ai_chat" | "ai_cancel" | "vault_create" | "vault_migrate"
-export type ArchiveEntryAction = "create" | "open" | "migrate"
+export type BridgeMethod = "choose" | "save" | "plan_save" | "refresh" | "resume_preview" | "export_resume" | "ai_config" | "ai_configure" | "ai_chat" | "ai_cancel" | "vault_create"
+export type ArchiveEntryAction = "create" | "open"
 
 type Pending = {
   method: BridgeMethod
@@ -215,11 +215,11 @@ function isSnapshot(value: unknown): value is Snapshot {
     Array.isArray(snapshot.states) && Array.isArray(snapshot.records) &&
     Array.isArray(snapshot.latest) && (snapshot.selected === null || typeof snapshot.selected === "string") &&
     (snapshot.achievements === undefined || Array.isArray(snapshot.achievements)) &&
-    (snapshot.encrypted === undefined || typeof snapshot.encrypted === "boolean")
+    snapshot.encrypted === true
 }
 
 function isArchiveSwitchMethod(method: BridgeMethod): boolean {
-  return method === "choose" || method === "vault_create" || method === "vault_migrate"
+  return method === "choose" || method === "vault_create"
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -461,7 +461,7 @@ function request<T>(method: BridgeMethod, params: unknown, timeoutMs: number): P
         ? "导出请求超时，请检查目标位置是否已生成文件；草稿未受影响。"
         : method === "plan_save"
           ? "规划保存请求超时，部分条目可能已写入；请保留草稿并用原批次重试核对。"
-          : (method === "vault_create" || method === "vault_migrate")
+          : method === "vault_create"
             ? "请求超时。加密档案操作结果可能不确定，请勿重复提交；请通过「打开已有档案」重新同步。"
             : "请求超时。"))
     }, timeoutMs)
@@ -481,7 +481,6 @@ export const bridge = {
   available,
   choose: (): Promise<ChooseResult> => request<ChooseResult>("choose", {}, 300000),
   createVault: (): Promise<ChooseResult> => request<ChooseResult>("vault_create", {}, 300000),
-  migrateVault: (): Promise<ChooseResult> => request<ChooseResult>("vault_migrate", {}, 300000),
   save: (values: SaveValues, previous: string | null): Promise<SaveResult> => {
     if (chooseUncertain) return Promise.resolve({error: "档案状态不确定，请重新选择档案文件夹。"})
     return request<SaveResult>("save", {values, previous}, 30000)
@@ -555,6 +554,5 @@ export const bridge = {
 
 export function runArchiveEntry(action: ArchiveEntryAction): Promise<ChooseResult> {
   if (action === "create") return bridge.createVault()
-  if (action === "migrate") return bridge.migrateVault()
   return bridge.choose()
 }

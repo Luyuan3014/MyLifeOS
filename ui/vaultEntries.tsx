@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent} from "react"
-import {ArrowRight, ChevronDown, FolderInput, FolderOpen, Lock, ShieldAlert, ShieldCheck} from "lucide-react"
+import {ChevronDown, FolderLock, FolderOpen, FolderPlus, LoaderCircle, LockKeyhole} from "lucide-react"
 import type {ArchiveEntryAction, Snapshot} from "./bridge"
 
 export const folderLabel = (folder: string) => folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder
@@ -7,26 +7,23 @@ export const folderLabel = (folder: string) => folder.replace(/[\\/]+$/, "").spl
 export const ARCHIVE_ENTRY_ITEMS: readonly {
   action: ArchiveEntryAction
   label: string
+  icon: typeof FolderOpen
   description: string
   keywords: readonly string[]
 }[] = [
   {
     action: "create",
     label: "创建加密档案",
-    description: "在空文件夹新建原生加密档案（新建默认）",
-    keywords: ["新建", "创建", "加密", "密码", "默认", "create", "vault", "encrypted"],
+    icon: FolderPlus,
+    description: "选择空文件夹",
+    keywords: ["新建", "创建", "加密", "密码", "原生加密", "create", "vault", "encrypted"],
   },
   {
     action: "open",
     label: "打开已有档案",
-    description: "打开加密档案（密码或恢复密钥）或旧版明文档案",
+    icon: FolderOpen,
+    description: "用密码或恢复密钥解锁",
     keywords: ["选档", "切换档案", "打开档案", "文件夹", "密码", "恢复密钥", "open", "folder", "unlock"],
-  },
-  {
-    action: "migrate",
-    label: "导入旧版 Markdown 档案",
-    description: "迁移旧明文档案到新空目录的加密库，源目录不变且仍为明文",
-    keywords: ["迁移", "导入", "旧版", "明文", "Markdown", "migrate", "import"],
   },
 ]
 
@@ -37,21 +34,14 @@ export function ArchiveMenuPanel({disabled, onPick, itemRefs}: {
 }) {
   return (
     <div role="menu" aria-label="档案打开与切换入口" className="py-1">
-      {ARCHIVE_ENTRY_ITEMS.map((item, i) => {
-        const Icon = item.action === "create" ? ShieldCheck : item.action === "open" ? FolderOpen : FolderInput
-        return (
-          <button key={item.action} ref={el => {if (itemRefs) itemRefs.current[i] = el}}
-            type="button" role="menuitem" disabled={disabled}
-            onClick={() => onPick(item.action)}
-            className="w-full flex items-start gap-2.5 px-3 py-2.5 text-left hover:bg-[color:var(--surface-2)] focus:bg-[color:var(--surface-2)] outline-none border-l-2 border-transparent focus:border-[color:var(--hand)]">
-            <Icon className="w-4 h-4 mt-0.5 shrink-0 text-ash" strokeWidth={1.7} />
-            <span className="min-w-0 flex flex-col">
-              <span className="text-[13px] leading-5 font-semibold text-halo">{item.label}</span>
-              <span className="text-[11.5px] leading-[17px] text-ash break-words">{item.description}</span>
-            </span>
-          </button>
-        )
-      })}
+      {ARCHIVE_ENTRY_ITEMS.map(({action, label, icon: Icon}, i) => (
+        <button key={action} ref={el => {if (itemRefs) itemRefs.current[i] = el}}
+          type="button" role="menuitem" disabled={disabled}
+          onClick={() => onPick(action)}
+          className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left text-sm text-halo hover:bg-[color:var(--surface-2)] focus:bg-[color:var(--surface-2)] outline-none border-l-2 border-transparent focus:border-[color:var(--hand)]">
+          <Icon size={17} aria-hidden="true" />{label}
+        </button>
+      ))}
     </div>
   )
 }
@@ -124,37 +114,25 @@ export function ArchiveSwitch({book, busy, disabled, onAction}: {
     }
   }
 
-  const statusTitle = book.encrypted
-    ? "当前为原生加密档案，可切换打开、新建或导入旧库"
-    : "当前为旧版明文档案（未加密），可切换档案或导入到加密库"
-
   return (
-    <div ref={rootRef} className="relative shrink-0" data-archive-switch="true" data-archive-encrypted={book.encrypted ? "true" : "false"}>
+    <div ref={rootRef} className="relative shrink-0" data-archive-switch="true">
       <button ref={triggerRef} type="button"
         onClick={() => open ? setOpen(false) : openAt(0)}
         onKeyDown={onTriggerKey}
         disabled={disabled}
         aria-haspopup="menu" aria-expanded={open}
-        title={`${statusTitle}（当前：${book.folder}）`}
-        aria-label={`档案切换菜单，当前 ${book.folder}，${book.encrypted ? "加密档案" : "旧版明文档案"}`}
-        data-archive-encrypted={book.encrypted ? "true" : "false"}
+        title={book.folder}
+        aria-label={`切换加密档案，当前 ${book.folder}`}
         className={"action !min-h-[34px] !px-2 sm:!px-3 flex items-center gap-1.5 " + (open ? "!bg-[color:var(--surface-3)]" : "")}>
-        <FolderOpen className="w-4 h-4 shrink-0" />
+        <FolderLock className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline max-w-[110px] truncate">
           {busy ? "正在处理…" : folderLabel(book.folder)}
         </span>
-        {book.encrypted
-          ? <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-ash whitespace-nowrap" title="当前档案已加密"><Lock className="w-3 h-3" />加密</span>
-          : <span className="rounded px-1 py-0.5 text-[10.5px] font-semibold whitespace-nowrap" style={{color: "var(--warn)", background: "color-mix(in srgb, var(--warn) 14%, transparent)"}} title="旧版明文档案未加密，可导入到加密库">明文</span>}
         <ChevronDown className={"w-3.5 h-3.5 transition-transform " + (open ? "rotate-180" : "")} strokeWidth={1.8} />
       </button>
       {open && (
         <div onKeyDown={onPanelKey}
-          className="glass-raised absolute right-0 top-[calc(100%+6px)] z-[90] w-72 rounded-xl overflow-hidden border border-[color:var(--line-1)]">
-          <div className="px-3 py-2 border-b border-[color:var(--line-1)] text-[11.5px] text-ash flex items-center gap-1.5">
-            {book.encrypted ? <ShieldCheck className="w-3.5 h-3.5 text-halo" /> : <ShieldAlert className="w-3.5 h-3.5" />}
-            <span className="truncate">{book.encrypted ? "当前为加密档案" : "当前为明文档案（未加密）"}</span>
-          </div>
+          className="glass-raised absolute right-0 top-[calc(100%+6px)] z-[90] w-44 rounded-xl overflow-hidden border border-[color:var(--line-1)]">
           <ArchiveMenuPanel disabled={disabled} itemRefs={itemRefs} onPick={action => {
             setOpen(false)
             onAction(action)
@@ -171,25 +149,18 @@ export function ArchiveLanding({ready, busy, onAction}: {
   onAction: (action: ArchiveEntryAction) => void
 }) {
   return (
-    <div className="welcome-card">
-      <p className="welcome-eyebrow">本地个人档案</p>
-      <h1>打开我的档案</h1>
-      <p className="welcome-copy">新建默认使用原生加密保存在所选空文件夹。可打开已有加密或旧版明文档案，也可把旧明文档案迁移到新的加密目录。</p>
-      <button type="button" className="action primary welcome-primary" disabled={!ready || busy}
-        data-archive-entry="create" onClick={() => onAction("create")}>
-        <ShieldCheck size={18} />{busy ? "正在处理…" : "创建加密档案"}<ArrowRight size={16} />
-      </button>
-      <div className="welcome-secondary">
-        <button type="button" className="action" disabled={!ready || busy} data-archive-entry="open" onClick={() => onAction("open")}>
-          <FolderOpen size={16} />打开已有档案
-        </button>
-        <button type="button" className="action" disabled={!ready || busy} data-archive-entry="migrate" onClick={() => onAction("migrate")}>
-          <FolderInput size={16} />导入旧版 Markdown 档案
-        </button>
+    <div className="welcome-card" aria-busy={busy}>
+      <div className="welcome-mark" aria-hidden="true">
+        {busy ? <LoaderCircle size={40} className="motion-safe:animate-spin" /> : <LockKeyhole size={38} strokeWidth={1.6} />}
       </div>
-      {!ready && <p className="welcome-note">请在 MyLifeOS 桌面应用中打开以访问本地目录。</p>}
-      <p className="welcome-foot">原生加密 · 支持密码或恢复密钥解锁 · 修订保留历史版本</p>
-      <p className="welcome-foot">密码与恢复密钥同时遗失无法找回；旧版明文库仅兼容打开并标明「明文」，不再默认新建明文。</p>
+      <h1>{busy ? "正在处理…" : "我的档案"}</h1>
+      {ARCHIVE_ENTRY_ITEMS.map(({action, label, icon: Icon}) => (
+        <button key={action} type="button" className={action === "create" ? "action primary" : "action"}
+          disabled={!ready || busy} data-archive-entry={action} onClick={() => onAction(action)}>
+          <Icon size={19} aria-hidden="true" />{label}
+        </button>
+      ))}
+      {!ready && <p role="status" className="text-sm text-ash">请在桌面应用中打开</p>}
     </div>
   )
 }
